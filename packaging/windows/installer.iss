@@ -37,6 +37,8 @@
 
 #define AppName "Frankie's Karaoke Studio"
 #define ExeName "FrankiesKaraokeStudio.exe"
+; For Pascal string literals in [Code] (the apostrophe doubled).
+#define AppNameInCode StringChange(AppName, "'", "''")
 ; The program holds <RunningMutexPrefix><user name> while it runs
 ; (src/platform/SingleInstance.cpp), in every session of this user.
 #define RunningMutexPrefix "Global\Granda.FrankiesKaraokeStudio.Running."
@@ -219,7 +221,7 @@ begin
     end;
   end else begin
     while ProgramRunning() do
-      if MsgBox('{#AppName} is open. Please close it, then press OK.', mbInformation, MB_OKCANCEL) = IDCANCEL then begin
+      if MsgBox('{#AppNameInCode} is open. Please close it, then press OK.', mbInformation, MB_OKCANCEL) = IDCANCEL then begin
         Result := False;
         Exit;
       end;
@@ -236,12 +238,12 @@ begin
   if DirExists(ProgramDir()) then begin
     if not RenameWaiting(ProgramDir(), PreviousDir()) then begin
       WriteResult(False, 'the old version was still in use');
-      Result := '{#AppName} is still in use. Nothing has been changed; please close it and try again.';
+      Result := '{#AppNameInCode} is still in use. Nothing has been changed; please close it and try again.';
       Exit;
     end;
     if not RenameFile(PreviousDir(), ProgramDir()) then begin
       WriteResult(False, 'the installation could not continue; please run it again');
-      Result := '{#AppName} could not be prepared for the update. Please run the installer again.';
+      Result := '{#AppNameInCode} could not be prepared for the update. Please run the installer again.';
       Exit;
     end;
   end;
@@ -304,7 +306,7 @@ function InitializeUninstall(): Boolean;
 begin
   Result := True;
   while ProgramRunning() do
-    if UninstallSilent() or (MsgBox('{#AppName} is open. Please close it, then press OK.', mbInformation, MB_OKCANCEL) = IDCANCEL) then begin
+    if UninstallSilent() or (MsgBox('{#AppNameInCode} is open. Please close it, then press OK.', mbInformation, MB_OKCANCEL) = IDCANCEL) then begin
       Result := False;
       Exit;
     end;

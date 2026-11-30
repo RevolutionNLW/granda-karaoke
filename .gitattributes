@@ -1,3 +1,5 @@
 # Windows helper scripts and notes in the package must keep CRLF endings.
 packaging/windows/*.cmd text eol=crlf
 packaging/windows/*.txt text eol=crlf
+# Signed update fixtures: the signature covers the exact bytes.
+tests/data/update/** -text
