@@ -31,6 +31,11 @@ inline const QString DefaultKey = QStringLiteral("playback.defaultKey");
 inline const QString DefaultTempo = QStringLiteral("playback.defaultTempo");
 inline const QString ReturnHomeAtEnd = QStringLiteral("playback.returnHomeAtEnd");
 inline const QString KeepDisplayAwake = QStringLiteral("playback.keepDisplayAwake");
+// Look for a new version when the program starts (on unless turned off):
+// see update/Updater.h. Nothing is installed without asking.
+inline const QString CheckForUpdates = QStringLiteral("updates.checkAtStartup");
+// The newest version seen in a signed update feed (kept by the program).
+inline const QString UpdatesNewestSeen = QStringLiteral("updates.newestSeen");
 // Smart Autoplay End (on unless turned off): see SmartAutoplayEnd.h.
 inline const QString SkipTrailingSilence = QStringLiteral("playback.skipTrailingSilence");
 // The chosen sound output's name (empty = the system default), whether it is

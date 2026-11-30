@@ -65,3 +65,18 @@ target_compile_definitions(tst_shutdown PRIVATE
 add_dependencies(tst_shutdown tst_shutdown_helper)
 # It resolves an 18,000-song catalogue several times; slow machines need longer.
 set_tests_properties(tst_shutdown PROPERTIES TIMEOUT 1500)
+
+# Updates: signatures, the feed's rules, checking and downloading over a
+# local test server (test-only keys in data/update).
+fks_add_test(tst_updater LIBS fks_core ENV "QT_QPA_PLATFORM=offscreen")
+target_compile_definitions(tst_updater PRIVATE FKS_UPDATE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/update")
+
+# Windows CI: the update code end to end against a real installer (never packaged).
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/update/test-a.pub.hex" FKS_TEST_PUBLIC_KEY)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/update/test-a.priv.hex" FKS_TEST_PRIVATE_KEY)
+string(STRIP "${FKS_TEST_PUBLIC_KEY}" FKS_TEST_PUBLIC_KEY)
+string(STRIP "${FKS_TEST_PRIVATE_KEY}" FKS_TEST_PRIVATE_KEY)
+add_executable(fks-update-e2e fks-update-e2e.cpp)
+target_link_libraries(fks-update-e2e PRIVATE fks_core)
+target_compile_definitions(fks-update-e2e PRIVATE
+    FKS_TEST_PUBLIC_KEY="${FKS_TEST_PUBLIC_KEY}" FKS_TEST_PRIVATE_KEY="${FKS_TEST_PRIVATE_KEY}")

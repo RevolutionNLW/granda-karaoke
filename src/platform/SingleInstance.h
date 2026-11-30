@@ -25,6 +25,7 @@ private:
     QString m_dataFolder;
 #ifdef Q_OS_WIN
     void* m_mutex = nullptr;
+    void* m_runningMarker = nullptr;
 #else
     std::unique_ptr<QLockFile> m_lock;
 #endif

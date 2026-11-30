@@ -11,6 +11,7 @@
 #include "library/Catalogue.h"
 #include "library/KnownLibraryRoots.h"
 #include "platform/SingleInstance.h"
+#include "update/Updater.h"
 #include "playlist/PlaylistStore.h"
 #include "ui/Splash.h"
 #include "ui/Theme.h"
@@ -184,6 +185,15 @@ int main(int argc, char* argv[])
         theme::setAlternateRows(settings.flag(pref::AlternateRows, true));
         applyStartupChoices(settings, playlistStore);
 
+        // Updates: from our GitHub Releases only (see update/Updater.h).
+        // Made before the window, so it outlives everything that shows it.
+        Updater::Config updateConfig = Updater::releaseConfig(appDataPath, QStringLiteral(FKS_VERSION));
+        updateConfig.rules.newestSeen =
+            update::Version::parse(settings.text(pref::UpdatesNewestSeen)).value_or(update::Version{});
+        updateConfig.rememberNewest = [&settings](const update::Version& version) {
+            settings.setText(pref::UpdatesNewestSeen, version.toString());
+        };
+        Updater updater(std::move(updateConfig));
         MainWindow window(&player, &settingsStore, &libraryController, &playlistStore, &settings);
         window.setDataLocations({
             {QStringLiteral("Program data folder"), appDataPath},
@@ -225,6 +235,21 @@ int main(int argc, char* argv[])
                 qCWarning(lcApp).noquote() << "Music folder refused:" << refused;
         }
         libraryController.startConfiguredScan();
+
+        window.setUpdater(&updater);
+        qCInfo(lcApp).noquote() << "Updates:"
+                                << (updater.state() == Updater::State::NotConfigured
+                                        ? QStringLiteral("not set up in this build")
+                                        : updater.config().manifestUrl.toString());
+        const auto last = Updater::takeLastResult(updater.config().updatesFolder);
+        if (last) {
+            qCInfo(lcApp).noquote() << "Last update:" << last->version
+                                    << (last->installed ? "installed" : "failed:") << last->detail;
+            window.showUpdateResult(last->installed, last->version, last->detail);
+        }
+        Updater::removeLeftovers(updater.config().updatesFolder, last.has_value());
+        if (settings.flag(pref::CheckForUpdates, true))
+            window.scheduleUpdateCheck();
 
         // Optional: a song path on the command line is opened at start-up.
         if (launchArguments.size() > 1 && !launchArguments.at(1).startsWith(QLatin1Char('-')))

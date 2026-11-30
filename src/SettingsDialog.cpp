@@ -1,5 +1,7 @@
 #include "SettingsDialog.h"
 
+#include "update/Updater.h"
+
 #include "AppPreferences.h"
 #include "AudioOutputs.h"
 #include "KaraokePlayer.h"
@@ -1581,6 +1583,83 @@ QWidget* SettingsDialog::buildAbout()
         label->setWordWrap(false);
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
         row->addWidget(label);
+    }
+    if (Updater* updater = m_context.updater) {
+        addSection(layout, QStringLiteral("Updates"), page);
+        auto* status = makeLabel(QString(), page, QStringLiteral("updateStatus"));
+        status->setWordWrap(true);
+        layout->addWidget(status);
+        auto* buttons = new QHBoxLayout;
+        auto* check = makeButton(QStringLiteral("Check for Updates"), page);
+        check->setObjectName(QStringLiteral("checkForUpdates"));
+        auto* install = makeButton(QStringLiteral("Install Update"), page);
+        install->setObjectName(QStringLiteral("installUpdate"));
+        buttons->addWidget(check);
+        buttons->addWidget(install);
+        buttons->addStretch();
+        layout->addLayout(buttons);
+        AppPreferences* prefs = m_context.preferences;
+        auto* automatic = new QCheckBox(QStringLiteral("Check for updates when the program starts"), page);
+        automatic->setObjectName(QStringLiteral("checkForUpdatesAtStart"));
+        layout->addWidget(automatic);
+        connect(automatic, &QCheckBox::toggled, prefs,
+                [prefs](bool on) { prefs->setFlag(pref::CheckForUpdates, on); });
+        addHint(layout, QStringLiteral("Updates come only from Frankie's Karaoke Studio's own releases and are "
+                                       "checked before they are installed. Nothing is installed without asking; "
+                                       "songs, playlists and settings are kept."), page);
+        const auto show = [this, updater, status, check, install, automatic, prefs] {
+            using State = Updater::State;
+            const auto version = updater->available()
+                ? updater->available()->version.toString() : QString();
+            QString text;
+            switch (updater->state()) {
+            case State::NotConfigured:
+                text = QStringLiteral("Updates are not set up in this version of the program.");
+                break;
+            case State::Idle:
+                text = QStringLiteral("You have version %1.").arg(QCoreApplication::applicationVersion());
+                break;
+            case State::Checking:
+                text = QStringLiteral("Looking for a new version\u2026");
+                break;
+            case State::UpToDate:
+                text = QStringLiteral("You have the newest version (%1).").arg(QCoreApplication::applicationVersion());
+                break;
+            case State::Available:
+                text = QStringLiteral("Version %1 is available.").arg(version);
+                break;
+            case State::Downloading:
+                text = QStringLiteral("Downloading version %1\u2026 %2%").arg(version).arg(updater->progressPercent());
+                break;
+            case State::Preparing:
+                text = QStringLiteral("Getting version %1 ready\u2026").arg(version);
+                break;
+            case State::Ready:
+                text = QStringLiteral("Version %1 is ready to install.").arg(version);
+                break;
+            case State::Failed:
+                text = QStringLiteral("The update did not work: %1.").arg(updater->message());
+                break;
+            }
+            const bool busy = updater->state() == State::Checking || updater->state() == State::Downloading
+                || updater->state() == State::Preparing;
+            const bool playing = m_context.songActive && m_context.songActive();
+            status->setText(text);
+            check->setEnabled(updater->state() != State::NotConfigured && !busy);
+            install->setVisible(updater->available().has_value());
+            install->setEnabled(!busy && !playing);
+            install->setToolTip(playing ? QStringLiteral("Stop the song first") : QString());
+            automatic->setEnabled(updater->state() != State::NotConfigured);
+            const QSignalBlocker blocker(automatic);
+            automatic->setChecked(prefs->flag(pref::CheckForUpdates, true));
+        };
+        connect(updater, &Updater::stateChanged, page, show);
+        connect(check, &QPushButton::clicked, page, [updater] { updater->check(); });
+        connect(install, &QPushButton::clicked, page, [this] {
+            if (m_context.installUpdate)
+                m_context.installUpdate();
+        });
+        m_refreshers.append(show);
     }
     layout->addStretch();
     return page;

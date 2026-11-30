@@ -15,6 +15,7 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QSaveFile>
+#include <QSslSocket>
 #include <QGuiApplication>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -89,6 +90,20 @@ void checkSqlite(Report& report)
     }
     report.check(available && !version.isEmpty(), QStringLiteral("Qt SQLite driver"),
                  version.isEmpty() ? QStringLiteral("not available") : QStringLiteral("SQLite ") + version);
+}
+
+// Updates are fetched over HTTPS (the system's own TLS on Windows and macOS).
+void checkSecureConnections(Report& report, bool packaged)
+{
+    const bool available = QSslSocket::supportsSsl();
+    const QString backend = QSslSocket::activeBackend();
+    // A packaged copy must be able to fetch updates; a development build
+    // only says what it has.
+    if (packaged)
+        report.check(available, QStringLiteral("Secure connections for updates"), backend);
+    else
+        report.note(QStringLiteral("Secure connections for updates"),
+                    available ? backend : QStringLiteral("not available"));
 }
 
 void checkDataFolder(Report& report)
@@ -276,6 +291,7 @@ int run(const QString& reportPath, const QString& songPath, const QStringList& m
 
     checkSqlite(report);
     checkDataFolder(report);
+    checkSecureConnections(report, packaged);
     checkAudioComponents(report, packaged);
     if (!songPath.isEmpty() && gst_is_initialized())
         checkPlayback(report, songPath);

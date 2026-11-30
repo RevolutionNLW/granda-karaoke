@@ -8,6 +8,7 @@
 #include <functional>
 
 class AppPreferences;
+class Updater;
 class ISongSettingsStore;
 struct ReviewSummary;
 class KaraokePlayer;
@@ -46,6 +47,10 @@ public:
         std::function<void()> quit;
         // Every song's Key/Tempo was just forgotten.
         std::function<void()> songSettingsForgotten;
+        // Updates (About page); none: no update section.
+        Updater* updater = nullptr;
+        std::function<void()> installUpdate;
+        std::function<bool()> songActive;
     };
     // Asked before a shortcut is moved from one action to another; returns
     // true to move it (tests replace the question).

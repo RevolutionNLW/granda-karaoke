@@ -15,6 +15,7 @@
 #include "AppPreferences.h"
 #include "SettingsDialog.h"
 #include "SmartAutoplayEnd.h"
+#include "update/Updater.h"
 #include "library/SongKeys.h"
 #include "ui/Controls.h"
 #include "ui/Shortcuts.h"
@@ -670,6 +671,9 @@ SettingsDialog* MainWindow::openSettings()
         context.openNeedsReview = [this] { openMetadataReview(); };
         // After Settings has closed, as the window's close button would.
         context.quit = [this] { QTimer::singleShot(0, this, [this] { close(); }); };
+        context.updater = m_updater;
+        context.installUpdate = [this] { installUpdate(); };
+        context.songActive = [this] { return songActive(); };
         context.songSettingsForgotten = [this] {
             m_remembered->invalidate();
             // A song loaded but not being sung starts from the defaults too.
@@ -1467,6 +1471,8 @@ void MainWindow::onStateChanged(KaraokePlayer::State state)
     }
     m_errorText.clear();
     applyDisplaySleep();
+    if (state == KaraokePlayer::State::Playing && !m_previewing)
+        m_sungThisSession = true;
     switch (state) {
     case KaraokePlayer::State::Playing:
         // A preview's lyrics stay in the maintenance screen.
@@ -1498,6 +1504,119 @@ void MainWindow::onError(const QString& message)
     hideLyrics();
     showError(message);
     updateControls();
+}
+
+void MainWindow::setUpdater(Updater* updater)
+{
+    m_updater = updater;
+    if (!m_updater)
+        return;
+    connect(m_updater, &Updater::stateChanged, this, [this] {
+        switch (m_updater->state()) {
+        case Updater::State::Available:
+            // Offered once at start-up: only before anything has been sung,
+            // and never over another window.
+            if (std::exchange(m_offerUpdate, false) && !m_sungThisSession && !songActive()
+                && !QApplication::activeModalWidget() && !m_settings) {
+                auto* box = new QMessageBox(
+                    QMessageBox::Question, QStringLiteral("Frankie's Karaoke Studio"),
+                    QStringLiteral("A new version of Frankie's Karaoke Studio is ready: version %1.\n\n"
+                                   "Install it now? The program will close, update itself and open "
+                                   "again in about a minute. Songs, playlists and settings are kept.")
+                        .arg(m_updater->available()->version.toString()),
+                    QMessageBox::NoButton, this);
+                QPushButton* now = box->addButton(QStringLiteral("Install Now"), QMessageBox::AcceptRole);
+                box->addButton(QStringLiteral("Later"), QMessageBox::RejectRole);
+                box->setDefaultButton(now);
+                box->setAttribute(Qt::WA_DeleteOnClose);
+                connect(box, &QMessageBox::finished, this, [this, box, now] {
+                    if (box->clickedButton() == now)
+                        installUpdate();
+                    else
+                        restoreFocus();
+                });
+                box->open();
+            }
+            break;
+        case Updater::State::Ready:
+            if (std::exchange(m_installWhenReady, false)) {
+                if (songActive()) {
+                    showError(QStringLiteral("The update is ready. It will be offered again when no song "
+                                             "is playing (Settings > About)."));
+                    break;
+                }
+                QString error;
+                if (m_updater->startInstall(&error)) {
+                    // The installer waits for the program to close.
+                    if (m_settings)
+                        m_settings->close();
+                    m_exitConfirmed = true;
+                    close();
+                }
+            }
+            break;
+        case Updater::State::Failed:
+            if (std::exchange(m_installWhenReady, false))
+                showError(QStringLiteral("The update did not work: %1.\n\nNothing has been changed.")
+                              .arg(m_updater->message()));
+            break;
+        default:
+            break;
+        }
+    });
+}
+
+void MainWindow::installUpdate()
+{
+    if (!m_updater || !m_updater->available())
+        return;
+    if (songActive()) {
+        showError(QStringLiteral("Please stop the song before updating."));
+        return;
+    }
+    m_installWhenReady = true;
+    if (m_updater->state() == Updater::State::Ready) {
+        // Ready already: go on at once, as on reaching Ready.
+        emit m_updater->stateChanged();
+        return;
+    }
+    m_updater->download();
+}
+
+void MainWindow::scheduleUpdateCheck(int delayMs)
+{
+    if (!m_updater || m_updater->state() == Updater::State::NotConfigured)
+        return;
+    QTimer::singleShot(delayMs, this, [this] {
+        if (m_sungThisSession || m_updater->state() != Updater::State::Idle)
+            return;
+        m_offerUpdate = true;
+        m_updater->check();
+    });
+}
+
+void MainWindow::showUpdateResult(bool installed, const QString& version, const QString& detail)
+{
+    const QString current = QCoreApplication::applicationVersion();
+    QString text;
+    if (installed && version == current) {
+        text = QStringLiteral("Frankie's Karaoke Studio has been updated to version %1. Songs, playlists "
+                              "and settings are as they were.").arg(version);
+    } else {
+        text = QStringLiteral("The update to version %1 could not be installed%2. Version %3 is still "
+                              "installed and works as before.")
+                   .arg(version, detail.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(detail), current);
+    }
+    if (!m_showErrorDialogs) {
+        m_errorText = text;
+        updateControls();
+        return;
+    }
+    auto* box = new QMessageBox(installed && version == current ? QMessageBox::Information : QMessageBox::Warning,
+                                QStringLiteral("Frankie's Karaoke Studio"), text, QMessageBox::Ok, this);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    connect(box, &QDialog::finished, this, &MainWindow::restoreFocus);
+    box->open();
 }
 
 void MainWindow::showError(const QString& message)

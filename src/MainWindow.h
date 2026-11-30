@@ -13,6 +13,7 @@
 
 class AppPreferences;
 class AudibleEnds;
+class Updater;
 class LyricsView;
 class QAction;
 class SettingsDialog;
@@ -86,6 +87,18 @@ public:
     PlaylistPlayback* playlistPlayback() const { return m_playlistPlayback; }
     // Where songs' music ends, for Smart Autoplay End.
     AudibleEnds* audibleEnds() const { return m_audibleEnds; }
+    // Updates (Settings > About; see update/Updater.h). Without one there is
+    // no update section.
+    void setUpdater(Updater* updater);
+    Updater* updater() const { return m_updater; }
+    // Downloads (if need be) and installs the available update, then closes
+    // the program for the installer; never while a song is being sung.
+    void installUpdate();
+    // At start-up: looks for a new version a little later and offers it, if
+    // nothing has been sung by then.
+    void scheduleUpdateCheck(int delayMs = 8000);
+    // What the last update did, said once after it (see Updater::takeLastResult).
+    void showUpdateResult(bool installed, const QString& version, const QString& detail);
     // Library maintenance (song-name review and correction). Opened with
     // Ctrl+Shift+M (Cmd+Shift+M on macOS); not part of the singer's screens.
     MetadataReviewDialog* openMetadataReview();
@@ -206,6 +219,10 @@ private:
     PlaylistStore* m_playlistStore;
     PlaylistPlayback* m_playlistPlayback;
     AudibleEnds* m_audibleEnds = nullptr;
+    Updater* m_updater = nullptr;
+    bool m_installWhenReady = false;
+    bool m_offerUpdate = false;
+    bool m_sungThisSession = false;
     DisplaySleepBlocker m_displaySleepBlocker;
     bool m_keepScaleWithinScreen = false;
     bool m_fittingScale = false;

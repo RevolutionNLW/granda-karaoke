@@ -35,9 +35,13 @@ Copy-Item (Join-Path $BuildDir 'FrankiesKaraokeStudio.exe') $program
     --exclude-plugins qsqlodbc,qsqlpsql,qsqlmimer,qsqlibase,qsqloci,qsqldb2 `
     (Join-Path $program 'FrankiesKaraokeStudio.exe')
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
-foreach ($required in 'platforms\qwindows.dll', 'sqldrivers\qsqlite.dll', 'Qt6Core.dll', 'Qt6Widgets.dll', 'Qt6Sql.dll') {
+foreach ($required in 'platforms\qwindows.dll', 'sqldrivers\qsqlite.dll', 'Qt6Core.dll', 'Qt6Widgets.dll', 'Qt6Sql.dll',
+                     'Qt6Network.dll', 'tls\qschannelbackend.dll') {
     if (-not (Test-Path (Join-Path $program $required))) { throw "Qt deployment is missing $required" }
 }
+# Updates use Windows' own TLS (Schannel). No OpenSSL is packaged, so its
+# Qt backend could only fail to load: left out.
+Remove-Item -ErrorAction SilentlyContinue (Join-Path $program 'tls\qopensslbackend.dll')
 
 # --- Visual C++ runtime (app-local, so no separate installer is needed) --------
 $crt = Get-ChildItem -Path (Join-Path $env:VCToolsRedistDir 'x64') -Directory -Filter 'Microsoft.VC*.CRT' |

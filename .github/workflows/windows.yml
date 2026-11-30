@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 90
     outputs:
       packaged: ${{ steps.package.outcome == 'success' }}
+      installer: ${{ steps.installer.outcome == 'success' }}
+      version: ${{ steps.installer.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -210,6 +212,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # The installer (Inno Setup) made from the same package, and what the
+      # clean-machine installer test needs.
+      - name: Installer
+        id: installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
+          ./packaging/windows/build-installer.ps1 -Package "$env:RUNNER_TEMP/FrankiesKaraokeStudio-Windows-x64" `
+            -Version $version -Output "$env:RUNNER_TEMP/installer" `
+            -TestKit "$env:RUNNER_TEMP/installer-test-kit" -BuildDir build
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: FrankiesKaraokeStudio-Setup-x64
+          path: ${{ runner.temp }}/installer
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload installer test kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-test-kit
+          path: ${{ runner.temp }}/installer-test-kit
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload debug symbols
         uses: actions/upload-artifact@v4
         with:
@@ -269,4 +299,43 @@ jobs:
         with:
           name: windows-smoke-test-logs
           path: ${{ runner.temp }}/smoke-logs
+          if-no-files-found: ignore
+
+  # A fresh Windows machine: install, a failed upgrade (rolled back), an
+  # update while the program is open, the program's own update code end to
+  # end, and uninstall, with the user's data folder checked throughout.
+  installer-test:
+    needs: build-test
+    if: always() && needs.build-test.outputs.installer == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: packaging/windows
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-test-kit
+          path: ${{ runner.temp }}/kit
+
+      - name: Windows Audio service
+        shell: pwsh
+        run: |
+          Set-Service -Name Audiosrv -StartupType Automatic
+          Start-Service -Name Audiosrv
+
+      - name: Virtual sound card
+        uses: LABSN/sound-ci-helpers@d08c889a7bba7d9b1b059f8f76dac4672ea3a9cf  # v1.0.4
+
+      - name: Install, upgrade, update and uninstall
+        shell: pwsh
+        run: ./packaging/windows/installer-test.ps1 -Kit "$env:RUNNER_TEMP/kit" -Version "${{ needs.build-test.outputs.version }}"
+
+      - name: Upload installer-test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-test-logs
+          path: ${{ runner.temp }}/installer-logs
           if-no-files-found: ignore

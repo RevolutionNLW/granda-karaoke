@@ -1,0 +1,27 @@
+#pragma once
+
+#include <QByteArray>
+
+// ECDSA on the NIST P-256 curve with SHA-256, using the operating system's
+// own cryptography (Windows CNG, the macOS Security framework): how update
+// manifests are signed (`openssl dgst -sha256 -sign`) and checked.
+namespace ecdsa {
+
+// publicKey: the uncompressed point, 65 bytes (0x04, X, Y).
+// signature: DER, as OpenSSL writes it (SEQUENCE of INTEGER r, INTEGER s).
+// False for any malformed key or signature, and for a wrong one.
+bool verifyP256Sha256(const QByteArray& publicKey, const QByteArray& message,
+                      const QByteArray& signature);
+
+// Splits a DER signature into r and s, 32 bytes each (big-endian). False
+// unless it is a well-formed DER signature with r and s in range.
+bool derToRaw(const QByteArray& der, QByteArray* raw64);
+// The reverse (minimal DER).
+QByteArray rawToDer(const QByteArray& raw64);
+
+// For tests only (the program never signs): signs with a private key, 32
+// bytes (D) plus its public key. Empty on failure.
+QByteArray signP256Sha256ForTesting(const QByteArray& privateKey, const QByteArray& publicKey,
+                                    const QByteArray& message);
+
+} // namespace ecdsa

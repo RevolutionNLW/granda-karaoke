@@ -5,7 +5,10 @@
 #include <QLockFile>
 
 #ifdef Q_OS_WIN
+#include <QtGlobal>
 #include <qt_windows.h>
+
+#include <iterator>
 #endif
 
 SingleInstance::SingleInstance(QString dataFolder)
@@ -20,6 +23,8 @@ SingleInstance::~SingleInstance()
         ReleaseMutex(m_mutex);
         CloseHandle(m_mutex);
     }
+    if (m_runningMarker)
+        CloseHandle(m_runningMarker);
 #endif
 }
 
@@ -40,6 +45,22 @@ SingleInstance::Result SingleInstance::acquire()
         return Result::AlreadyRunning;
     }
     m_mutex = mutex;
+    // A second name the installer looks for: it waits while the program runs
+    // in any of this user's sessions (Global, with the user's name, as Inno
+    // Setup's GetUserNameString gives it), so no file in use is replaced (see
+    // packaging/windows/installer.iss). Only a signal; never waited on here.
+    // Without it the installer still finds the program folder in use (it
+    // cannot be renamed) and changes nothing.
+    wchar_t user[257] = {};
+    DWORD length = DWORD(std::size(user));
+    if (GetUserNameW(user, &length)) {
+        const QString marker = QStringLiteral("Global\\Granda.FrankiesKaraokeStudio.Running.%1")
+                                   .arg(QString::fromWCharArray(user));
+        m_runningMarker = CreateMutexW(nullptr, FALSE, reinterpret_cast<const wchar_t*>(marker.utf16()));
+    }
+    if (!m_runningMarker)
+        qWarning("Single instance: the running marker for the installer could not be created (%lu)",
+                 static_cast<unsigned long>(GetLastError()));
     return Result::Acquired;
 #else
     m_lock = std::make_unique<QLockFile>(QDir(m_dataFolder).filePath(QStringLiteral("running.lock")));

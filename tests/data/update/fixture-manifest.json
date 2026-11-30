@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "product": "FrankiesKaraokeStudio",
+  "version": "0.1.4",
+  "released": "2026-12-01",
+  "notes": "Test fixture: never published.",
+  "downloads": {
+    "windows-x64": {
+      "url": "https://github.com/RevolutionNLW/granda-karaoke/releases/download/v0.1.4/FrankiesKaraokeStudio-Setup-0.1.4-x64.exe",
+      "size": 123456,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  }
+}
