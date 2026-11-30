@@ -164,6 +164,8 @@ add_library(fks_core STATIC
     src/ui/Controls.h
     src/ui/ElidedLabel.cpp
     src/ui/ElidedLabel.h
+    src/ui/NowPlayingLine.cpp
+    src/ui/NowPlayingLine.h
     src/ui/Shortcuts.cpp
     src/ui/Shortcuts.h
     src/ui/Splash.cpp

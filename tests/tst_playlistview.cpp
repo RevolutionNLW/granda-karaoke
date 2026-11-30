@@ -9,6 +9,7 @@
 #include "TestMedia.h"
 #include "playlist/PlaylistPlayback.h"
 #include "playlist/PlaylistStore.h"
+#include "ui/NowPlayingLine.h"
 #include "ui/Theme.h"
 
 #include <QComboBox>
@@ -26,6 +27,7 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSet>
 #include <QSignalSpy>
 #include <QSqlQuery>
 #include <QHeaderView>
@@ -270,6 +272,12 @@ private slots:
     void unavailableStoreLeavesLibraryUsable();
     void playlistsHoldHundredsOfSongs();
     void aLongPlaylistPlainlyScrolls();
+    void nextUpFollowsTheSongAutoplayWillPlay();
+    void nextUpShowsOnlyForPlaylistAutoplay();
+    void thePlayingRowIsShownOnceWhenAutoplayMovesOn();
+    void autoplayStateIsShownInWords();
+    void nextUpStepsAsideOnAShortLine();
+    void nextUpNeverOutlivesWhatAutoplayWouldDo();
 };
 
 void TestPlaylistView::initTestCase()
@@ -2590,6 +2598,469 @@ void TestPlaylistView::aLongPlaylistPlainlyScrolls()
         QVERIFY2(handle >= 3.0, qPrintable(QStringLiteral("%1: handle contrast %2").arg(at).arg(handle)));
         QVERIFY2(lane != theme::color::rowBase, qPrintable(at));
     }
+}
+
+namespace {
+
+// The row can be seen whole in the list.
+bool rowVisible(const QListWidget* list, int row)
+{
+    return row >= 0 && row < list->count()
+        && list->viewport()->rect().contains(list->visualItemRect(list->item(row)));
+}
+
+int rowOfItem(const QListWidget* list, qint64 itemId)
+{
+    for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->data(Qt::UserRole + 1).toLongLong() == itemId)
+            return row;
+    }
+    return -1;
+}
+
+} // namespace
+
+void TestPlaylistView::nextUpFollowsTheSongAutoplayWillPlay()
+{
+    QTemporaryDir temporary;
+    LibraryController controller(temporary.filePath(QStringLiteral("app/library.sqlite")));
+    const LibrarySongs songs = prepareLibrary(temporary, controller);
+    PlaylistStore playlists(temporary.filePath(QStringLiteral("app/playlists.sqlite")));
+    QVERIFY(playlists.open(nullptr, controller.libraryRoots()));
+    QVERIFY(playlists.setAutoplay(true));
+    qint64 playlistId = 0;
+    QVERIFY(playlists.createPlaylist(QStringLiteral("Next Up"), &playlistId));
+    const qint64 first = addSong(playlists, controller, playlistId, songs.firstId);
+    const qint64 second = addSong(playlists, controller, playlistId, songs.secondId);
+    const qint64 third = addSong(playlists, controller, playlistId, songs.thirdId);
+    const qint64 fourth = addSong(playlists, controller, playlistId, songs.fourthId);
+
+    BusTestPlayer player;
+    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+    MainWindow window(&player, &settings, &controller, &playlists);
+    window.setShowErrorDialogs(false);
+    window.resize(1366, 768);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    PlaylistView* view = window.playlistView();
+    view->setRemoveConfirmation([](QWidget*, const QString&, const QString&) { return true; });
+    QListWidget* list = view->itemList();
+    QCOMPARE(window.nextUpText(), QString());
+
+    // When Autoplay moves on, Next Up becomes Now Playing.
+    list->setCurrentRow(rowOfItem(list, first));
+    view->playSelected();
+    QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Second Song"));
+    QTRY_COMPARE_WITH_TIMEOUT(window.playlistPlayback()->context()->itemId, second, 4000);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), KaraokePlayer::State::Playing, 2000);
+    QVERIFY(window.songText().contains(QStringLiteral("Second Song")));
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+
+    // Paused: the same. Selecting another song: the same.
+    QTest::mouseClick(window.pauseButton(), Qt::LeftButton);
+    QCOMPARE(player.state(), KaraokePlayer::State::Paused);
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+    list->setCurrentRow(rowOfItem(list, fourth));
+    QCOMPARE(view->selectedItemId(), fourth);
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+
+    // Reordered: the fourth song moved up after the one playing is next.
+    QTest::mouseClick(view->moveUpButton(), Qt::LeftButton);
+    QCOMPARE(itemIds(playlists, playlistId), QList<qint64>({first, second, fourth, third}));
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Fourth Song"));
+    QCOMPARE(view->selectedItemId(), fourth);  // the selection stays the selection
+    // Removed: the one after it is next.
+    QTest::mouseClick(view->removeButton(), Qt::LeftButton);
+    QCOMPARE(itemIds(playlists, playlistId), QList<qint64>({first, second, third}));
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+    // Autoplay off: none; on again: back at once.
+    QTest::mouseClick(view->autoplayButton(), Qt::LeftButton);
+    QVERIFY(!playlists.autoplay());
+    QCOMPARE(window.nextUpText(), QString());
+    QTest::mouseClick(view->autoplayButton(), Qt::LeftButton);
+    QVERIFY(playlists.autoplay());
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+
+    // Restart Song: the same song from the beginning, the same Next Up.
+    QTest::mouseClick(window.playButton(), Qt::LeftButton);
+    QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+    window.shortcutAction(QStringLiteral("playback.restart"))->trigger();
+    QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+    QCOMPARE(window.playlistPlayback()->context()->itemId, second);
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+
+    // The last song: nothing next.
+    QTRY_COMPARE_WITH_TIMEOUT(window.playlistPlayback()->context()->itemId, third, 4000);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), KaraokePlayer::State::Playing, 2000);
+    QCOMPARE(window.nextUpText(), QString());
+    // Finished: nothing.
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), KaraokePlayer::State::Finished, 4000);
+    QCOMPARE(window.nextUpText(), QString());
+}
+
+void TestPlaylistView::nextUpShowsOnlyForPlaylistAutoplay()
+{
+    QTemporaryDir temporary;
+    LibraryController controller(temporary.filePath(QStringLiteral("app/library.sqlite")));
+    const LibrarySongs songs = prepareLibrary(temporary, controller);
+    PlaylistStore playlists(temporary.filePath(QStringLiteral("app/playlists.sqlite")));
+    QVERIFY(playlists.open(nullptr, controller.libraryRoots()));
+    qint64 playlistId = 0;
+    QVERIFY(playlists.createPlaylist(QStringLiteral("Only Autoplay"), &playlistId));
+    const qint64 second = addSong(playlists, controller, playlistId, songs.secondId);
+    addSong(playlists, controller, playlistId, songs.thirdId);
+
+    BusTestPlayer player;
+    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+    MainWindow window(&player, &settings, &controller, &playlists);
+    window.setShowErrorDialogs(false);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    PlaylistView* view = window.playlistView();
+    QListWidget* list = view->itemList();
+
+    // Autoplay off: no Next Up, though a song follows.
+    QVERIFY(!playlists.autoplay());
+    list->setCurrentRow(rowOfItem(list, second));
+    view->playSelected();
+    QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+    QCOMPARE(window.nextUpText(), QString());
+    // Stopped: none, with Autoplay on.
+    QTest::mouseClick(view->autoplayButton(), Qt::LeftButton);
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+    QTest::mouseClick(window.stopButton(), Qt::LeftButton);
+    QCOMPARE(window.nextUpText(), QString());
+
+    // A song sung from the library: none.
+    LibraryView* library = window.libraryView();
+    library->searchBox()->clear();
+    library->refreshSearch();
+    const int row = libraryRowForSongId(library, songs.secondId);
+    library->resultsList()->setCurrentIndex(library->resultsList()->model()->index(row, 0));
+    QTest::mouseClick(library->singButton(), Qt::LeftButton);
+    QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+    QVERIFY(!window.playlistPlayback()->context());
+    QCOMPARE(window.nextUpText(), QString());
+    player.stop();
+
+    // The playing playlist deleted: nothing next, as Autoplay will find.
+    list->setCurrentRow(rowOfItem(list, second));
+    view->playSelected();
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer \u2013 Third Song"));
+    view->setDeleteConfirmation([](QWidget*, const QString&) { return true; });
+    QTest::mouseClick(view->deleteButton(), Qt::LeftButton);
+    QCOMPARE(view->displayedPlaylistId(), qint64(0));
+    QCOMPARE(window.nextUpText(), QString());
+    player.stop();
+}
+
+void TestPlaylistView::thePlayingRowIsShownOnceWhenAutoplayMovesOn()
+{
+    QTemporaryDir temporary;
+    LibraryController controller(temporary.filePath(QStringLiteral("app/library.sqlite")));
+    const LibrarySongs songs = prepareLibrary(temporary, controller);
+    const QString playlistsPath = temporary.filePath(QStringLiteral("app/playlists.sqlite"));
+    auto playlists = std::make_unique<PlaylistStore>(playlistsPath);
+    QVERIFY(playlists->open(nullptr, controller.libraryRoots()));
+    QVERIFY(playlists->setAutoplay(true));
+    qint64 playlistId = 0;
+    QVERIFY(playlists->createPlaylist(QStringLiteral("Long Night"), &playlistId));
+    // 120 songs; the 1.2-second song where there is time to look.
+    const QSet<int> longRows = {5, 6, 7, 16, 17, 18, 40, 41, 42, 100, 101};
+    for (int row = 0; row < 120; ++row)
+        addSong(*playlists, controller, playlistId, longRows.contains(row) ? songs.secondId : songs.thirdId);
+    const QList<qint64> items = itemIds(*playlists, playlistId);
+
+    BusTestPlayer player;
+    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+    auto window = std::make_unique<MainWindow>(&player, &settings, &controller, playlists.get());
+    window->setShowErrorDialogs(false);
+    window->resize(1366, 768);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window.get()));
+    PlaylistView* view = window->playlistView();
+    QListWidget* list = view->itemList();
+    QCOMPARE(list->count(), 120);
+    QScrollBar* scroll = list->verticalScrollBar();
+    const auto start = [&](int row) {
+        emit view->playRequested(*playlists->item(items.at(row)), false);
+    };
+    const auto waitForRow = [&](int row) {
+        return QTest::qWaitFor([&] {
+            return window->playlistPlayback()->context()
+                && window->playlistPlayback()->context()->itemId == items.at(row)
+                && player.state() == KaraokePlayer::State::Playing;
+        }, 5000);
+    };
+
+    // The selection is elsewhere and stays there throughout.
+    list->setCurrentRow(0);
+    scroll->setValue(0);
+    QVERIFY(!rowVisible(list, 16));
+    // Rows 15-20, below the rows in view: started by hand, then by Autoplay.
+    start(16);
+    QVERIFY(waitForRow(16));
+    QVERIFY(rowVisible(list, 16));
+    QCOMPARE(list->currentRow(), 0);
+    scroll->setValue(0);  // Frankie scrolls back up during the song...
+    QTest::qWait(400);
+    QCOMPARE(scroll->value(), 0);  // ...and stays there
+    QVERIFY(waitForRow(17));
+    QVERIFY(rowVisible(list, 17));  // shown once Autoplay moved on
+    QCOMPARE(list->currentRow(), 0);
+    const int shown = scroll->value();
+    QTest::qWait(300);
+    QCOMPARE(scroll->value(), shown);  // no scrolling while it plays
+    scroll->setValue(0);
+    QVERIFY(waitForRow(18));
+    QVERIFY(rowVisible(list, 18));  // and again at the next one
+    QCOMPARE(list->currentRow(), 0);
+    player.stop();
+
+    // Above the rows in view.
+    start(5);
+    QVERIFY(waitForRow(5));
+    scroll->setValue(scroll->maximum());
+    QVERIFY(!rowVisible(list, 6));
+    QVERIFY(waitForRow(6));
+    QVERIFY(rowVisible(list, 6));
+    QCOMPARE(list->currentRow(), 0);
+
+    // Reordered while it plays: the playing song moved far down; what follows
+    // it there is shown when Autoplay gets to it.
+    QVERIFY(playlists->moveItem(items.at(6), 99));
+    view->refresh();
+    QCOMPARE(itemIds(*playlists, playlistId).at(100), items.at(100));
+    QVERIFY(!rowVisible(list, 100));
+    QVERIFY(QTest::qWaitFor([&] {
+        return window->playlistPlayback()->context()->itemId == items.at(100)
+            && player.state() == KaraokePlayer::State::Playing;
+    }, 5000));
+    QVERIFY(rowVisible(list, 100));
+    player.stop();
+
+    // A library song: the playlist is not scrolled.
+    scroll->setValue(0);
+    LibraryView* library = window->libraryView();
+    library->searchBox()->clear();
+    library->refreshSearch();
+    const int libraryRow = libraryRowForSongId(library, songs.secondId);
+    library->resultsList()->setCurrentIndex(library->resultsList()->model()->index(libraryRow, 0));
+    QTest::mouseClick(library->singButton(), Qt::LeftButton);
+    QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+    QTest::qWait(300);
+    QCOMPARE(scroll->value(), 0);
+    player.stop();
+
+    // After the program is opened again, the same.
+    window.reset();
+    playlists.reset();
+    PlaylistStore reopened(playlistsPath);
+    QVERIFY(reopened.open(nullptr, controller.libraryRoots()));
+    MainWindow again(&player, &settings, &controller, &reopened);
+    again.setShowErrorDialogs(false);
+    again.resize(1366, 768);
+    again.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&again));
+    QListWidget* reopenedList = again.playlistView()->itemList();
+    const QList<qint64> reopenedItems = itemIds(reopened, playlistId);
+    reopenedList->setCurrentRow(0);
+    reopenedList->verticalScrollBar()->setValue(0);
+    emit again.playlistView()->playRequested(*reopened.item(reopenedItems.at(40)), false);
+    reopenedList->verticalScrollBar()->setValue(0);
+    QVERIFY(QTest::qWaitFor([&] {
+        return again.playlistPlayback()->context()->itemId == reopenedItems.at(41)
+            && player.state() == KaraokePlayer::State::Playing;
+    }, 5000));
+    QVERIFY(rowVisible(reopenedList, 41));
+    QCOMPARE(reopenedList->currentRow(), 0);
+    player.stop();
+}
+
+void TestPlaylistView::autoplayStateIsShownInWords()
+{
+    QTemporaryDir temporary;
+    LibraryController controller(temporary.filePath(QStringLiteral("app/library.sqlite")));
+    prepareLibrary(temporary, controller);
+    const QString playlistsPath = temporary.filePath(QStringLiteral("app/playlists.sqlite"));
+    {
+        PlaylistStore playlists(playlistsPath);
+        QVERIFY(playlists.open(nullptr, controller.libraryRoots()));
+        QVERIFY(playlists.createPlaylist(QStringLiteral("Words")));
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+        MainWindow window(&player, &settings, &controller, &playlists);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QPushButton* toggle = window.playlistView()->autoplayButton();
+        QLabel* state = window.playlistView()->autoplayStateLabel();
+        // Beside the switch in the player bar, saying which in words.
+        QCOMPARE(state->parentWidget(), toggle->parentWidget());
+        QVERIFY(state->isVisible());
+        QCOMPARE(state->text(), QStringLiteral("OFF"));
+        QCOMPARE(state->property("on").toBool(), false);
+        const int offWidth = state->width();
+        QTest::mouseClick(toggle, Qt::LeftButton);
+        QVERIFY(playlists.autoplay());
+        QCOMPARE(state->text(), QStringLiteral("ON"));
+        QCOMPARE(state->property("on").toBool(), true);
+        QCOMPARE(toggle->text(), QStringLiteral("Autoplay: On"));
+        QCOMPARE(state->width(), offWidth);  // nothing beside it moves
+        // A right-click does nothing; clicking the word works too.
+        QTest::mouseClick(state, Qt::RightButton);
+        QVERIFY(playlists.autoplay());
+        QCOMPARE(state->text(), QStringLiteral("ON"));
+        QTest::mouseClick(state, Qt::LeftButton);
+        QVERIFY(!playlists.autoplay());
+        QCOMPARE(state->text(), QStringLiteral("OFF"));
+        QTest::mouseClick(state, Qt::LeftButton);
+        QVERIFY(playlists.autoplay());
+        // Every scale: whole, and as wide as before.
+        for (const int percent : {80, 100, 125, 150}) {
+            theme::setScalePercent(percent);
+            QCoreApplication::processEvents();
+            QVERIFY2(state->width() >= state->fontMetrics().horizontalAdvance(QStringLiteral("OFF")),
+                     qPrintable(QString::number(percent)));
+        }
+        theme::setScalePercent(100);
+    }
+    // As it was saved: ON after a restart.
+    PlaylistStore reopened(playlistsPath);
+    QVERIFY(reopened.open(nullptr, controller.libraryRoots()));
+    BusTestPlayer player;
+    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+    MainWindow window(&player, &settings, &controller, &reopened);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(window.playlistView()->autoplayStateLabel()->text(), QStringLiteral("ON"));
+    QVERIFY(window.playlistView()->autoplayButton()->isChecked());
+}
+
+void TestPlaylistView::nextUpStepsAsideOnAShortLine()
+{
+    // Now Playing comes first: where the line is too short for both (150% on
+    // a small screen), Next Up is left out instead of cutting the song's
+    // name; where there is room both are whole.
+    ui::NowPlayingWidths line;
+    line.room = 900;
+    line.nextCaption = 100;
+    line.song = 300;
+    line.next = 250;
+    line.status = 120;
+    line.nextShortest = 180;
+    ui::NowPlayingFit fit = ui::fitNowPlaying(line);
+    QVERIFY(fit.showNext);
+    QCOMPARE(fit.songMax, 300);  // whole names
+    QCOMPARE(fit.nextMax, 250);
+    QCOMPARE(fit.statusMax, 900 - 100 - 300 - 250);
+    // Short: the song keeps its whole name, Next Up steps aside.
+    line.room = 500;
+    fit = ui::fitNowPlaying(line);
+    QVERIFY(!fit.showNext);
+    QCOMPARE(fit.songMax, -1);
+    QCOMPARE(fit.statusMax, 500 - 300);
+    QVERIFY(fit.statusMax + line.song <= line.room);
+    // Just room for both: Next Up shown, cut short, the song whole.
+    line.room = 300 + 100 + 180;
+    fit = ui::fitNowPlaying(line);
+    QVERIFY(fit.showNext);
+    QCOMPARE(fit.songMax, 300);
+    QCOMPARE(fit.nextMax, 180);
+    QCOMPARE(fit.statusMax, 0);
+    line.room -= 1;
+    QVERIFY(!ui::fitNowPlaying(line).showNext);
+    // A very long name: 70% of the room is enough for it to keep first place.
+    line.room = 1000;
+    line.song = 2000;
+    fit = ui::fitNowPlaying(line);
+    QVERIFY(fit.showNext);
+    QVERIFY(fit.songMax >= 700);
+    QCOMPARE(fit.songMax + fit.nextMax + fit.statusMax, 1000 - 100);
+    line.room = 800;  // 70% (560) + Next Up's least (180) + caption: no room
+    QVERIFY(!ui::fitNowPlaying(line).showNext);
+    // Nothing next: nothing shown, the status no wider than the song leaves.
+    line.next = 0;
+    line.room = 2000;
+    line.song = 300;
+    fit = ui::fitNowPlaying(line);
+    QVERIFY(!fit.showNext);
+    QCOMPARE(fit.statusMax, 2000 - 300);
+
+    // In the window: shown where there is room, and the bar keeps its height.
+    QTemporaryDir temporary;
+    LibraryController controller(temporary.filePath(QStringLiteral("app/library.sqlite")));
+    const LibrarySongs songs = prepareLibrary(temporary, controller);
+    PlaylistStore playlists(temporary.filePath(QStringLiteral("app/playlists.sqlite")));
+    QVERIFY(playlists.open(nullptr, controller.libraryRoots()));
+    QVERIFY(playlists.setAutoplay(true));
+    qint64 playlistId = 0;
+    QVERIFY(playlists.createPlaylist(QStringLiteral("Short Line"), &playlistId));
+    const qint64 second = addSong(playlists, controller, playlistId, songs.secondId);
+    addSong(playlists, controller, playlistId, songs.thirdId);
+    BusTestPlayer player;
+    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+    MainWindow window(&player, &settings, &controller, &playlists);
+    window.setShowErrorDialogs(false);
+    window.resize(1366, 768);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* bar = window.findChild<QWidget*>(QStringLiteral("playerBar"));
+    QVERIFY(bar);
+    const int idleHeight = bar->height();
+    QListWidget* list = window.playlistView()->itemList();
+    list->setCurrentRow(rowOfItem(list, second));
+    window.playlistView()->playSelected();
+    QTest::mouseClick(window.pauseButton(), Qt::LeftButton);
+    QCOMPARE(player.state(), KaraokePlayer::State::Paused);
+    QCoreApplication::processEvents();
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+    QVERIFY(window.nextUpShown());
+    QCOMPARE(bar->height(), idleHeight);
+    QVERIFY(!window.playlistView()->autoplayStateLabel()->isHidden());
+    player.stop();
+    QVERIFY(!window.nextUpShown());
+    QCOMPARE(bar->height(), idleHeight);
+}
+
+void TestPlaylistView::nextUpNeverOutlivesWhatAutoplayWouldDo()
+{
+    QTemporaryDir temporary;
+    LibraryController controller(temporary.filePath(QStringLiteral("app/library.sqlite")));
+    const LibrarySongs songs = prepareLibrary(temporary, controller);
+    PlaylistStore playlists(temporary.filePath(QStringLiteral("app/playlists.sqlite")));
+    QVERIFY(playlists.open(nullptr, controller.libraryRoots()));
+    QVERIFY(playlists.setAutoplay(true));
+    qint64 playlistId = 0;
+    QVERIFY(playlists.createPlaylist(QStringLiteral("Only One"), &playlistId));
+    const qint64 second = addSong(playlists, controller, playlistId, songs.secondId);
+    const qint64 next = addSong(playlists, controller, playlistId, songs.thirdId);
+    // The successor's remembered song id is stale (a rebuilt library gave it
+    // to another song): it is named as playing would find it, by its file.
+    QVERIFY(PlaylistStoreTestAccess::setSongId(playlists, next, songs.firstId));
+
+    BusTestPlayer player;
+    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+    MainWindow window(&player, &settings, &controller, &playlists);
+    window.setShowErrorDialogs(false);
+    window.resize(1366, 768);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    PlaylistView* view = window.playlistView();
+    QListWidget* list = view->itemList();
+    QVERIFY(PlaylistStoreTestAccess::setSongId(playlists, next, songs.firstId));
+    list->setCurrentRow(rowOfItem(list, second));
+    view->playSelected();
+    QTest::mouseClick(window.pauseButton(), Qt::LeftButton);
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
+
+    // Autoplay cannot be saved: the switch and its word stay as Autoplay is.
+    QVERIFY(PlaylistStoreTestAccess::makeReadOnly(playlists));
+    QTest::mouseClick(view->autoplayButton(), Qt::LeftButton);
+    QVERIFY(playlists.autoplay());
+    QVERIFY(view->autoplayButton()->isChecked());
+    QCOMPARE(view->autoplayStateLabel()->text(), QStringLiteral("ON"));
+    QCOMPARE(window.nextUpText(), QStringLiteral("Test Singer – Third Song"));
 }
 
 QTEST_MAIN(TestPlaylistView)

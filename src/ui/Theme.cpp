@@ -51,6 +51,10 @@ QToolTip {
 #nowPlayingCaption { color: #8d8982; font-size: 12px; font-weight: 600; }
 #nowPlayingSong { color: #eaa244; font-size: 15px; font-weight: 600; }
 #playerStatus { color: #8d8982; font-size: 12px; }
+#nextUpSong { color: #ece8e1; font-size: 14px; font-weight: 600; }
+/* Autoplay's state in words beside its switch: ON strong, OFF quiet. */
+QLabel#autoplayState { color: #8d8982; font-size: 13px; font-weight: 700; min-width: AUTOPLAY_STATE_WIDTH; }
+QLabel#autoplayState[on="true"] { color: #eaa244; }
 #songKeyInfo { color: #b9b5ae; font-size: 13px; font-weight: 600; }
 QLabel#controlCaption { color: #b9b5ae; font-size: 14px; }
 QLabel#settingValue {
@@ -422,6 +426,13 @@ QString scaledStyleSheet()
     valueFont.setBold(true);
     const int valueWidth = std::max(px(46), QFontMetrics(valueFont).horizontalAdvance(QStringLiteral("150%")) + px(4));
     result.replace(QStringLiteral("VALUE_MIN_WIDTH"), QString::number(valueWidth) + QStringLiteral("px"));
+    // Autoplay's "ON"/"OFF" takes the same room either way: nothing beside
+    // it moves when it is switched.
+    QFont stateFont = QApplication::font();
+    stateFont.setPixelSize(px(13));
+    stateFont.setBold(true);
+    const int stateWidth = QFontMetrics(stateFont).horizontalAdvance(QStringLiteral("OFF")) + px(2);
+    result.replace(QStringLiteral("AUTOPLAY_STATE_WIDTH"), QString::number(stateWidth) + QStringLiteral("px"));
     return result;
 }
 

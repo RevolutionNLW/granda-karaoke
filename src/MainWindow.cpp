@@ -19,6 +19,7 @@
 #include "ui/Controls.h"
 #include "ui/Shortcuts.h"
 #include "ui/ElidedLabel.h"
+#include "ui/NowPlayingLine.h"
 #include "ui/Theme.h"
 
 #include <QAbstractButton>
@@ -214,6 +215,11 @@ MainWindow::MainWindow(KaraokePlayer* player, ISongSettingsStore* settingsStore,
     });
     connect(m_player, &KaraokePlayer::settingsChanged, this, &MainWindow::updateControls);
     connect(m_player, &KaraokePlayer::frameChanged, m_lyrics, &LyricsView::setFrame);
+    // Next Up follows the playing item, the playlist's order and Autoplay
+    // (never the selection), and the player's state (see onStateChanged).
+    connect(m_playlistPlayback, &PlaylistPlayback::contextChanged, this, &MainWindow::updateNextUp);
+    if (m_playlistView)
+        connect(m_playlistView, &PlaylistView::contentsChanged, this, &MainWindow::updateNextUp);
     // Skip trailing silence during Autoplay (Settings > Playback).
     m_audibleEnds = new AudibleEnds(
         m_libraryController ? m_libraryController->enrichmentCachePath() : QString(), this);
@@ -317,6 +323,13 @@ QWidget* MainWindow::buildPlayerBar()
                                QStringLiteral("appTitle"));
     auto* nowPlaying = new QFrame(bar);
     nowPlaying->setObjectName(QStringLiteral("nowPlaying"));
+    m_nowPlaying = nowPlaying;
+    nowPlaying->installEventFilter(this);
+    // A new scale changes every width on the line: laid out again once the
+    // new fonts are in place.
+    connect(theme::notifier(), &theme::Notifier::changed, nowPlaying, [this] {
+        QTimer::singleShot(0, this, &MainWindow::fitNowPlayingLine);
+    });
     auto* nowCaption = makeLabel(QStringLiteral("NOW PLAYING:"), nowPlaying,
                                  QStringLiteral("nowPlayingCaption"));
     // Long names are shortened with "..." rather than widening the window.
@@ -328,12 +341,21 @@ QWidget* MainWindow::buildPlayerBar()
     // controls below while Key is pressed.
     m_songKeyLabel = makeLabel(QString(), nowPlaying, QStringLiteral("songKeyInfo"));
     m_songKeyLabel->setVisible(false);
+    // The song Autoplay plays next, on the same line (see updateNextUp).
+    m_nextUpCaption = makeLabel(QStringLiteral("NEXT UP:"), nowPlaying,
+                                QStringLiteral("nowPlayingCaption"));
+    m_nextUpLabel = makeElidedLabel(nowPlaying, QStringLiteral("nextUpSong"));
+    m_nextUpCaption->setVisible(false);
+    m_nextUpLabel->setVisible(false);
     auto* nowLayout = new QHBoxLayout(nowPlaying);
     nowLayout->setContentsMargins(14, 7, 14, 7);
     nowLayout->setSpacing(8);
     nowLayout->addWidget(nowCaption);
     nowLayout->addWidget(m_songLabel, 3);
     nowLayout->addWidget(m_songKeyLabel);
+    theme::addSpacing(nowLayout, 8);
+    nowLayout->addWidget(m_nextUpCaption);
+    nowLayout->addWidget(m_nextUpLabel, 2);
     nowLayout->addWidget(m_statusLabel, 2);
 
     auto* topRow = new QHBoxLayout;
@@ -411,6 +433,7 @@ QWidget* MainWindow::buildPlayerBar()
         controlRow->addWidget(makeLabel(QStringLiteral("Autoplay"), bar,
                                         QStringLiteral("controlCaption")));
         controlRow->addWidget(m_playlistView->takeAutoplayButton());
+        controlRow->addWidget(m_playlistView->autoplayStateLabel());
     }
     separator(controlRow);
     controlRow->addLayout(keyRow);
@@ -725,6 +748,8 @@ void MainWindow::setPlaylistInUse(bool playlist)
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_nowPlaying && event->type() == QEvent::Resize)
+        fitNowPlayingLine();
     if (event->type() == QEvent::MouseButtonPress && m_library) {
         if (watched == m_playlistView->itemList()->viewport())
             setPlaylistInUse(true);
@@ -1465,6 +1490,7 @@ void MainWindow::onStateChanged(KaraokePlayer::State state)
         break;
     }
     updateControls();
+    updateNextUp();
 }
 
 void MainWindow::onError(const QString& message)
@@ -1513,6 +1539,105 @@ QString MainWindow::songTitle()
 QString MainWindow::songText() const
 {
     return m_songLabel->text();
+}
+
+QString MainWindow::nextUpText() const
+{
+    return m_nextUpLabel ? m_nextUpLabel->text() : QString();
+}
+
+bool MainWindow::nextUpShown() const
+{
+    return m_nextUpLabel && !m_nextUpLabel->isHidden();
+}
+
+void MainWindow::updateNextUp()
+{
+    if (!m_nextUpLabel)
+        return;
+    using State = KaraokePlayer::State;
+    const State state = m_player->state();
+    const std::optional<PlaybackContext> context = m_playlistPlayback->context();
+    QString next;
+    if (context && !m_previewing && (state == State::Playing || state == State::Paused)
+        && m_playlistStore && m_playlistStore->isOpen() && m_playlistStore->autoplay()) {
+        if (const std::optional<PlaylistEntry> entry =
+                m_playlistStore->itemAfter(context->playlistId, context->itemId)) {
+            // Named as Now Playing names a song: from the library when it
+            // knows the song (found as playing it would find it, never by
+            // a remembered id alone), else as the playlist remembers it.
+            const PlaylistSongResolution resolution = m_libraryController
+                ? m_libraryController->resolvePlaylistSong(*entry) : PlaylistSongResolution{};
+            const auto song = resolution ? m_libraryController->songRef(resolution.songId)
+                                         : std::nullopt;
+            QString title = song ? song->title.trimmed() : entry->title.trimmed();
+            QString artist = song ? song->artist.trimmed() : entry->artist.trimmed();
+            if (title.isEmpty()) {
+                title = QFileInfo(entry->mp3RelPath).completeBaseName();
+                artist.clear();
+            }
+            next = artist.isEmpty() ? title : artist + QStringLiteral(" \u2013 ") + title;
+        }
+    }
+    m_nextUpLabel->setText(next);
+    m_nextUpLabel->setToolTip(next.isEmpty() ? QString() : QStringLiteral("Next up: %1").arg(next));
+    fitNowPlayingLine();
+}
+
+void MainWindow::fitNowPlayingLine()
+{
+    if (!m_nowPlaying || !m_nextUpLabel)
+        return;
+    // Worked out again only when something it depends on has changed (it is
+    // asked on every position tick, when usually nothing has).
+    const QString inputs = QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
+        .arg(m_nowPlaying->width()).arg(theme::px(100)).arg(m_songLabel->text(), m_nextUpLabel->text(),
+             m_statusLabel->text(), m_songKeyLabel->isHidden() ? QString() : m_songKeyLabel->text())
+        .arg(m_nowPlaying->isVisible());
+    if (inputs == m_fittedInputs)
+        return;
+    m_fittedInputs = inputs;
+    // Measured in the fonts the style sheet gives them at this scale.
+    for (QWidget* part : m_nowPlaying->findChildren<QWidget*>())
+        part->ensurePolished();
+    // The room the song, Next Up and the status share: the line less its
+    // other parts (captions, key, gaps), Next Up's caption counted apart.
+    const QLayout* layout = m_nowPlaying->layout();
+    const QMargins margins = layout->contentsMargins();
+    int room = m_nowPlaying->contentsRect().width() - margins.left() - margins.right();
+    int shown = 0;
+    for (int i = 0; i < layout->count(); ++i) {
+        QLayoutItem* item = layout->itemAt(i);
+        QWidget* widget = item->widget();
+        if (widget == m_nextUpCaption || widget == m_nextUpLabel || (widget && widget->isHidden()))
+            continue;
+        ++shown;
+        if (widget != m_songLabel && widget != m_statusLabel)
+            room -= item->sizeHint().width();
+    }
+    room = std::max(0, room - layout->spacing() * std::max(0, shown - 1));
+    const auto textWidth = [](const QLabel* label) {
+        return label->text().isEmpty() ? 0 : label->fontMetrics().horizontalAdvance(label->text()) + 2;
+    };
+    ui::NowPlayingWidths widths;
+    widths.room = room;
+    widths.nextCaption = m_nextUpCaption->sizeHint().width() + 2 * layout->spacing();
+    widths.song = textWidth(m_songLabel);
+    widths.next = textWidth(m_nextUpLabel);
+    widths.status = textWidth(m_statusLabel);
+    widths.nextShortest = m_nextUpLabel->fontMetrics().averageCharWidth() * 18;
+    const ui::NowPlayingFit fit = ui::fitNowPlaying(widths);
+    if (m_nextUpLabel->isHidden() == fit.showNext) {
+        m_nextUpCaption->setVisible(fit.showNext);
+        m_nextUpLabel->setVisible(fit.showNext);
+    }
+    // Only maximum widths are set, so the window never grows for these.
+    const auto limit = [](QWidget* label, int width) {
+        label->setMaximumWidth(width < 0 ? QWIDGETSIZE_MAX : width);
+    };
+    limit(m_songLabel, fit.songMax);
+    limit(m_nextUpLabel, fit.nextMax);
+    limit(m_statusLabel, fit.statusMax);
 }
 
 void MainWindow::updateControls()
@@ -1622,4 +1747,6 @@ void MainWindow::updateControls()
     m_tempoDownButton->setEnabled(adjustable && tempo > kMinTempo);
     m_tempoUpButton->setEnabled(adjustable && tempo < kMaxTempo);
     m_tempoResetButton->setEnabled(adjustable);
+    // Last: the line's texts (song, status, key) are as they now are.
+    fitNowPlayingLine();
 }

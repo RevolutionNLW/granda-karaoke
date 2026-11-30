@@ -20,6 +20,8 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
+#include <QStyle>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
@@ -500,6 +502,11 @@ PlaylistView::PlaylistView(PlaylistStore* store, LibraryController* libraryContr
     m_autoplayButton->setText(QStringLiteral("Autoplay: Off"));
     m_autoplayButton->setObjectName(QStringLiteral("autoplayButton"));
     m_autoplayButton->setToolTip(QStringLiteral("Play the next playlist song by itself"));
+    m_autoplayState = new QLabel(QStringLiteral("OFF"), pane);
+    m_autoplayState->setObjectName(QStringLiteral("autoplayState"));
+    m_autoplayState->setToolTip(m_autoplayButton->toolTip());
+    m_autoplayState->setCursor(Qt::PointingHandCursor);
+    m_autoplayState->installEventFilter(this);
 
     auto* paneLayout = new QVBoxLayout(pane);
     paneLayout->setContentsMargins(1, 1, 1, 1);
@@ -512,6 +519,8 @@ PlaylistView::PlaylistView(PlaylistStore* store, LibraryController* libraryContr
     m_autoplayRow = new QHBoxLayout;
     m_autoplayRow->setContentsMargins(14, 0, 14, 10);
     m_autoplayRow->addWidget(m_autoplayButton);
+    m_autoplayRow->addWidget(m_autoplayState);
+    m_autoplayRow->addStretch();
     paneLayout->addLayout(m_autoplayRow);
 
     auto* layout = new QVBoxLayout(this);
@@ -552,17 +561,26 @@ PlaylistView::PlaylistView(PlaylistStore* store, LibraryController* libraryContr
             this, [this] { moveSelected(1); });
     connect(m_removeButton, &QPushButton::clicked, this, &PlaylistView::removeSelected);
     connect(m_autoplayButton, &QPushButton::toggled, this, [this](bool enabled) {
-        m_autoplayButton->setText(enabled ? QStringLiteral("Autoplay: On")
-                                          : QStringLiteral("Autoplay: Off"));
+        showAutoplayState(enabled);
         if (m_store && m_store->isOpen()) {
             QString error;
-            if (!m_store->setAutoplay(enabled, &error))
+            if (!m_store->setAutoplay(enabled, &error)) {
                 showStoreError(QStringLiteral("Autoplay could not be saved."), error);
+                // The switch and its word show what Autoplay really does.
+                const bool actual = m_store->autoplay();
+                const QSignalBlocker blocker(m_autoplayButton);
+                m_autoplayButton->setChecked(actual);
+                showAutoplayState(actual);
+            }
         }
+        emit contentsChanged();
     });
+    showAutoplayState(false);
     if (m_playback) {
         connect(m_playback, &PlaylistPlayback::contextChanged,
                 this, &PlaylistView::updatePlaybackMarkers);
+        connect(m_playback, &PlaylistPlayback::contextChanged,
+                this, &PlaylistView::revealPlayingRow);
         connect(m_playback, &PlaylistPlayback::playbackStateChanged,
                 this, &PlaylistView::updatePlaybackMarkers);
     }
@@ -644,9 +662,19 @@ void PlaylistView::setActive(bool active)
     m_items->viewport()->update();
 }
 
+void PlaylistView::showAutoplayState(bool on)
+{
+    m_autoplayButton->setText(on ? QStringLiteral("Autoplay: On") : QStringLiteral("Autoplay: Off"));
+    m_autoplayState->setText(on ? QStringLiteral("ON") : QStringLiteral("OFF"));
+    m_autoplayState->setProperty("on", on);
+    m_autoplayState->style()->unpolish(m_autoplayState);
+    m_autoplayState->style()->polish(m_autoplayState);
+}
+
 QPushButton* PlaylistView::takeAutoplayButton()
 {
     m_autoplayRow->removeWidget(m_autoplayButton);
+    m_autoplayRow->removeWidget(m_autoplayState);
     // The empty row must not leave a gap under the playlist's buttons.
     m_autoplayRow->setContentsMargins(0, 0, 0, 0);
     m_autoplayRow->setProperty("fksLayoutMargins", QVariant::fromValue(QMargins()));
@@ -698,19 +726,20 @@ void PlaylistView::refresh()
         m_chooser->setEnabled(false);
         m_newButton->setEnabled(false);
         m_autoplayButton->setEnabled(false);
+        m_autoplayState->setEnabled(false);
         updateButtons();
         emit displayedPlaylistChanged(false);
+        emit contentsChanged();
         return;
     }
     m_chooser->setEnabled(true);
     m_newButton->setEnabled(true);
     m_autoplayButton->setEnabled(true);
+    m_autoplayState->setEnabled(true);
     {
         const QSignalBlocker blocker(m_autoplayButton);
         m_autoplayButton->setChecked(m_store->autoplay());
-        m_autoplayButton->setText(m_autoplayButton->isChecked()
-                                      ? QStringLiteral("Autoplay: On")
-                                      : QStringLiteral("Autoplay: Off"));
+        showAutoplayState(m_autoplayButton->isChecked());
     }
     const qint64 preferred = displayedPlaylistId() != 0
         ? displayedPlaylistId() : m_store->lastPlaylistId();
@@ -763,6 +792,7 @@ void PlaylistView::refreshItems(qint64 selectItemId, bool ensureVisible)
         if (m_store && m_store->isOpen())
             setMessageText(QStringLiteral("No playlists yet \u2014 press New"));
         updateButtons();
+        emit contentsChanged();  // a playlist deleted: perhaps the one playing
         return;
     }
 
@@ -820,6 +850,26 @@ void PlaylistView::refreshItems(qint64 selectItemId, bool ensureVisible)
     }
     updatePlaybackMarkers();
     updateButtons();
+    emit contentsChanged();
+}
+
+void PlaylistView::revealPlayingRow()
+{
+    const auto context = m_playback ? m_playback->context() : std::optional<PlaybackContext>();
+    if (!context) {
+        m_revealedItemId = 0;  // the next playlist song played is shown again
+        return;
+    }
+    if (context->itemId == m_revealedItemId || context->playlistId != displayedPlaylistId())
+        return;
+    m_revealedItemId = context->itemId;
+    for (int row = 0; row < m_items->count(); ++row) {
+        QListWidgetItem* item = m_items->item(row);
+        if (item->data(ItemIdRole).toLongLong() == context->itemId) {
+            m_items->scrollToItem(item, QAbstractItemView::EnsureVisible);
+            return;
+        }
+    }
 }
 
 void PlaylistView::updatePlaybackMarkers()
@@ -998,6 +1048,14 @@ bool PlaylistView::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == m_items->viewport() && event->type() == QEvent::Resize)
         m_columnHeader->update();
+    if (watched == m_autoplayState && event->type() == QEvent::MouseButtonRelease) {
+        // As a button: the left button, let go over the word.
+        const auto* release = static_cast<QMouseEvent*>(event);
+        if (release->button() == Qt::LeftButton && m_autoplayButton->isEnabled()
+            && m_autoplayState->rect().contains(release->position().toPoint()))
+            m_autoplayButton->click();
+        return true;
+    }
     if (watched == m_items->viewport()
         && event->type() == QEvent::Drop) {
         auto acceptCopy = [](QDropEvent* drop) {

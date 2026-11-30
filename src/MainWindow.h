@@ -25,6 +25,7 @@ class PlaylistView;
 class RememberedSettingsIndex;
 struct PlaylistEntry;
 class QStackedWidget;
+class QFrame;
 class QLabel;
 class QPushButton;
 class QToolButton;
@@ -76,6 +77,10 @@ public:
     QLabel* tempoValueLabel() const { return m_tempoValueLabel; }
     QString statusText() const;
     QString songText() const;
+    // The playlist song Autoplay will play next ("" while there is none).
+    // nextUpShown(): it is on the Now Playing line (there is room for it).
+    QString nextUpText() const;
+    bool nextUpShown() const;
     LibraryView* libraryView() const { return m_library; }
     PlaylistView* playlistView() const { return m_playlistView; }
     PlaylistPlayback* playlistPlayback() const { return m_playlistPlayback; }
@@ -177,6 +182,14 @@ private:
     void onStateChanged(KaraokePlayer::State state);
     void onError(const QString& message);
     void updateControls();
+    // Next Up: the song after the one playing in its playlist, exactly as
+    // Autoplay will find it (PlaylistStore::itemAfter on the playing item),
+    // shown only while a playlist song plays or is paused with Autoplay on.
+    void updateNextUp();
+    // Lays out the Now Playing line (see ui/NowPlayingLine.h): the song being
+    // sung first; Next Up only where there is room for it as well; the
+    // status gives way.
+    void fitNowPlayingLine();
     void showError(const QString& message);
     void setPreviewing(bool previewing);
 
@@ -207,6 +220,10 @@ private:
     MetadataReviewDialog* m_review = nullptr;
     QLabel* m_songLabel;
     QLabel* m_statusLabel;
+    QLabel* m_nextUpCaption = nullptr;
+    QLabel* m_nextUpLabel = nullptr;
+    QFrame* m_nowPlaying = nullptr;
+    QString m_fittedInputs;  // what fitNowPlayingLine last fitted
     QPushButton* m_lyricsButton;
     QToolButton* m_settingsButton;
     QPushButton* m_playButton;

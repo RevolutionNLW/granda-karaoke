@@ -59,8 +59,11 @@ public:
     QPushButton* moveDownButton() const { return m_moveDownButton; }
     QPushButton* removeButton() const { return m_removeButton; }
     QPushButton* autoplayButton() const { return m_autoplayButton; }
+    // "ON" or "OFF" beside the switch, in words as well as colour (clicking
+    // it flips the switch too).
+    QLabel* autoplayStateLabel() const { return m_autoplayState; }
     // Autoplay is shown with the player controls; the view keeps it in step
-    // with the playlist store.
+    // with the playlist store. The state label goes with it.
     QPushButton* takeAutoplayButton();
     QTabBar* playlistTabs() const { return m_tabs; }
     // Asking before a song is removed can be turned off (Settings); deleting
@@ -98,6 +101,9 @@ signals:
     void interacted();
     // Another row (or none) is selected.
     void selectionChanged();
+    // The playlists, their songs or Autoplay changed: the song Autoplay
+    // plays next may have changed too.
+    void contentsChanged();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -107,6 +113,11 @@ private:
     void refreshItems(qint64 selectItemId = 0, bool ensureVisible = false);
     void updateButtons();
     void updatePlaybackMarkers();
+    // Scrolls the playlist so the song being played can be seen, once each
+    // time another playlist song starts (never the selection, and never
+    // again while it plays: a playlist scrolled elsewhere stays there).
+    void revealPlayingRow();
+    void showAutoplayState(bool on);
     void createPlaylist();
     void renamePlaylist();
     void deletePlaylist();
@@ -140,7 +151,9 @@ private:
     QPushButton* m_moveDownButton;
     QPushButton* m_removeButton;
     QPushButton* m_autoplayButton;
+    QLabel* m_autoplayState;
     QHBoxLayout* m_autoplayRow;
+    qint64 m_revealedItemId = 0;
     NamePrompt m_namePrompt;
     DeleteConfirmation m_deleteConfirmation;
     RemoveConfirmation m_removeConfirmation;
