@@ -29,13 +29,24 @@ function Check([bool] $ok, [string] $what) {
 function InstalledVersion { (Get-ItemProperty -Path $uninstallKey -ErrorAction SilentlyContinue).DisplayVersion }
 function RunSetup([string] $setup, [string[]] $extra = @(), [string] $name) {
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$(Join-Path $logs "$name.log")") + $extra
-    $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru -Wait
+    # Not -Wait: that also waits for the program an update reopens.
+    $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru
+    $null = $process.Handle   # keeps the exit code readable
+    if (-not $process.WaitForExit(600000)) { $process.Kill(); return -1 }
     return $process.ExitCode
+}
+function CloseProgram {
+    Get-Process FrankiesKaraokeStudio -ErrorAction SilentlyContinue | ForEach-Object {
+        [void]$_.CloseMainWindow()
+        if (-not $_.WaitForExit(60000)) { $_.Kill() }
+    }
 }
 function SelfCheck([string] $name) {
     $report = Join-Path $logs "$name-self-check.txt"
     $song = Get-ChildItem (Join-Path $appDir 'Test Songs') -Filter *.mp3 | Select-Object -First 1
-    $process = Start-Process -FilePath $exe -ArgumentList @('--self-check', "`"$report`"", "`"$($song.FullName)`"") -PassThru -Wait
+    $process = Start-Process -FilePath $exe -ArgumentList @('--self-check', "`"$report`"", "`"$($song.FullName)`"") -PassThru
+    $null = $process.Handle
+    if (-not $process.WaitForExit(300000)) { $process.Kill(); return -1 }
     return $process.ExitCode
 }
 # The installer and uninstaller must never touch the user's data folder. The
@@ -63,36 +74,33 @@ Check (Test-Path $desktop) 'Desktop shortcut'
 $code = SelfCheck 'old'
 Check ($code -eq 0) "installed program passes its self-check (exit $code)"
 
-Write-Host '2. An upgrade that fails half way keeps the old version'
-Remove-Item $resultFile -ErrorAction SilentlyContinue
-$code = RunSetup (Join-Path $Kit "failing\FrankiesKaraokeStudio-Setup-$Version-x64.exe") @('/FKSUPDATE', "/RESULTFILE=$resultFile") 'install-failing'
-Check ($code -ne 0) "failing installer reports failure (exit $code)"
-Check (Test-Path $obsolete) 'old version back in place (its obsolete file is there)'
-Check (-not (Test-Path (Join-Path $appDir 'Program.previous'))) 'no Program.previous left over'
-Check (-not (Test-Path (Join-Path $appDir 'Program.new'))) 'no Program.new left over'
-Check (-not (Test-Path (Join-Path $appDir 'Program\fail.marker'))) 'nothing of the failed version left'
-Check ((InstalledVersion) -eq '0.0.1') "still registered as 0.0.1 (got $(InstalledVersion))"
-$result = if (Test-Path $resultFile) { Get-Content -Raw $resultFile | ConvertFrom-Json } else { $null }
-Check ($null -ne $result -and -not $result.installed) "result file says not installed ($(if ($result) { $result.detail }))"
-$code = SelfCheck 'after-failure'
-Check ($code -eq 0) "old version still works after the failed upgrade (exit $code)"
-Get-Process FrankiesKaraokeStudio -ErrorAction SilentlyContinue | Stop-Process -Force
+Write-Host '2. An installation stopped while copying (killed) leaves the old version working'
+# What a killed installer or a power cut while copying leaves: the installed
+# Program untouched, a half-copied Program.new beside it.
+New-Item -ItemType Directory -Force -Path (Join-Path $appDir 'Program.new') | Out-Null
+Set-Content (Join-Path $appDir 'Program.new\half-copied.txt') 'an unfinished copy'
+Check ((InstalledVersion) -eq '0.0.1') 'still registered as 0.0.1'
+$code = SelfCheck 'after-interrupted-copy'
+Check ($code -eq 0) "old version works beside an unfinished copy (exit $code)"
+CloseProgram
 
 Write-Host '2b. An upgrade that fails during the swap puts the old version back'
 Remove-Item $resultFile -ErrorAction SilentlyContinue
 $code = RunSetup (Join-Path $Kit "failing-swap\FrankiesKaraokeStudio-Setup-$Version-x64.exe") @('/FKSUPDATE', "/RESULTFILE=$resultFile") 'install-failing-swap'
 Check ($code -ne 0) "installer failing in the swap reports failure (exit $code)"
 Check (Test-Path $obsolete) 'old version back in place after the failed swap'
-foreach ($left in 'Program.previous', 'Program.new', 'Program.failed') {
+foreach ($left in 'Program.previous', 'Program.new') {
     Check (-not (Test-Path (Join-Path $appDir $left))) "no $left left after the failed swap"
 }
 Check ((InstalledVersion) -eq '0.0.1') "still registered as 0.0.1 after the failed swap (got $(InstalledVersion))"
 $result = if (Test-Path $resultFile) { Get-Content -Raw $resultFile | ConvertFrom-Json } else { $null }
 Check ($null -ne $result -and -not $result.installed) "result file says not installed after the failed swap ($(if ($result) { $result.detail }))"
-Check ($null -eq (Get-Process FrankiesKaraokeStudio -ErrorAction SilentlyContinue)) 'the failed update did not open the program'
+Start-Sleep -Seconds 5
+Check ($null -ne (Get-Process FrankiesKaraokeStudio -ErrorAction SilentlyContinue)) 'the old version was opened again after the failed update'
+CloseProgram
 $code = SelfCheck 'after-failed-swap'
 Check ($code -eq 0) "old version still works after the failed swap (exit $code)"
-Get-Process FrankiesKaraokeStudio -ErrorAction SilentlyContinue | Stop-Process -Force
+CloseProgram
 
 Write-Host '3. An update waits for the open program, then installs and reopens it'
 Remove-Item $resultFile -ErrorAction SilentlyContinue
@@ -114,7 +122,7 @@ Check ($null -ne $result -and $result.installed -and $result.version -eq $Versio
 Start-Sleep -Seconds 5
 $reopened = Get-Process FrankiesKaraokeStudio -ErrorAction SilentlyContinue
 Check ($null -ne $reopened) 'program opened again after the update'
-$reopened | ForEach-Object { [void]$_.CloseMainWindow(); [void]$_.WaitForExit(60000) }
+CloseProgram
 Check (-not (Test-Path (Join-Path $appDir 'Program.previous'))) 'no Program.previous left after the update'
 Check (-not (Test-Path (Join-Path $appDir 'Program.new'))) 'no Program.new left after the update'
 $code = SelfCheck 'new'
@@ -144,12 +152,15 @@ Copy-Item (Join-Path $Kit 'fks-update-e2e.exe') $helperDir
 $e2eUpdates = Join-Path $env:RUNNER_TEMP 'e2e-updates'
 if (Test-Path $e2eUpdates) { Remove-Item -Recurse -Force $e2eUpdates }
 New-Item -ItemType Directory -Force -Path $e2eUpdates | Out-Null
-$e2e = Start-Process -FilePath (Join-Path $helperDir 'fks-update-e2e.exe') -PassThru -Wait -NoNewWindow `
+$e2e = Start-Process -FilePath (Join-Path $helperDir 'fks-update-e2e.exe') -PassThru -NoNewWindow `
     -ArgumentList @("`"$(Join-Path $Kit "FrankiesKaraokeStudio-Setup-$Version-x64.exe")`"", '0.0.1', $Version, "`"$e2eUpdates`"")
+$null = $e2e.Handle
+if (-not $e2e.WaitForExit(600000)) { $e2e.Kill() }
+Start-Sleep -Seconds 5   # the installer it started finishes and reopens the program
 Check ($e2e.ExitCode -eq 0) "update code downloaded, verified and installed $Version (exit $($e2e.ExitCode))"
 Check ((InstalledVersion) -eq $Version) "registered as $Version after the program's update (got $(InstalledVersion))"
 Check (-not (Test-Path $obsolete)) 'obsolete file gone after the program''s update'
-Get-Process FrankiesKaraokeStudio -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow(); [void]$_.WaitForExit(60000) }
+CloseProgram
 
 Write-Host '5. The user data was never touched'
 $after = DataFingerprint

@@ -18,8 +18,8 @@
 ; Rollback does not depend on Inno's own. The new version is copied in full
 ; into Program.new while the installed Program folder is left alone; only
 ; then are the two swapped with two renames (Program -> Program.previous,
-; Program.new -> Program), as the last file step (Setup can still abort and
-; put the old version back), and Program.previous is removed at the end. A failure or
+; Program.new -> Program) and Program.previous removed. If the swap fails the
+; old version is put back, re-registered, and Setup exits with code 1. A failure or
 ; cancel while copying removes Program.new and nothing else. If the power
 ; fails between the two renames, the next run of any installer finds no
 ; Program but a Program.previous and puts it back before doing anything
@@ -88,16 +88,13 @@ ConfirmUninstall=Remove %1 from this computer?%n%nSongs, playlists, corrections,
 Name: "desktopicon"; Description: "Put a shortcut on the desktop"; GroupDescription: "Shortcuts:"
 
 [Files]
-; Entries are installed in this order. The program goes to Program.new; the
-; last entry swaps it into place (SwapIn) while Setup can still abort and
-; roll back, before the uninstall entry and log are written.
+; The program goes to Program.new; it is swapped into place at the end (see
+; the code). Note: an exception in a BeforeInstall/AfterInstall function does
+; not stop Inno Setup (it is logged and installation goes on), so nothing
+; here relies on one.
 Source: "{#SourceDir}\Program\*"; DestDir: "{app}\Program.new"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\Test Songs\*"; DestDir: "{app}\Test Songs"; Flags: ignoreversion recursesubdirs createallsubdirs
-#ifdef FailForTesting
-; Tests only: an installation that fails after copying part of the program.
-Source: "{#SourceDir}\Check Installation.cmd"; DestDir: "{app}\Program.new"; DestName: "fail.marker"; AfterInstall: FailForTesting
-#endif
-Source: "{#SourceDir}\Check Installation.cmd"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: SwapIn
+Source: "{#SourceDir}\Check Installation.cmd"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Program\{#ExeName}"; WorkingDir: "{app}\Program"
@@ -105,22 +102,26 @@ Name: "{autoprograms}\{#AppName} - Check Installation"; Filename: "{app}\Check I
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Program\{#ExeName}"; WorkingDir: "{app}\Program"; Tasks: desktopicon
 
 [Run]
+; (Shown on the last page, after the swap.) An update reopens the program from
+; the code instead: plain [Run] entries run before the swap.
 Filename: "{app}\Program\{#ExeName}"; Description: "Open {#AppName} now"; Flags: nowait postinstall skipifsilent
-; An update reopens the program by itself.
-Filename: "{app}\Program\{#ExeName}"; Flags: nowait; Check: IsUpdate
 
 [UninstallDelete]
 ; The program's files were installed as Program.new and renamed: removed here.
 Type: filesandordirs; Name: "{app}\Program"
 Type: filesandordirs; Name: "{app}\Program.new"
 Type: filesandordirs; Name: "{app}\Program.previous"
-Type: filesandordirs; Name: "{app}\Program.failed"
 Type: files; Name: "{app}\installation-check.txt"
 
 [Code]
 var
   Started: Boolean;
   Finished: Boolean;
+  SwapFailed: Boolean;
+  OldVersion: String;
+
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{EAE5A212-B60C-4132-8B80-C21ABDCFC43D}_is1';
 
 function ProgramDir(): String;
 begin
@@ -195,8 +196,6 @@ begin
     RenameFile(PreviousDir(), ProgramDir());
   if DirExists(NewDir()) then
     DelTree(NewDir(), True, True, True);
-  if DirExists(ExpandConstant('{app}\Program.failed')) then
-    DelTree(ExpandConstant('{app}\Program.failed'), True, True, True);
   if DirExists(ProgramDir()) and DirExists(PreviousDir()) then
     DelTree(PreviousDir(), True, True, True);
 end;
@@ -206,6 +205,8 @@ var
   Waited: Integer;
 begin
   Result := True;
+  if not RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', OldVersion) then
+    OldVersion := '';
   if not ProgramRunning() then
     Exit;
   if WizardSilent() then begin
@@ -250,56 +251,76 @@ begin
   Started := True;
 end;
 
-// The last [Files] entry: Program.new is complete, so it is swapped in. Any
-// failure puts the old version back and aborts Setup (before the uninstall
-// entry and log are written); DeinitializeSetup then reports it.
-procedure SwapIn();
+procedure Reopen();
+var
+  Code: Integer;
 begin
-  if DirExists(ProgramDir()) and not RenameWaiting(ProgramDir(), PreviousDir()) then
-    RaiseException('the old version was still in use');
-#ifdef FailSwapForTesting
-  // Tests only: the second rename fails.
-  RaiseException('Simulated swap failure for testing');
-#endif
-  if not RenameWaiting(NewDir(), ProgramDir()) then
-    RaiseException('the new version could not be put in place');
+  if IsUpdate() and FileExists(ProgramDir() + '\{#ExeName}') then
+    Exec(ProgramDir() + '\{#ExeName}', '', ProgramDir(), SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
-// Committed: the old version is no longer needed.
+// The swap, once every file is in Program.new. If it fails the old version
+// is put back, the old version number is registered again, Setup ends with
+// exit code 1 (GetCustomSetupExitCode) and the result says so.
+function SwapIn(): Boolean;
+begin
+  Result := False;
+  if DirExists(ProgramDir()) and not RenameWaiting(ProgramDir(), PreviousDir()) then begin
+    DelTree(NewDir(), True, True, True);
+    WriteResult(False, 'the old version was still in use; it was kept');
+    Exit;
+  end;
+#ifdef FailSwapForTesting
+  // Tests only: the second rename fails.
+  if True then begin
+#else
+  if not RenameWaiting(NewDir(), ProgramDir()) then begin
+#endif
+    if DirExists(PreviousDir()) and RenameFile(PreviousDir(), ProgramDir()) then
+      WriteResult(False, 'the new version could not be put in place; the previous version was kept')
+    else
+      WriteResult(False, 'the new version could not be put in place');
+    DelTree(NewDir(), True, True, True);
+    Exit;
+  end;
+  Result := True;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then
     Exit;
   Finished := True;
-  if DirExists(PreviousDir()) then
-    DelTree(PreviousDir(), True, True, True);
-  WriteResult(True, '');
+  if SwapIn() then begin
+    if DirExists(PreviousDir()) then
+      DelTree(PreviousDir(), True, True, True);
+    WriteResult(True, '');
+  end else begin
+    SwapFailed := True;
+    if OldVersion <> '' then
+      RegWriteStringValue(HKCU, UninstallKey, 'DisplayVersion', OldVersion);
+    Log('The swap failed; the previous version (' + OldVersion + ') was kept.');
+  end;
+  Reopen();
 end;
 
-// Any failure or cancel before the end: the installed version is put back
-// (if it had been moved aside) and the new copy removed.
-procedure DeinitializeSetup();
-var
-  Restored: Boolean;
+function GetCustomSetupExitCode(): Integer;
 begin
-  if not Started or Finished then
-    Exit;
-  Restored := True;
-  if DirExists(PreviousDir()) then begin
-    // The new version was (partly) swapped in: out again first, as one rename.
-    if DirExists(ProgramDir()) then
-      if not RenameFile(ProgramDir(), ExpandConstant('{app}\Program.failed')) then
-        Restored := False;
-    if Restored and not RenameFile(PreviousDir(), ProgramDir()) then
-      Restored := False;
-    DelTree(ExpandConstant('{app}\Program.failed'), True, True, True);
-  end;
-  if DirExists(NewDir()) then
-    DelTree(NewDir(), True, True, True);
-  if Restored then
-    WriteResult(False, 'the installation stopped; the previous version was kept')
+  if SwapFailed then
+    Result := 1
   else
-    WriteResult(False, 'the installation stopped and the previous version could not be put back');
+    Result := 0;
+end;
+
+// Any failure or cancel while copying: only the unfinished new copy goes; the
+// installed version was never touched.
+procedure DeinitializeSetup();
+begin
+  if Started and not Finished then begin
+    if DirExists(NewDir()) then
+      DelTree(NewDir(), True, True, True);
+    WriteResult(False, 'the installation stopped; the previous version was kept');
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
@@ -311,10 +332,3 @@ begin
       Exit;
     end;
 end;
-
-#ifdef FailForTesting
-procedure FailForTesting();
-begin
-  RaiseException('Simulated failure for testing');
-end;
-#endif

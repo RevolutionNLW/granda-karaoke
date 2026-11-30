@@ -46,9 +46,6 @@ if ($TestKit) {
     Copy-Item -Recurse $Package $old
     Set-Content -Path (Join-Path $old 'Program\obsolete-file.txt') -Value 'only in the older version'
     Build $old '0.0.1' $TestKit | Out-Null
-    # The new version, failing after part of it is copied.
-    $failing = Join-Path $TestKit 'failing'
-    Build $Package $Version $failing @('/DFailForTesting') | Out-Null
     # The new version, failing between the two renames of the swap.
     $failingSwap = Join-Path $TestKit 'failing-swap'
     Build $Package $Version $failingSwap @('/DFailSwapForTesting') | Out-Null
