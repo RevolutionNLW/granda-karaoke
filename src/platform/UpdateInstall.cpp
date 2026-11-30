@@ -111,7 +111,7 @@ actual=$(/usr/bin/shasum -a 256 < "$archive" | /usr/bin/cut -d' ' -f1)
 [ "$actual" = "$sha" ] || finish "the update changed after it was checked"
 work=$(/usr/bin/mktemp -d "$(dirname "$result")/swap.XXXXXX") || finish "no room to unpack the update"
 /usr/bin/ditto -x -k "$archive" "$work" || finish "the update could not be unpacked"
-set -- "$work"/*.app
+set -- "$work"/?*.app
 [ $# -eq 1 ] && [ -d "$1" ] || finish "the update does not hold one app"
 new="$1"
 [ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$new/Contents/Info.plist")" = "$version" ] \
