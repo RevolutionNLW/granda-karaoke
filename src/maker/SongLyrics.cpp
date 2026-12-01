@@ -1,0 +1,111 @@
+#include "maker/SongLyrics.h"
+
+#include <QRegularExpression>
+#include <QStringList>
+
+namespace maker {
+
+QString LyricLine::text() const
+{
+    QStringList parts;
+    for (const TimedWord& word : words)
+        parts << word.text;
+    return parts.join(QLatin1Char(' '));
+}
+
+QList<LyricLine> linesFromText(const QString& text)
+{
+    QList<LyricLine> lines;
+    static const QRegularExpression space(QStringLiteral("\\s+"));
+    for (const QString& raw : text.split(QLatin1Char('\n'))) {
+        const QStringList words = raw.simplified().split(space, Qt::SkipEmptyParts);
+        if (words.isEmpty())
+            continue;
+        LyricLine line;
+        for (const QString& w : words)
+            line.words.append(TimedWord{w, -1, -1});
+        lines.append(line);
+    }
+    return lines;
+}
+
+bool completeTimes(SongLyrics& lyrics, QString* error)
+{
+    const auto fail = [error](const QString& why) {
+        if (error)
+            *error = why;
+        return false;
+    };
+    if (lyrics.durationMs <= 0)
+        return fail(QStringLiteral("the song's length is not known"));
+    qint64 previousEnd = 0;
+    for (int i = 0; i < lyrics.lines.size(); ++i) {
+        LyricLine& line = lyrics.lines[i];
+        const QString which = QStringLiteral("line %1").arg(i + 1);
+        if (line.words.isEmpty())
+            return fail(which + QStringLiteral(" has no words"));
+        // Line times from its words when not given.
+        if (line.startMs < 0 && line.words.first().startMs >= 0)
+            line.startMs = line.words.first().startMs;
+        if (line.endMs < 0 && line.words.last().endMs >= 0)
+            line.endMs = line.words.last().endMs;
+        if (line.startMs < 0 || line.endMs < 0)
+            return fail(which + QStringLiteral(" has no time yet"));
+        if (line.startMs < previousEnd)
+            return fail(which + QStringLiteral(" starts before the line above it ends"));
+        if (line.endMs <= line.startMs)
+            return fail(which + QStringLiteral(" ends before it starts"));
+        if (line.endMs > lyrics.durationMs)
+            return fail(which + QStringLiteral(" runs past the end of the song"));
+        // Words: keep the given times (clamped into the line and in order);
+        // share the rest of the line out by length.
+        int n = static_cast<int>(line.words.size());
+        int i0 = 0;
+        while (i0 < n) {
+            if (line.words[i0].startMs >= 0) {
+                line.words[i0].startMs = qBound(line.startMs, line.words[i0].startMs, line.endMs);
+                if (i0 > 0)
+                    line.words[i0].startMs = qMax(line.words[i0].startMs, line.words[i0 - 1].startMs);
+                ++i0;
+                continue;
+            }
+            // A run of words without times, shared out by length between the
+            // previous word (or the line start) and the next timed word (or the
+            // line end). A previous timed word without its own end takes its
+            // share too, so it is not squeezed to nothing.
+            int j = i0;
+            while (j < n && line.words[j].startMs < 0)
+                ++j;
+            const auto length = [&](int k) { return qMax<qint64>(1, line.words[k].text.size()); };
+            qint64 from = line.startMs;
+            qint64 used = 0;
+            qint64 letters = 0;
+            if (i0 > 0) {
+                const TimedWord& previous = line.words[i0 - 1];
+                if (previous.endMs >= 0) {
+                    from = qMax(previous.startMs, previous.endMs);
+                } else {
+                    from = previous.startMs;
+                    used = letters = length(i0 - 1);
+                }
+            }
+            const qint64 to = j < n ? qBound(from, line.words[j].startMs, line.endMs) : line.endMs;
+            for (int k = i0; k < j; ++k)
+                letters += length(k);
+            for (int k = i0; k < j; ++k) {
+                line.words[k].startMs = from + (to - from) * used / letters;
+                used += length(k);
+            }
+            i0 = j;
+        }
+        for (int k = 0; k < n; ++k) {
+            const qint64 next = k + 1 < n ? line.words[k + 1].startMs : line.endMs;
+            if (line.words[k].endMs < 0 || line.words[k].endMs > next || line.words[k].endMs < line.words[k].startMs)
+                line.words[k].endMs = next;
+        }
+        previousEnd = line.endMs;
+    }
+    return true;
+}
+
+} // namespace maker

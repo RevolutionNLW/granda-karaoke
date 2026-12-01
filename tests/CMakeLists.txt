@@ -23,6 +23,7 @@ endfunction()
 
 fks_add_test(tst_cdgdecoder LIBS fks_cdg)
 fks_add_test(tst_cdgencoder LIBS fks_cdg)
+fks_add_test(tst_songmaker LIBS fks_maker ENV "QT_QPA_PLATFORM=offscreen")
 fks_add_test(tst_libraryparsing LIBS fks_library)
 fks_add_test(tst_catalogue LIBS fks_library)
 fks_add_test(tst_metadatafoundation LIBS fks_library)

@@ -78,6 +78,7 @@ std::size_t CdgEncoder::place(std::int64_t notBeforeMs, const Packet& packet, in
     m_used[index] = true;
     m_tileAfter[tile] = index;
     m_tileUsed[tile] = true;
+    m_callLast = std::max(m_callLast, index);
     return index;
 }
 
@@ -171,18 +172,14 @@ void CdgEncoder::drawTile(std::int64_t notBeforeMs, int row, int column, const S
 
 std::size_t CdgEncoder::drawScreen(std::int64_t notBeforeMs, const Screen& screen)
 {
+    m_callLast = firstPacketAt(notBeforeMs);
     if (screen.size() != m_screen.size())
-        return m_packets.empty() ? 0 : m_packets.size() - 1;
+        return m_callLast;
     for (int row = 0; row < kTileRows; ++row) {
         for (int column = 0; column < kTileColumns; ++column)
             drawTile(notBeforeMs, row, column, screen);
     }
-    std::size_t last = m_anyGlobal ? m_globalAfter : 0;
-    for (int tile = 0; tile < kTileRows * kTileColumns; ++tile) {
-        if (m_tileUsed[tile])
-            last = std::max(last, m_tileAfter[tile]);
-    }
-    return last;
+    return m_callLast;
 }
 
 int CdgEncoder::recolour(std::int64_t notBeforeMs, int tileColumn, int firstRow, int lastRow, std::uint8_t from,

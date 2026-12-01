@@ -51,8 +51,8 @@ public:
     std::size_t clear(std::int64_t notBeforeMs, std::uint8_t color);
 
     // Draws every tile of `screen` that differs from the current screen.
-    // Returns the index of the last packet written (or the clear/previous
-    // packet index when nothing differed).
+    // Returns the index of the last packet this call wrote (when nothing
+    // differed: the first packet allowed at notBeforeMs).
     std::size_t drawScreen(std::int64_t notBeforeMs, const Screen& screen);
 
     // In the tiles of column `tileColumn`, rows firstRow..lastRow, turns every
@@ -89,6 +89,7 @@ private:
     std::array<bool, kTileRows * kTileColumns> m_tileUsed{};
     Screen m_screen;
     std::int64_t m_latenessMs = 0;
+    std::size_t m_callLast = 0;  // last packet placed by the current drawScreen()
 };
 
 } // namespace cdg
