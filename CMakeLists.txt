@@ -36,11 +36,13 @@ target_include_directories(fks_cdg PUBLIC src)
 add_library(fks_maker STATIC
     src/maker/CdgLyricsWriter.cpp
     src/maker/CdgLyricsWriter.h
+    src/maker/KaraokeExport.cpp
+    src/maker/KaraokeExport.h
     src/maker/SongLyrics.cpp
     src/maker/SongLyrics.h
 )
 target_include_directories(fks_maker PUBLIC src)
-target_link_libraries(fks_maker PUBLIC fks_cdg Qt6::Core Qt6::Gui)
+target_link_libraries(fks_maker PUBLIC fks_cdg fks_library Qt6::Core Qt6::Gui)
 
 # Musical keys and key detection from decoded audio: plain C++ with no Qt or
 # GStreamer dependency, so it can be tested in isolation.
