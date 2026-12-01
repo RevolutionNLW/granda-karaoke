@@ -251,12 +251,20 @@ begin
   Started := True;
 end;
 
+// An update opens the program again (a few tries; a failure is logged, and
+// the program can still be opened from its shortcut).
 procedure Reopen();
 var
-  Code: Integer;
+  Code, Tries: Integer;
 begin
-  if IsUpdate() and FileExists(ProgramDir() + '\{#ExeName}') then
-    Exec(ProgramDir() + '\{#ExeName}', '', ProgramDir(), SW_SHOWNORMAL, ewNoWait, Code);
+  if not IsUpdate() or not FileExists(ProgramDir() + '\{#ExeName}') then
+    Exit;
+  for Tries := 1 to 3 do begin
+    if Exec(ProgramDir() + '\{#ExeName}', '', ProgramDir(), SW_SHOWNORMAL, ewNoWait, Code) then
+      Exit;
+    Log('Could not open the program again: ' + SysErrorMessage(Code));
+    Sleep(1000);
+  end;
 end;
 
 // The swap, once every file is in Program.new. If it fails the old version
