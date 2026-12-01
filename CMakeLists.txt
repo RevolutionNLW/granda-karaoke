@@ -25,6 +25,8 @@ endif()
 add_library(fks_cdg STATIC
     src/cdg/CdgDecoder.cpp
     src/cdg/CdgDecoder.h
+    src/cdg/CdgEncoder.cpp
+    src/cdg/CdgEncoder.h
     src/cdg/CdgTitleFrames.cpp
     src/cdg/CdgTitleFrames.h
 )

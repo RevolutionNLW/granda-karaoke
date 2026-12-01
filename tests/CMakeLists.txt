@@ -22,6 +22,7 @@ function(fks_add_test name)
 endfunction()
 
 fks_add_test(tst_cdgdecoder LIBS fks_cdg)
+fks_add_test(tst_cdgencoder LIBS fks_cdg)
 fks_add_test(tst_libraryparsing LIBS fks_library)
 fks_add_test(tst_catalogue LIBS fks_library)
 fks_add_test(tst_metadatafoundation LIBS fks_library)
