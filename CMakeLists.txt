@@ -34,6 +34,8 @@ target_include_directories(fks_cdg PUBLIC src)
 
 # Karaoke Song Maker: timed lyrics and their CD+G (Qt Gui for text).
 add_library(fks_maker STATIC
+    src/maker/AudioConvert.cpp
+    src/maker/AudioConvert.h
     src/maker/CdgLyricsWriter.cpp
     src/maker/CdgLyricsWriter.h
     src/maker/KaraokeExport.cpp
@@ -46,7 +48,7 @@ add_library(fks_maker STATIC
     src/maker/SongLyrics.h
 )
 target_include_directories(fks_maker PUBLIC src)
-target_link_libraries(fks_maker PUBLIC fks_cdg fks_library Qt6::Core Qt6::Gui)
+target_link_libraries(fks_maker PUBLIC fks_cdg fks_library Qt6::Core Qt6::Gui GStreamer::GStreamer)
 
 # Musical keys and key detection from decoded audio: plain C++ with no Qt or
 # GStreamer dependency, so it can be tested in isolation.

@@ -7,11 +7,13 @@
 #include "cdg/CdgDecoder.h"
 #include "library/Id3Reader.h"
 #include "library/LibraryScanner.h"
+#include "maker/AudioConvert.h"
 #include "maker/CdgLyricsWriter.h"
 #include "maker/KaraokeExport.h"
 #include "maker/SongLyrics.h"
 
 #include <QDir>
+#include <QtEndian>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -98,7 +100,66 @@ private slots:
     void exportingAgainChangesNothing();
     void differentSongWithTheSameNameIsKeptApart();
     void failedExportLeavesNothingBehind();
+    void musicIsConvertedForEachStep();
+    void conversionCanBeStoppedAndFailsCleanly();
 };
+
+namespace {
+
+bool writeFlac(const QString& path, int durationMs)
+{
+    GError* error = nullptr;
+    GstElement* pipeline = gst_parse_launch(
+        QStringLiteral("audiotestsrc num-buffers=%1 samplesperbuffer=441 volume=0.2 ! audio/x-raw,rate=44100,channels=2 "
+                       "! audioconvert ! flacenc ! filesink name=out").arg(durationMs / 10).toUtf8().constData(), &error);
+    if (!pipeline)
+        return false;
+    GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+    g_object_set(sink, "location", QFile::encodeName(path).constData(), nullptr);
+    gst_object_unref(sink);
+    gst_element_set_state(pipeline, GST_STATE_PLAYING);
+    GstBus* bus = gst_element_get_bus(pipeline);
+    GstMessage* message = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND,
+                                                     GstMessageType(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    const bool ok = message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS;
+    if (message)
+        gst_message_unref(message);
+    gst_object_unref(bus);
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    gst_object_unref(pipeline);
+    return ok;
+}
+
+struct WavInfo {
+    int channels = 0;
+    int rate = 0;
+    int bits = 0;
+    qint64 dataBytes = 0;
+};
+
+WavInfo wavInfo(const QString& path)
+{
+    const QByteArray b = readAll(path);
+    WavInfo w;
+    if (b.size() < 44 || !b.startsWith("RIFF") || b.mid(8, 4) != "WAVE")
+        return w;
+    qsizetype at = 12;
+    while (at + 8 <= b.size()) {
+        const QByteArray id = b.mid(at, 4);
+        const quint32 size = qFromLittleEndian<quint32>(b.constData() + at + 4);
+        if (id == "fmt ") {
+            w.channels = qFromLittleEndian<quint16>(b.constData() + at + 10);
+            w.rate = int(qFromLittleEndian<quint32>(b.constData() + at + 12));
+            w.bits = qFromLittleEndian<quint16>(b.constData() + at + 22);
+        } else if (id == "data") {
+            w.dataBytes = qMin<qint64>(size, b.size() - at - 8);
+        }
+        at += 8 + size + (size & 1);
+    }
+    return w;
+}
+
+} // namespace
 
 void TestSongMakerExport::tagsAreReadBackByTheLibrary()
 {
@@ -239,6 +300,66 @@ void TestSongMakerExport::failedExportLeavesNothingBehind()
     QFile::setPermissions(locked.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     QCOMPARE(QDir(locked.path()).entryList(QDir::Files | QDir::Hidden).size(), 0);
 #endif
+}
+
+void TestSongMakerExport::musicIsConvertedForEachStep()
+{
+    QTemporaryDir dir;
+    const QString flac = dir.filePath(QStringLiteral("song.flac"));
+    const QString mp3 = dir.filePath(QStringLiteral("song.mp3"));
+    QVERIFY(writeFlac(flac, 3000));
+    QVERIFY(testmedia::writeMp3(mp3, 3000));
+    const QByteArray original = readAll(flac);
+    for (const QString& source : {flac, mp3}) {
+        QString error;
+        QList<double> progress;
+        const QString wav = dir.filePath(QStringLiteral("mix.wav"));
+        QVERIFY2(convertAudio(source, wav, AudioTarget::Wav44kStereo, &error,
+                              {{}, [&](double p) { progress.append(p); }}),
+                 qPrintable(error));
+        WavInfo w = wavInfo(wav);
+        QCOMPARE(w.channels, 2);
+        QCOMPARE(w.rate, 44100);
+        QCOMPARE(w.bits, 16);
+        QVERIFY2(qAbs(w.dataBytes / 4 - 3 * 44100) < 44100 / 5, qPrintable(QString::number(w.dataBytes)));
+        QVERIFY(!progress.isEmpty() && progress.last() == 1.0);
+        const QString small = dir.filePath(QStringLiteral("vocals16k.wav"));
+        QVERIFY2(convertAudio(wav, small, AudioTarget::Wav16kMono, &error), qPrintable(error));
+        w = wavInfo(small);
+        QCOMPARE(w.channels, 1);
+        QCOMPARE(w.rate, 16000);
+        QVERIFY(qAbs(w.dataBytes / 2 - 3 * 16000) < 16000 / 5);
+        const QString encoded = dir.filePath(QStringLiteral("instrumental.mp3"));
+        QVERIFY2(convertAudio(wav, encoded, AudioTarget::Mp3, &error), qPrintable(error));
+        const qint64 length = audioDurationMs(encoded, &error);
+        QVERIFY2(qAbs(length - 3000) < 150, qPrintable(QString::number(length)));
+        QVERIFY(readAll(encoded).size() > 10000);
+    }
+    QCOMPARE(readAll(flac), original);  // the original is only read
+    QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.partial")}, QDir::Files).size(), 0);
+}
+
+void TestSongMakerExport::conversionCanBeStoppedAndFailsCleanly()
+{
+    QTemporaryDir dir;
+    const QString flac = dir.filePath(QStringLiteral("song.flac"));
+    QVERIFY(writeFlac(flac, 20000));
+    QString error = QStringLiteral("unchanged");
+    const QString out = dir.filePath(QStringLiteral("mix.wav"));
+    // (Decoding is fast, so the stop is asked for straight away.)
+    QVERIFY(!convertAudio(flac, out, AudioTarget::Wav44kStereo, &error, {[] { return true; }, {}}));
+    QVERIFY(error.isEmpty());  // stopped, not failed
+    QVERIFY(!QFile::exists(out));
+    QVERIFY(!QFile::exists(out + QStringLiteral(".partial")));
+    // Not music at all, and a missing file.
+    const QString text = dir.filePath(QStringLiteral("notes.mp3"));
+    QVERIFY(testmedia::writeFile(text, QByteArray(5000, 'x')));
+    QVERIFY(!convertAudio(text, out, AudioTarget::Wav44kStereo, &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(!QFile::exists(out));
+    QVERIFY(!convertAudio(dir.filePath(QStringLiteral("missing.flac")), out, AudioTarget::Mp3, &error));
+    QVERIFY(error.contains(QStringLiteral("cannot be read")));
+    QCOMPARE(audioDurationMs(text), qint64(-1));
 }
 
 QTEST_MAIN(TestSongMakerExport)

@@ -1,0 +1,31 @@
+#pragma once
+
+#include <QString>
+
+#include <functional>
+
+// Audio conversions for the Karaoke Song Maker, through the program's own
+// GStreamer (any format it can play: FLAC, MP3, WAV, M4A, OGG, ...). The
+// input is only read. The output is written to "<output>.partial" and
+// renamed when complete, so it is never half-written. Blocking: call from a
+// background thread; GStreamer must be initialised.
+namespace maker {
+
+enum class AudioTarget {
+    Wav44kStereo,  // 16-bit PCM, 44.1 kHz, stereo: input to separation
+    Wav16kMono,    // 16-bit PCM, 16 kHz, mono: input to transcription
+    Mp3,           // LAME VBR (about 190 kbit/s), 44.1 kHz stereo, no tags
+};
+
+struct ConvertControl {
+    std::function<bool()> stop;                 // true: give up (returns false, *error empty)
+    std::function<void(double)> progress;       // 0..1, from the streaming position
+};
+
+bool convertAudio(const QString& input, const QString& output, AudioTarget target, QString* error,
+                  const ConvertControl& control = {});
+
+// Length of a playable audio file in milliseconds (decoded), or -1.
+qint64 audioDurationMs(const QString& path, QString* error = nullptr);
+
+} // namespace maker
