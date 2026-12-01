@@ -26,7 +26,12 @@ $failures = @()
 function Check([bool] $ok, [string] $what) {
     if ($ok) { Write-Host "  ok: $what" } else { Write-Host "::error::$what"; $script:failures += $what }
 }
-function InstalledVersion { (Get-ItemProperty -Path $uninstallKey -ErrorAction SilentlyContinue).DisplayVersion }
+function InstalledVersion {
+    # $null once uninstalled (StrictMode forbids reading a property of $null).
+    $key = Get-ItemProperty -Path $uninstallKey -ErrorAction SilentlyContinue
+    if ($null -eq $key) { return $null }
+    return $key.DisplayVersion
+}
 function RunSetup([string] $setup, [string[]] $extra = @(), [string] $name) {
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$(Join-Path $logs "$name.log")") + $extra
     # Not -Wait: that also waits for the program an update reopens.
