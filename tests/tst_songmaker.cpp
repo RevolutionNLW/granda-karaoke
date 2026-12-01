@@ -3,7 +3,12 @@
 // tests; no real song is used.
 #include "cdg/CdgDecoder.h"
 #include "maker/CdgLyricsWriter.h"
+#include "maker/KaraokeProject.h"
+#include "maker/LyricsAlignment.h"
 #include "maker/SongLyrics.h"
+
+#include <QFile>
+#include <QTemporaryDir>
 
 #include <QTest>
 
@@ -74,7 +79,30 @@ private slots:
     void wordsTurnColourInTimeNeverEarly();
     void titlePageDuringTheIntroduction();
     void longLinesWrap();
+    void whisperResultIsRead();
+    void typedLyricsAreTimedFromWhatWasHeard();
+    void repeatedChorusKeepsItsOrder();
+    void linesNotHeardAreLeftForTheUser();
+    void syntheticSongIsTimedClosely();
+    void draftLinesFollowThePauses();
+    void projectRoundTrip();
+    void projectFromTheFutureIsRefused();
 };
+
+namespace {
+
+QList<HeardWord> heard(const QString& text, qint64 startMs, qint64 wordMs, qint64 gapMs = 100)
+{
+    QList<HeardWord> out;
+    qint64 t = startMs;
+    for (const QString& w : text.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+        out.append(HeardWord{w, t, t + wordMs});
+        t += wordMs + gapMs;
+    }
+    return out;
+}
+
+} // namespace
 
 void TestSongMaker::textBecomesLines()
 {
@@ -227,6 +255,162 @@ void TestSongMaker::longLinesWrap()
     decoder.advanceTo(4999);
     QVERIFY(countSlot(decoder, 0).unsung > 100);
     QVERIFY(countSlot(decoder, 1).unsung > 100);
+}
+
+void TestSongMaker::whisperResultIsRead()
+{
+    const QByteArray json = R"({"transcription":[
+      {"tokens":[{"text":"[_BEG_]","offsets":{"from":0,"to":0},"t_dtw":-1},
+                 {"text":" Hel","offsets":{"from":1000,"to":1200},"t_dtw":105},
+                 {"text":"lo,","offsets":{"from":1200,"to":1400},"t_dtw":118},
+                 {"text":" [","offsets":{"from":1400,"to":1500},"t_dtw":-1},
+                 {"text":"Music","offsets":{"from":1500,"to":1600},"t_dtw":-1},
+                 {"text":"]","offsets":{"from":1600,"to":1700},"t_dtw":-1},
+                 {"text":" world","offsets":{"from":2000,"to":2400},"t_dtw":-1},
+                 {"text":" \u266a","offsets":{"from":2500,"to":2600},"t_dtw":-1},
+                 {"text":"[_TT_150]","offsets":{"from":3000,"to":3000},"t_dtw":-1}]}]})";
+    QString error;
+    const auto words = heardWordsFromWhisperJson(json, &error);
+    QCOMPARE(words.size(), 2);
+    QCOMPARE(words[0].text, QStringLiteral("Hello,"));
+    QCOMPARE(words[0].startMs, qint64(1050));  // the DTW time of its first token
+    QCOMPARE(words[0].endMs, qint64(1400));
+    QCOMPARE(words[1].text, QStringLiteral("world"));
+    QCOMPARE(words[1].startMs, qint64(2000));
+    QVERIFY(heardWordsFromWhisperJson("not json", &error).isEmpty());
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(normaliseWord(QStringLiteral("\u2019Don\u2019t!")), QStringLiteral("don't"));
+}
+
+void TestSongMaker::typedLyricsAreTimedFromWhatWasHeard()
+{
+    auto lines = linesFromText(QStringLiteral("hold the lantern near\nand come home again"));
+    // Heard with a mistake ("lanterns"), a missing word ("near") and an extra one.
+    QList<HeardWord> said = heard(QStringLiteral("hold the lanterns"), 5000, 300);
+    said += heard(QStringLiteral("oh and come home again"), 7000, 300);
+    const AlignmentReport report = alignLyrics(lines, said);
+    QCOMPARE(report.words, 8);
+    QCOMPARE(report.matched, 7);
+    QVERIFY(report.confident());
+    QCOMPARE(lines[0].words[0].startMs, qint64(5000));
+    QCOMPARE(lines[0].words[2].startMs, qint64(5800));  // "lantern" matched "lanterns"
+    QCOMPARE(lines[0].words[3].startMs, qint64(-1));    // not heard: timed later between neighbours
+    QCOMPARE(lines[1].words[0].startMs, qint64(7400));  // "and", not the extra "oh"
+    QVERIFY(lines[0].startMs == 5000 && lines[0].endMs <= lines[1].startMs);
+    SongLyrics song;
+    song.durationMs = 20000;
+    song.lines = lines;
+    QString error;
+    QVERIFY2(completeTimes(song, &error), qPrintable(error));
+    QVERIFY(song.lines[0].words[3].startMs >= song.lines[0].words[2].startMs);
+}
+
+void TestSongMaker::repeatedChorusKeepsItsOrder()
+{
+    auto lines = linesFromText(QStringLiteral(
+        "sing it softly sing it clear\nthe river runs\nsing it softly sing it clear\nby willow and stone"));
+    QList<HeardWord> said = heard(QStringLiteral("sing it softly sing it clear"), 1000, 250);
+    said += heard(QStringLiteral("the river runs"), 4000, 250);
+    said += heard(QStringLiteral("sing it softly sing it clear"), 8000, 250);
+    said += heard(QStringLiteral("by willow and stone"), 11000, 250);
+    const AlignmentReport report = alignLyrics(lines, said);
+    QCOMPARE(report.matched, report.words);
+    QCOMPARE(lines[0].startMs, qint64(1000));
+    QCOMPARE(lines[2].startMs, qint64(8000));  // the second chorus, not the first
+    QCOMPARE(lines[3].startMs, qint64(11000));
+}
+
+void TestSongMaker::linesNotHeardAreLeftForTheUser()
+{
+    auto lines = linesFromText(QStringLiteral("the kettle sings\na morning tune today\ndown the lane"));
+    QList<HeardWord> said = heard(QStringLiteral("the kettle sings"), 1000, 300);
+    said += heard(QStringLiteral("down the lane"), 9000, 300);
+    const AlignmentReport report = alignLyrics(lines, said);
+    QCOMPARE(report.uncertainLines, QList<int>{1});
+    QVERIFY(!report.confident());
+    QCOMPARE(lines[1].startMs, qint64(-1));  // never guessed
+    QCOMPARE(lines[0].startMs, qint64(1000));
+    QCOMPARE(lines[2].startMs, qint64(9000));
+    // Nothing heard at all.
+    auto silent = linesFromText(QStringLiteral("one two three"));
+    QVERIFY(!alignLyrics(silent, {}).confident());
+}
+
+void TestSongMaker::syntheticSongIsTimedClosely()
+{
+    // whisper.cpp large-v3 (DTW) on the separated vocal of the synthetic
+    // benchmark song (invented lines, known start times).
+    QFile file(QStringLiteral(FKS_MAKER_TEST_DATA "/fixture-a-whisper.json"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto said = heardWordsFromWhisperJson(file.readAll());
+    QVERIFY(said.size() > 60);
+    auto lines = linesFromText(QStringLiteral(
+        "the kettle sings a morning tune\nwhile sparrows gather on the line\nwe walk together down the lane\n"
+        "and count the windows lit with gold\nthe river carries all our names\nbeyond the willow and the stone\n"
+        "so hold the lantern near your heart\nand every road will lead us home\nthe harvest moon is rising slow\n"
+        "above the hills we used to know\nsing it softly sing it clear\nthe evening bells are ringing near"));
+    const AlignmentReport report = alignLyrics(lines, said);
+    QVERIFY(report.confident());
+    QVERIFY(report.coverage() > 0.95);
+    const qint64 truth[] = {8000, 10500, 13000, 15500, 18000, 20500, 23000, 25500, 28000, 30500, 33000, 35500};
+    for (int k = 0; k < 12; ++k)
+        QVERIFY2(qAbs(lines[k].startMs - truth[k]) <= 300,
+                 qPrintable(QStringLiteral("line %1 at %2 ms, sung at %3").arg(k + 1).arg(lines[k].startMs).arg(truth[k])));
+}
+
+void TestSongMaker::draftLinesFollowThePauses()
+{
+    QList<HeardWord> said = heard(QStringLiteral("the kettle sings,"), 1000, 200);
+    said += heard(QStringLiteral("a morning tune"), 3000, 200);
+    said += heard(QStringLiteral("one two three four five six seven eight nine ten"), 6000, 100, 20);
+    const auto lines = draftLinesFromHeard(said);
+    QCOMPARE(lines.size(), 4);
+    QCOMPARE(lines[0].text(), QStringLiteral("the kettle sings"));
+    QCOMPARE(lines[1].startMs, qint64(3000));
+    QCOMPARE(lines[2].words.size(), 8);
+    QVERIFY(lines[0].endMs <= lines[1].startMs);
+}
+
+void TestSongMaker::projectRoundTrip()
+{
+    KaraokeProject project;
+    project.lyrics = invented(3, 5000, 2000, 500);
+    QString error;
+    QVERIFY(completeTimes(project.lyrics, &error));
+    project.lyrics.lines[1].words[0].startMs = -1;  // untimed survives as untimed
+    project.sourcePath = QStringLiteral("/Music/Some Album/03 Song.flac");
+    project.sourceSize = 123456789;
+    project.sourceSha256 = QByteArray(32, '\x5a');
+    project.instrumentalFile = QStringLiteral("Test Singers - Morning Lane.mp3");
+    project.lyricsFile = QStringLiteral("Test Singers - Morning Lane.cdg");
+    project.separationModel = QStringLiteral("htdemucs_ft");
+    project.transcriptionModel = QStringLiteral("typed by the user");
+    project.uncertainLines = {QStringLiteral("a morning tune")};
+    project.created = QDateTime(QDate(2026, 12, 1), QTime(20, 0), QTimeZone::UTC);
+    project.modified = project.created.addSecs(60);
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("song.fksproj"));
+    QVERIFY2(saveProject(project, path, &error), qPrintable(error));
+    KaraokeProject loaded;
+    QVERIFY2(loadProject(path, &loaded, &error), qPrintable(error));
+    QCOMPARE(projectToJson(loaded), projectToJson(project));
+    QCOMPARE(loaded.lyrics.lines[1].words[0].startMs, qint64(-1));
+    QCOMPARE(loaded.sourceSha256, project.sourceSha256);
+    QCOMPARE(loaded.lyrics.lines.size(), 3);
+}
+
+void TestSongMaker::projectFromTheFutureIsRefused()
+{
+    KaraokeProject project;
+    project.lyrics = invented(1, 1000, 1000, 0);
+    QByteArray json = projectToJson(project);
+    json.replace("\"format\": 1", "\"format\": 99");
+    KaraokeProject loaded;
+    QString error;
+    QVERIFY(!projectFromJson(json, &loaded, &error));
+    QVERIFY(error.contains(QStringLiteral("newer")));
+    QVERIFY(!projectFromJson("{", &loaded, &error));
+    QVERIFY(!projectFromJson(R"({"product":"Other","format":1})", &loaded, &error));
 }
 
 QTEST_MAIN(TestSongMaker)
