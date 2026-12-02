@@ -49,8 +49,13 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::seconds(120));
         return 0;
     }
-    if (mode == "crash")
+    if (mode == "crash") {
+#ifdef _WIN32
+        std::_Exit(3);  // abort() can open an error dialog on Windows
+#else
         std::abort();
+#endif
+    }
 
     if (separating) {
         if (mode == "error") {
