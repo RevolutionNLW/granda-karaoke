@@ -248,7 +248,7 @@ endif()
 
 # CI turns warnings into errors: the build must stay free of warnings.
 option(FKS_WARNINGS_AS_ERRORS "Treat compiler warnings in the program's own code as errors" OFF)
-foreach(_target fks_cdg fks_music fks_library fks_ocr fks_playlist fks-catalogue fks_core fks-song-keys FrankiesKaraokeStudio)
+foreach(_target fks_cdg fks_music fks_library fks_ocr fks_playlist fks_maker fks-catalogue fks-make-song fks_core fks-song-keys FrankiesKaraokeStudio)
     if(MSVC)
         # C++ only: the icon's resource script is compiled by rc.exe.
         target_compile_options(${_target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive->")

@@ -2,6 +2,7 @@
 // MP3 + CD+G pairs, then checked the way Frankie's own program will meet
 // them: paired by the player, scanned into a library, lyrics decoded.
 // Synthetic audio and invented lyrics only.
+#include "KaraokePlayer.h"
 #include "SongPair.h"
 #include "TestMedia.h"
 #include "cdg/CdgDecoder.h"
@@ -11,6 +12,7 @@
 #include "maker/CdgLyricsWriter.h"
 #include "maker/KaraokeExport.h"
 #include "maker/SongLyrics.h"
+#include "maker/SongSaver.h"
 
 #include <QDir>
 #include <QtEndian>
@@ -100,6 +102,9 @@ private slots:
     void exportingAgainChangesNothing();
     void differentSongWithTheSameNameIsKeptApart();
     void failedExportLeavesNothingBehind();
+    void anExportStoppedHalfWayIsCompleted();
+    void savedSongsAreWholeOrNotThere();
+    void exportedSongPlaysWithKeyAndTempo();
     void musicIsConvertedForEachStep();
     void conversionCanBeStoppedAndFailsCleanly();
 };
@@ -191,6 +196,10 @@ void TestSongMakerExport::fileNamesAreSafeEverywhere()
     QCOMPARE(songFileBase(QString(), QStringLiteral("Solo...")), QStringLiteral("Solo"));
     QCOMPARE(songFileBase(QString(), QString()), QStringLiteral("Untitled"));
     QCOMPARE(songFileBase(QString(), QStringLiteral("con")), QStringLiteral("Song con"));
+    QCOMPARE(songFileBase(QString(), QStringLiteral("CON.txt")), QStringLiteral("Song CON.txt"));
+    QCOMPARE(songFileBase(QString(), QStringLiteral("aux.cdg")), QStringLiteral("Song aux.cdg"));
+    QCOMPARE(songFileBase(QString(), QStringLiteral("LPT1.anything")), QStringLiteral("Song LPT1.anything"));
+    QCOMPARE(songFileBase(QStringLiteral("Nul"), QStringLiteral("Song")), QStringLiteral("Nul - Song"));
     QVERIFY(songFileBase(QStringLiteral("A"), QString(300, QLatin1Char('x'))).size() <= 120);
 }
 
@@ -300,6 +309,105 @@ void TestSongMakerExport::failedExportLeavesNothingBehind()
     QFile::setPermissions(locked.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     QCOMPARE(QDir(locked.path()).entryList(QDir::Files | QDir::Hidden).size(), 0);
 #endif
+}
+
+void TestSongMakerExport::anExportStoppedHalfWayIsCompleted()
+{
+    QTemporaryDir work;
+    QTemporaryDir drive;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
+                               QStringLiteral("Test Singers"), 6);
+    const ExportOutcome first = exportSongs({song}, drive.path()).value(0);
+    QCOMPARE(first.status, ExportOutcome::Status::Written);
+    QVERIFY(QFile::remove(first.mp3Path));  // as if stopped between the two renames
+    const ExportOutcome again = exportSongs({song}, drive.path()).value(0);
+    QCOMPARE(again.status, ExportOutcome::Status::Written);
+    QCOMPARE(again.mp3Path, first.mp3Path);  // the same name, not "(2)"
+    QVERIFY(resolveSongPair(again.mp3Path).pair.isValid());
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files).size(), 2);
+}
+
+void TestSongMakerExport::savedSongsAreWholeOrNotThere()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
+                               QStringLiteral("Test Singers"), 6);
+    const QString songs = data.filePath(QStringLiteral("My Karaoke Songs"));
+    KaraokeProject project;
+    project.lyrics.title = song.title;
+    project.lyrics.artist = song.artist;
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("a little tune"));
+    project.lyrics.lines[0].startMs = 1000;
+    project.lyrics.lines[0].endMs = 2000;
+    SavedSong saved;
+    QString error;
+    QVERIFY2(saveNewSong(project, song.mp3Path, songs, &saved, &error), qPrintable(error));
+    QCOMPARE(QFileInfo(saved.folder).fileName(), QStringLiteral("Test Singers - Morning Lane"));
+    QVERIFY(resolveSongPair(saved.mp3Path).pair.isValid());
+    QCOMPARE(savedSongProjects(songs), QStringList{saved.projectPath});
+    // The same name again: a second folder.
+    SavedSong second;
+    QVERIFY(saveNewSong(project, song.mp3Path, songs, &second, &error));
+    QCOMPARE(QFileInfo(second.folder).fileName(), QStringLiteral("Test Singers - Morning Lane (2)"));
+    QVERIFY(!second.note.isEmpty());
+    // An edit swaps the whole folder; the project and the CD+G agree.
+    KaraokeProject loaded;
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    loaded.lyrics.title = QStringLiteral("Morning Lane (Slow)");
+    loaded.lyrics.lines[0].startMs = 1500;
+    QVERIFY2(updateSavedSong(loaded, saved.projectPath, &error), qPrintable(error));
+    QCOMPARE(readId3Tags(saved.mp3Path).title, QStringLiteral("Morning Lane (Slow)"));
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    QCOMPARE(loaded.lyrics.lines[0].startMs, qint64(1500));
+    QCOMPARE(QDir(songs).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 2);
+    // What an interrupted save leaves is put right.
+    QDir dir(songs);
+    QVERIFY(dir.rename(QStringLiteral("Test Singers - Morning Lane"), QStringLiteral(".Test Singers - Morning Lane.previous")));
+    QVERIFY(dir.mkpath(QStringLiteral(".saving-abc123")));
+    QVERIFY(dir.mkpath(QStringLiteral(".Test Singers - Morning Lane (2).previous")));
+    recoverSongsFolder(songs);
+    QVERIFY(dir.exists(QStringLiteral("Test Singers - Morning Lane")));  // put back
+    QVERIFY(dir.exists(QStringLiteral("Test Singers - Morning Lane (2)")));
+    QCOMPARE(dir.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 2);
+    QCOMPARE(savedSongProjects(songs).size(), 2);
+}
+
+void TestSongMakerExport::exportedSongPlaysWithKeyAndTempo()
+{
+    // The way Frankie's player meets an exported song: the real playback
+    // pipeline (audio to a synchronised fakesink), Key and Tempo changed,
+    // lyrics following the audio position.
+    QTemporaryDir work;
+    QTemporaryDir drive;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
+                               QStringLiteral("Test Singers"), 6);
+    const ExportOutcome out = exportSongs({song}, drive.path()).value(0);
+    QCOMPARE(out.status, ExportOutcome::Status::Written);
+    const SongPairResult pair = resolveSongPair(out.mp3Path);
+    QVERIFY2(pair.pair.isValid(), qPrintable(pair.error));
+    KaraokePlayer player(nullptr, "fakesink");
+    QString error;
+    QObject::connect(&player, &KaraokePlayer::errorOccurred, &player, [&](const QString& e) { error = e; });
+    QVERIFY(player.load(pair.pair));
+    player.setKeySemitones(2);
+    player.setTempoPercent(80);
+    player.play();
+    QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+    QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() > 1600, 5000);
+    QVERIFY(player.decoder().packetsApplied() > 0);
+    // The first lyric line is on screen by now (it starts at 1 s).
+    int letters = 0;
+    for (int y = 12; y < 60; ++y) {
+        for (int x = 6; x < 294; ++x)
+            letters += player.decoder().pixel(x, y) != 0;
+    }
+    QVERIFY(letters > 200);
+    QCOMPARE(player.keySemitones(), 2);
+    QCOMPARE(player.tempoPercent(), 80);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), KaraokePlayer::State::Finished, 15000);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
 }
 
 void TestSongMakerExport::musicIsConvertedForEachStep()

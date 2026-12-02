@@ -29,6 +29,35 @@ QList<LyricLine> linesFromText(const QString& text)
     return lines;
 }
 
+void tidyTimes(QList<LyricLine>& lines, qint64 durationMs, qint64 minLineMs)
+{
+    qint64 previousEnd = 0;
+    for (LyricLine& line : lines) {
+        if (line.startMs < 0)
+            continue;
+        line.startMs = qMax(line.startMs, previousEnd);
+        line.endMs = qMax(line.endMs, line.startMs + minLineMs);
+        if (durationMs > 0)
+            line.endMs = qMin(line.endMs, durationMs);
+        if (line.endMs <= line.startMs) {
+            line.startMs = line.endMs = -1;
+            for (TimedWord& w : line.words)
+                w.startMs = w.endMs = -1;
+            continue;
+        }
+        qint64 wordFloor = line.startMs;
+        for (TimedWord& w : line.words) {
+            if (w.startMs >= 0) {
+                w.startMs = qBound(wordFloor, w.startMs, line.endMs);
+                wordFloor = w.startMs;
+            }
+            if (w.endMs >= 0)
+                w.endMs = qBound(qMax<qint64>(w.startMs, line.startMs), w.endMs, line.endMs);
+        }
+        previousEnd = line.endMs;
+    }
+}
+
 bool completeTimes(SongLyrics& lyrics, QString* error)
 {
     const auto fail = [error](const QString& why) {

@@ -122,7 +122,8 @@ QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs
     for (int i = 0; i < heard.size(); ++i) {
         const HeardWord& w = heard[i];
         const bool pause = !current.words.isEmpty() && w.startMs - current.words.last().endMs > gapMs;
-        const QString previous = current.words.isEmpty() ? QString() : current.words.last().text;
+        // (The heard word, before its punctuation is dropped below.)
+        const QString previous = current.words.isEmpty() || i == 0 ? QString() : heard[i - 1].text;
         const bool sentence = previous.endsWith(QLatin1Char('.')) || previous.endsWith(QLatin1Char('?'))
                               || previous.endsWith(QLatin1Char('!'));
         if (!current.words.isEmpty() && (pause || sentence || current.words.size() >= maxWords)) {
@@ -183,13 +184,16 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
         }
     }
     std::vector<int> matchOf(n, -1);
+    std::vector<bool> exact(n, false);
     std::size_t i = n;
     std::size_t j = m;
     while (i > 0 && j > 0) {
         const int c = matchCost(typed[i - 1].text, said[j - 1]);
         if (cost[at(i, j)] == cost[at(i - 1, j - 1)] + c) {
-            if (c < 2)
+            if (c < 2) {
                 matchOf[i - 1] = static_cast<int>(j - 1);
+                exact[i - 1] = c == 0;
+            }
             --i;
             --j;
         } else if (cost[at(i, j)] == cost[at(i - 1, j)] + 2) {
@@ -208,6 +212,15 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
         w.endMs = heard[matchOf[k]].endMs;
     }
 
+    // Single-word lines need the word itself, not just something like it.
+    for (std::size_t k = 0; k < n; ++k) {
+        if (matchOf[k] >= 0 && !exact[k] && lines[typed[k].line].words.size() == 1) {
+            lines[typed[k].line].words[typed[k].word].startMs = -1;
+            lines[typed[k].line].words[typed[k].word].endMs = -1;
+            --report.matched;
+        }
+    }
+
     // Lines: timed from their matched words, or left for the user.
     qint64 previousEnd = 0;
     for (int l = 0; l < lines.size(); ++l) {
@@ -224,7 +237,12 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
             }
         }
         const int count = static_cast<int>(line.words.size());
-        if (matched == 0 || (count >= 3 && matched * 3 < count)) {
+        // At least half the line heard, and not squeezed into less time than
+        // its words can be sung in (a sign of matching the wrong passage).
+        bool trusted = matched > 0 && matched * 2 >= count;
+        if (trusted && matched >= 3)
+            trusted = line.words[last].endMs - line.words[first].startMs >= 80 * qint64(matched);
+        if (!trusted) {
             for (TimedWord& w : line.words)
                 w.startMs = w.endMs = -1;
             report.matched -= matched;

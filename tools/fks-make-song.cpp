@@ -100,7 +100,13 @@ int main(int argc, char** argv)
             return 1;
         }
         project.lyrics.lines = linesFromText(QString::fromUtf8(text.readAll()));
-        const AlignmentReport report = alignLyrics(project.lyrics.lines, heard);
+        AlignmentReport report = alignLyrics(project.lyrics.lines, heard);
+        tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
+        report.uncertainLines.clear();
+        for (int i = 0; i < project.lyrics.lines.size(); ++i) {
+            if (project.lyrics.lines[i].startMs < 0)
+                report.uncertainLines.append(i);
+        }
         project.transcriptionModel = QStringLiteral("typed by the user; timed with ") + QFileInfo(setup->whisperModel).fileName();
         out << QStringLiteral("Timing: %1 of %2 typed words heard (%3 %), %4 line(s) to check by hand")
                    .arg(report.matched).arg(report.words).arg(report.coverage() * 100, 0, 'f', 0)
@@ -114,6 +120,7 @@ int main(int argc, char** argv)
         }
     } else {
         project.lyrics.lines = draftLinesFromHeard(heard);
+        tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
         project.transcriptionModel = QFileInfo(setup->whisperModel).fileName() + QStringLiteral(" (draft, not checked)");
         out << QStringLiteral("Draft lyrics: %1 lines from %2 heard words").arg(project.lyrics.lines.size()).arg(heard.size())
             << Qt::endl;

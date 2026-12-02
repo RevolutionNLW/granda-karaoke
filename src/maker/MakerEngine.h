@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 
 #include <atomic>
 #include <memory>
@@ -101,6 +102,7 @@ private:
     QString m_message;
     qint64 m_durationMs = 0;
     QPointer<QProcess> m_process;
+    QPointer<QThread> m_thread;  // a conversion in progress (joined on destruction)
     QByteArray m_stdout;
     QByteArray m_stderrTail;
     QString m_processError;

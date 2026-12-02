@@ -97,6 +97,10 @@ MakeJob::MakeJob(EngineSetup setup, QString source, QString workFolder, QObject*
 MakeJob::~MakeJob()
 {
     m_cancelled->store(true);
+    // A conversion sees the flag within a fraction of a second; it must be
+    // over before the job (and the application) goes away.
+    if (m_thread)
+        m_thread->wait();
     if (m_process) {
         m_process->disconnect(this);
         m_process->kill();
@@ -290,6 +294,7 @@ void MakeJob::runConversion(Stage stage, const QString& input, const QString& ou
         });
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    m_thread = thread;
     thread->start(QThread::LowPriority);
 }
 

@@ -10,8 +10,10 @@
 // docs/design/v0.2.0-karaoke-maker.md): the words recognised in the
 // separated vocal, with their times, are matched in order to the lyrics the
 // user typed, and each typed word takes the time of the word it matched.
-// Words without a match are timed between their neighbours; a line with too
-// few matches is left untimed and marked for the user to tap, never guessed.
+// Words without a match are timed between their neighbours. A line is only
+// timed when at least half of its words were heard (a one-word line: that
+// exact word) in a plausible length of time; otherwise it is left untimed
+// for the user, never guessed.
 namespace maker {
 
 struct HeardWord {

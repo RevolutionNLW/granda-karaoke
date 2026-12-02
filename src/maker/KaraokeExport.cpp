@@ -119,7 +119,10 @@ QString songFileBase(const QString& artist, const QString& title)
         QStringLiteral("COM9"), QStringLiteral("LPT1"), QStringLiteral("LPT2"), QStringLiteral("LPT3"),
         QStringLiteral("LPT4"), QStringLiteral("LPT5"), QStringLiteral("LPT6"), QStringLiteral("LPT7"),
         QStringLiteral("LPT8"), QStringLiteral("LPT9")};
-    if (base.isEmpty() || windowsNames.contains(base.toUpper()))
+    // Windows treats "CON", "con.txt", "LPT1.anything" ... as devices: the
+    // part before the first dot (and before the .mp3/.cdg) must not be one.
+    const QString device = base.section(QLatin1Char('.'), 0, 0).trimmed().toUpper();
+    if (base.isEmpty() || windowsNames.contains(device))
         base = QStringLiteral("Song ") + base;
     return base;
 }
@@ -171,14 +174,18 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
                 continue;
             const bool mp3There = QFileInfo::exists(mp3Path);
             const bool cdgThere = QFileInfo::exists(cdgPath);
-            if (mp3There && cdgThere && sameContent(mp3Path, mp3) && sameContent(cdgPath, cdg)) {
+            const bool mp3Ours = mp3There && sameContent(mp3Path, mp3);
+            const bool cdgOurs = cdgThere && sameContent(cdgPath, cdg);
+            if (mp3Ours && cdgOurs) {
                 out.status = ExportOutcome::Status::AlreadyThere;
                 out.mp3Path = mp3Path;
                 out.cdgPath = cdgPath;
                 chosen = name;
                 break;
             }
-            if (!mp3There && !cdgThere)
+            // Free, or half of this very song (an export stopped between its
+            // two renames): the missing half is added.
+            if ((!mp3There || mp3Ours) && (!cdgThere || cdgOurs))
                 chosen = name;
         }
         if (chosen.isEmpty()) {
@@ -212,12 +219,16 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
             continue;
         }
         // The CD+G first: a lone .cdg is not a song, so a stop between the
-        // two renames leaves nothing the library would show half-made.
+        // two renames leaves nothing the library would show half-made, and
+        // exporting again completes it. (Half already there: replaced by the
+        // identical, checked copy.)
+        QFile::remove(cdgPath);
         if (!QFile::rename(cdgTemp, cdgPath)) {
             cleanUp();
             failed(QStringLiteral("the song could not be given its name"));
             continue;
         }
+        QFile::remove(mp3Path);
         if (!QFile::rename(mp3Temp, mp3Path)) {
             QFile::remove(cdgPath);
             cleanUp();

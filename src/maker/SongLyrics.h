@@ -34,6 +34,12 @@ struct SongLyrics {
 // untimed lines of words.
 QList<LyricLine> linesFromText(const QString& text);
 
+// Makes automatically found times consistent: timed lines keep their order
+// and never overlap, each lasts at least minLineMs, none runs past the song's
+// end (a line pushed past it loses its time, for the user to set), and word
+// times stay inside their line. Untimed lines are left as they are.
+void tidyTimes(QList<LyricLine>& lines, qint64 durationMs, qint64 minLineMs = 200);
+
 // Every line has a start and end inside the song, lines do not overlap and
 // come in order, and every word has a time inside its line (words without
 // their own times are given them: shared out over the line by length).

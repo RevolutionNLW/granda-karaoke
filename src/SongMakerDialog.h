@@ -4,6 +4,7 @@
 #include "maker/MakerEngine.h"
 
 #include <QDialog>
+#include <QMessageBox>
 #include <QPointer>
 
 #include <functional>
@@ -32,6 +33,8 @@ public:
         QString dataFolder;  // the program's data folder
         // Plays an MP3 + CD+G pair in the main window (as a singer sees it).
         std::function<bool(const QString& mp3Path)> preview;
+        // Asks a question (tests answer without a window); default: a message box.
+        std::function<QMessageBox::StandardButton(const QString& text, QMessageBox::StandardButtons buttons)> ask;
     };
 
     explicit SongMakerDialog(Context context, QWidget* parent = nullptr);
@@ -52,6 +55,8 @@ public:
     QPushButton* saveButton() const { return m_save; }
     QPushButton* previewButton() const { return m_previewButton; }
     QPushButton* earlierButton() const { return m_earlier; }
+    QPushButton* deleteButton() const { return m_delete; }
+    QPushButton* backButton() const { return m_reviewBack; }
     QPushButton* laterButton() const { return m_later; }
     QLineEdit* titleEdit() const { return m_title; }
     QLineEdit* artistEdit() const { return m_artist; }
@@ -61,7 +66,8 @@ public:
     const maker::KaraokeProject& project() const { return m_project; }
     // Instead of the file chooser (tests and drag-and-drop).
     void setMusicFile(const QString& path);
-    // Opens a saved song for editing (its project file).
+    // Opens a saved song (its project file) or an unfinished one (its draft)
+    // for editing.
     bool editSong(const QString& projectPath);
     // Exports the given saved songs (project files) into a folder; returns a
     // summary in plain words.
@@ -93,6 +99,14 @@ private:
     void discardWork();
     void setStatus(const QString& text, bool problem = false);
     QStringList selectedProjects() const;
+    bool anyUnfinishedSelected() const;
+    void deleteSelected();
+    void changed();         // the lyrics or times were changed
+    void checkpoint();      // an unfinished song's draft is kept on disk
+    // Leaving the review: false if the user chose to stay.
+    bool leaveReview();
+    QMessageBox::StandardButton ask(const QString& text, QMessageBox::StandardButtons buttons);
+    QString draftPath() const;
 
     Context m_context;
     QStackedWidget* m_pages = nullptr;
@@ -102,6 +116,7 @@ private:
     QPushButton* m_play = nullptr;
     QPushButton* m_edit = nullptr;
     QPushButton* m_export = nullptr;
+    QPushButton* m_delete = nullptr;
     QLabel* m_engineHint = nullptr;
     // New
     QLabel* m_fileLabel = nullptr;
@@ -123,6 +138,7 @@ private:
     QPushButton* m_later = nullptr;
     QPushButton* m_previewButton = nullptr;
     QPushButton* m_save = nullptr;
+    QPushButton* m_reviewBack = nullptr;
     QLabel* m_status = nullptr;
 
     QString m_musicFile;
@@ -131,4 +147,6 @@ private:
     maker::KaraokeProject m_project;
     QString m_projectPath;  // the saved song being edited (empty for a new one)
     bool m_filling = false;
+    bool m_dirty = false;            // unsaved changes to a saved song
+    bool m_closeAfterCancel = false;
 };

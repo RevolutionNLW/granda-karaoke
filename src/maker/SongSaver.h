@@ -3,29 +3,44 @@
 #include "maker/KaraokeProject.h"
 
 #include <QString>
+#include <QStringList>
 
-// Saving a song made by the Karaoke Song Maker into a library folder (the
-// program's own "My Karaoke Songs"): "<Artist - Title>.mp3" and ".cdg" (a
-// normal karaoke pair, see KaraokeExport.h) and "<Artist - Title>.fksproj"
-// beside them, so it can be edited and exported again later.
+// Saving songs made by the Karaoke Song Maker into the program's own
+// "My Karaoke Songs" folder. Each song has a folder of its own:
+//
+//   My Karaoke Songs/<Artist - Title>/<Artist - Title>.mp3   (instrumental, ID3 tags)
+//                                    /<Artist - Title>.cdg   (lyrics)
+//                                    /<Artist - Title>.fksproj (the editable project)
+//
+// The three files always belong together: a song folder is built completely
+// in a hidden staging folder beside it, checked, and only then given its
+// name with one rename, so after any interruption a song is either all there
+// (old or new version) or not there at all.
 namespace maker {
 
 struct SavedSong {
+    QString folder;
     QString mp3Path;
     QString cdgPath;
     QString projectPath;
     QString note;  // e.g. saved under another name because the name was taken
 };
 
-// Every lyric line must be timed. The instrumental MP3 is copied (with title
-// and artist tags); the CD+G is written from the project's lyrics. Nothing
-// is left half-written on failure.
-bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const QString& folder,
+// Every lyric line must be timed. The instrumental MP3 is copied with title
+// and artist tags; the CD+G is written from the project's lyrics.
+bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const QString& songsFolder,
                  SavedSong* saved, QString* error);
 
-// After editing a saved song: its CD+G (and, if the title or artist changed,
-// the MP3's tags) are written again in place, then its project.
+// After editing a saved song (its project file): the whole song folder is
+// written again (CD+G, MP3 tags, project) and swapped in for the old one.
 bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString* error);
+
+// Puts right what an interrupted save left in the songs folder (an old
+// version moved aside but not replaced is put back; staging folders go).
+void recoverSongsFolder(const QString& songsFolder);
+
+// The project files of the saved songs (one per song folder).
+QStringList savedSongProjects(const QString& songsFolder);
 
 // The SHA-256 of a file (for recognising the original recording later).
 QByteArray fileSha256(const QString& path);

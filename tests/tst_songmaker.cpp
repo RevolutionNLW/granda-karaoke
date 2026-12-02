@@ -85,6 +85,7 @@ private slots:
     void linesNotHeardAreLeftForTheUser();
     void syntheticSongIsTimedClosely();
     void draftLinesFollowThePauses();
+    void automaticTimesAreMadeConsistent();
     void projectRoundTrip();
     void projectFromTheFutureIsRefused();
 };
@@ -331,6 +332,24 @@ void TestSongMaker::linesNotHeardAreLeftForTheUser()
     QCOMPARE(lines[1].startMs, qint64(-1));  // never guessed
     QCOMPARE(lines[0].startMs, qint64(1000));
     QCOMPARE(lines[2].startMs, qint64(9000));
+    // One word of three heard by chance: not enough to trust the line.
+    auto chance = linesFromText(QStringLiteral("hold the lantern\nnear your heart"));
+    QList<HeardWord> some = heard(QStringLiteral("the"), 2000, 300);
+    some += heard(QStringLiteral("near your heart"), 6000, 300);
+    const AlignmentReport partial = alignLyrics(chance, some);
+    QCOMPARE(partial.uncertainLines, QList<int>{0});
+    QCOMPARE(chance[0].startMs, qint64(-1));
+    QCOMPARE(chance[1].startMs, qint64(6000));
+    // A one-word line needs that word, not something like it.
+    auto single = linesFromText(QStringLiteral("lantern"));
+    QVERIFY(alignLyrics(single, heard(QStringLiteral("lanterns"), 1000, 300)).uncertainLines == QList<int>{0});
+    // Words squeezed into an impossible moment (the wrong passage).
+    auto squeezed = linesFromText(QStringLiteral("one two three four"));
+    QList<HeardWord> fast;
+    for (int i = 0; i < 4; ++i)
+        fast.append(HeardWord{QStringList{QStringLiteral("one"), QStringLiteral("two"), QStringLiteral("three"),
+                                          QStringLiteral("four")}[i], 1000 + i * 10, 1005 + i * 10});
+    QCOMPARE(alignLyrics(squeezed, fast).uncertainLines, QList<int>{0});
     // Nothing heard at all.
     auto silent = linesFromText(QStringLiteral("one two three"));
     QVERIFY(!alignLyrics(silent, {}).confident());
@@ -369,6 +388,36 @@ void TestSongMaker::draftLinesFollowThePauses()
     QCOMPARE(lines[1].startMs, qint64(3000));
     QCOMPARE(lines[2].words.size(), 8);
     QVERIFY(lines[0].endMs <= lines[1].startMs);
+}
+
+void TestSongMaker::automaticTimesAreMadeConsistent()
+{
+    // What whisper.cpp can give: several words at one moment, a line past
+    // the end of the song.
+    QList<HeardWord> said = {{QStringLiteral("one"), 1000, 1000}, {QStringLiteral("two"), 1000, 1000},
+                             {QStringLiteral("three."), 1000, 1000}, {QStringLiteral("four"), 1000, 1000},
+                             {QStringLiteral("five"), 9900, 10400}};
+    SongLyrics song;
+    song.durationMs = 10000;
+    song.lines = draftLinesFromHeard(said);
+    QVERIFY(song.lines.size() >= 3);
+    QString error;
+    tidyTimes(song.lines, song.durationMs);
+    QVERIFY2(completeTimes(song, &error), qPrintable(error));
+    for (int k = 1; k < song.lines.size(); ++k)
+        QVERIFY(song.lines[k].startMs >= song.lines[k - 1].endMs);
+    QVERIFY(song.lines.last().endMs <= 10000);
+    // Pushed past the end: the line loses its time instead.
+    SongLyrics late;
+    late.durationMs = 1100;
+    late.lines = linesFromText(QStringLiteral("a\nb"));
+    late.lines[0].startMs = 1000;
+    late.lines[0].endMs = 1050;
+    late.lines[1].startMs = 1000;
+    late.lines[1].endMs = 1000;
+    tidyTimes(late.lines, late.durationMs);
+    QCOMPARE(late.lines[0].endMs, qint64(1100));
+    QCOMPARE(late.lines[1].startMs, qint64(-1));
 }
 
 void TestSongMaker::projectRoundTrip()
