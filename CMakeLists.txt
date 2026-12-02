@@ -44,6 +44,8 @@ add_library(fks_maker STATIC
     src/maker/KaraokeProject.h
     src/maker/LyricsAlignment.cpp
     src/maker/LyricsAlignment.h
+    src/maker/MakerEngine.cpp
+    src/maker/MakerEngine.h
     src/maker/SongLyrics.cpp
     src/maker/SongLyrics.h
 )

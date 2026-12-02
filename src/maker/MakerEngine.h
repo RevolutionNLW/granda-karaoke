@@ -1,0 +1,113 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QObject>
+#include <QPointer>
+#include <QProcess>
+#include <QString>
+#include <QStringList>
+
+#include <atomic>
+#include <memory>
+#include <optional>
+
+// The Karaoke Song Maker's engine (Mac-first; see
+// docs/design/v0.2.0-karaoke-maker.md): the parts that need AI models run as
+// separate processes, so the program itself never loads them and stays a
+// plain karaoke player wherever the engine is not installed (Frankie's
+// laptop). The engine is described by "engine.json" in its folder, written
+// by packaging/maker/setup-maker-engine.sh.
+namespace maker {
+
+struct EngineSetup {
+    QString folder;
+    QString python;           // runs separateScript
+    QString separateScript;   // packaging/maker/engine/fks_separate.py
+    QString separationModel = QStringLiteral("htdemucs_ft");
+    QString torchHome;        // where the separation weights are kept
+    QString whisperCli;       // whisper.cpp command line
+    QString whisperModel;     // ggml model file
+    QString whisperDtw = QStringLiteral("large.v3");  // DTW preset of that model
+    QString vadModel;         // Silero VAD for whisper.cpp
+    QString language = QStringLiteral("en");
+
+    // <application data>/maker-engine
+    static QString defaultFolder(const QString& dataFolder);
+    // Reads <folder>/engine.json and checks every file it names exists.
+    static std::optional<EngineSetup> load(const QString& folder, QString* why);
+};
+
+// Makes the raw material of a karaoke song from a music file: the
+// instrumental MP3 and what was heard in the vocal (with times). Everything
+// is written inside workFolder; the music file is only read.
+class MakeJob : public QObject {
+    Q_OBJECT
+
+public:
+    enum class Stage { Waiting, Reading, Separating, Listening, Encoding, Done, Failed, Cancelled };
+    Q_ENUM(Stage)
+
+    MakeJob(EngineSetup setup, QString source, QString workFolder, QObject* parent = nullptr);
+    ~MakeJob() override;
+
+    void start();
+    // Stops whatever is running (the current process is asked to end, then
+    // ended); the job finishes as Cancelled. Nothing outside workFolder exists.
+    void cancel();
+
+    Stage stage() const { return m_stage; }
+    double progress() const { return m_progress; }  // 0..1 over the whole job
+    QString stageText() const;                       // "Separating the voice", ...
+    QString message() const { return m_message; }    // plain words when Failed
+    // Rough seconds left (-1 while unknown), from the song length and the
+    // speed measured so far.
+    int secondsLeft() const;
+
+    QString instrumentalMp3() const;
+    QString vocalsWav() const;
+    QString heardJson() const;
+    qint64 durationMs() const { return m_durationMs; }
+
+    // How much of the whole job each stage is (for progress); also used to
+    // estimate time.
+    static double stageWeight(Stage stage);
+
+signals:
+    void changed();
+    void finished();
+
+private:
+    void setStage(Stage stage);
+    void setStageProgress(double fraction);
+    void fail(const QString& why);
+    void runConversion(Stage stage, const QString& input, const QString& output, int target,
+                       void (MakeJob::*next)());
+    void read();
+    void separate();
+    void prepareListening();
+    void listen();
+    void encode();
+    void finish();
+    void startProcess(const QString& program, const QStringList& arguments);
+    void onProcessOutput();
+    void onProcessFinished(int exitCode, QProcess::ExitStatus status);
+
+    EngineSetup m_setup;
+    QString m_source;
+    QString m_work;
+    Stage m_stage = Stage::Waiting;
+    double m_progress = 0;
+    double m_stageFraction = 0;
+    QString m_message;
+    qint64 m_durationMs = 0;
+    QPointer<QProcess> m_process;
+    QByteArray m_stdout;
+    QByteArray m_stderrTail;
+    QString m_processError;
+    bool m_processDone = false;
+    std::shared_ptr<std::atomic_bool> m_cancelled;
+    QElapsedTimer m_clock;
+    QElapsedTimer m_stageClock;
+};
+
+} // namespace maker

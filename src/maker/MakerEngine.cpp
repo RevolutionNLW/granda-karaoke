@@ -1,0 +1,445 @@
+#include "maker/MakerEngine.h"
+
+#include "maker/AudioConvert.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QThread>
+#include <QTimer>
+
+namespace maker {
+
+namespace {
+
+// Rough processing seconds per minute of music on the reference Mac (M5,
+// Apple GPU), used for estimates before a stage has measured itself.
+double expectedSecondsPerMinute(MakeJob::Stage stage)
+{
+    switch (stage) {
+    case MakeJob::Stage::Reading:
+        return 1.0;
+    case MakeJob::Stage::Separating:
+        return 12.0;
+    case MakeJob::Stage::Listening:
+        return 6.0;
+    case MakeJob::Stage::Encoding:
+        return 2.0;
+    default:
+        return 0.0;
+    }
+}
+
+const MakeJob::Stage kOrder[] = {MakeJob::Stage::Reading, MakeJob::Stage::Separating, MakeJob::Stage::Listening,
+                                 MakeJob::Stage::Encoding};
+
+} // namespace
+
+QString EngineSetup::defaultFolder(const QString& dataFolder)
+{
+    return QDir(dataFolder).filePath(QStringLiteral("maker-engine"));
+}
+
+std::optional<EngineSetup> EngineSetup::load(const QString& folder, QString* why)
+{
+    const auto fail = [why](const QString& text) -> std::optional<EngineSetup> {
+        if (why)
+            *why = text;
+        return std::nullopt;
+    };
+    QFile file(QDir(folder).filePath(QStringLiteral("engine.json")));
+    if (!file.open(QIODevice::ReadOnly))
+        return fail(QStringLiteral("the Song Maker engine is not installed on this computer"));
+    const QJsonObject o = QJsonDocument::fromJson(file.readAll()).object();
+    if (o.value(QStringLiteral("format")).toInt() != 1)
+        return fail(QStringLiteral("the Song Maker engine's settings cannot be read"));
+    const QDir base(folder);
+    const auto path = [&](const char* key) {
+        const QString value = o.value(QLatin1String(key)).toString();
+        return value.isEmpty() ? QString() : base.absoluteFilePath(value);
+    };
+    EngineSetup s;
+    s.folder = folder;
+    s.python = path("python");
+    s.separateScript = path("separateScript");
+    s.torchHome = path("torchHome");
+    s.whisperCli = path("whisperCli");
+    s.whisperModel = path("whisperModel");
+    s.vadModel = path("vadModel");
+    if (o.contains(QStringLiteral("separationModel")))
+        s.separationModel = o.value(QStringLiteral("separationModel")).toString();
+    if (o.contains(QStringLiteral("whisperDtw")))
+        s.whisperDtw = o.value(QStringLiteral("whisperDtw")).toString();
+    if (o.contains(QStringLiteral("language")))
+        s.language = o.value(QStringLiteral("language")).toString();
+    for (const QString& required : {s.python, s.separateScript, s.whisperCli, s.whisperModel, s.vadModel}) {
+        if (required.isEmpty() || !QFileInfo::exists(required))
+            return fail(QStringLiteral("part of the Song Maker engine is missing (%1)")
+                            .arg(required.isEmpty() ? QStringLiteral("not set") : QFileInfo(required).fileName()));
+    }
+    return s;
+}
+
+MakeJob::MakeJob(EngineSetup setup, QString source, QString workFolder, QObject* parent)
+    : QObject(parent)
+    , m_setup(std::move(setup))
+    , m_source(std::move(source))
+    , m_work(std::move(workFolder))
+    , m_cancelled(std::make_shared<std::atomic_bool>(false))
+{
+}
+
+MakeJob::~MakeJob()
+{
+    m_cancelled->store(true);
+    if (m_process) {
+        m_process->disconnect(this);
+        m_process->kill();
+        m_process->waitForFinished(3000);
+    }
+}
+
+double MakeJob::stageWeight(Stage stage)
+{
+    switch (stage) {
+    case Stage::Reading:
+        return 0.03;
+    case Stage::Separating:
+        return 0.62;
+    case Stage::Listening:
+        return 0.25;
+    case Stage::Encoding:
+        return 0.10;
+    default:
+        return 0.0;
+    }
+}
+
+QString MakeJob::stageText() const
+{
+    switch (m_stage) {
+    case Stage::Waiting:
+        return QStringLiteral("Getting ready");
+    case Stage::Reading:
+        return QStringLiteral("Reading the music");
+    case Stage::Separating:
+        return QStringLiteral("Separating the voice from the music");
+    case Stage::Listening:
+        return QStringLiteral("Listening to the words");
+    case Stage::Encoding:
+        return QStringLiteral("Saving the music without the voice");
+    case Stage::Done:
+        return QStringLiteral("Finished");
+    case Stage::Failed:
+        return QStringLiteral("Stopped by a problem");
+    case Stage::Cancelled:
+        return QStringLiteral("Cancelled");
+    }
+    return {};
+}
+
+int MakeJob::secondsLeft() const
+{
+    if (m_durationMs <= 0 || m_stage == Stage::Done || m_stage == Stage::Failed || m_stage == Stage::Cancelled)
+        return -1;
+    const double minutes = m_durationMs / 60000.0;
+    double left = 0;
+    bool after = false;
+    for (const Stage s : kOrder) {
+        if (s == m_stage) {
+            const double elapsed = m_stageClock.isValid() ? m_stageClock.elapsed() / 1000.0 : 0.0;
+            const double expected = expectedSecondsPerMinute(s) * minutes;
+            left += m_stageFraction > 0.05 ? elapsed * (1 - m_stageFraction) / m_stageFraction
+                                           : std::max(0.0, expected - elapsed);
+            after = true;
+        } else if (after) {
+            left += expectedSecondsPerMinute(s) * minutes;
+        }
+    }
+    return int(left + 0.5);
+}
+
+QString MakeJob::instrumentalMp3() const { return QDir(m_work).filePath(QStringLiteral("instrumental.mp3")); }
+QString MakeJob::vocalsWav() const { return QDir(m_work).filePath(QStringLiteral("sep/vocals.wav")); }
+QString MakeJob::heardJson() const { return QDir(m_work).filePath(QStringLiteral("heard.json")); }
+
+void MakeJob::setStage(Stage stage)
+{
+    m_stage = stage;
+    m_stageFraction = 0;
+    m_stageClock.restart();
+    double before = 0;
+    for (const Stage s : kOrder) {
+        if (s == stage)
+            break;
+        before += stageWeight(s);
+    }
+    if (stage == Stage::Done)
+        before = 1.0;
+    if (stage != Stage::Failed && stage != Stage::Cancelled)
+        m_progress = before;
+    emit changed();
+}
+
+void MakeJob::setStageProgress(double fraction)
+{
+    fraction = qBound(0.0, fraction, 1.0);
+    if (fraction < m_stageFraction)
+        return;  // never backwards
+    m_stageFraction = fraction;
+    double before = 0;
+    for (const Stage s : kOrder) {
+        if (s == m_stage)
+            break;
+        before += stageWeight(s);
+    }
+    m_progress = before + stageWeight(m_stage) * fraction;
+    emit changed();
+}
+
+void MakeJob::fail(const QString& why)
+{
+    if (m_stage == Stage::Failed || m_stage == Stage::Cancelled || m_stage == Stage::Done)
+        return;
+    m_message = why;
+    setStage(Stage::Failed);
+    emit finished();
+}
+
+void MakeJob::start()
+{
+    if (m_stage != Stage::Waiting)
+        return;
+    m_clock.start();
+    if (!QDir().mkpath(QDir(m_work).filePath(QStringLiteral("sep")))) {
+        fail(QStringLiteral("there is no room to work in (%1)").arg(QDir::toNativeSeparators(m_work)));
+        return;
+    }
+    read();
+}
+
+void MakeJob::cancel()
+{
+    if (m_stage == Stage::Done || m_stage == Stage::Failed || m_stage == Stage::Cancelled)
+        return;
+    m_cancelled->store(true);
+    if (m_process && m_process->state() != QProcess::NotRunning) {
+        m_process->terminate();
+        const QPointer<QProcess> process = m_process;
+        QTimer::singleShot(3000, this, [process] {
+            if (process && process->state() != QProcess::NotRunning)
+                process->kill();
+        });
+        return;  // finished when the process has ended
+    }
+    if (m_stage == Stage::Waiting) {
+        setStage(Stage::Cancelled);
+        emit finished();
+    }
+    // A conversion in progress sees the flag and reports back.
+}
+
+void MakeJob::runConversion(Stage stage, const QString& input, const QString& output, int target,
+                            void (MakeJob::*next)())
+{
+    setStage(stage);
+    const QPointer<MakeJob> self(this);
+    const auto cancelled = m_cancelled;
+    const bool measure = stage == Stage::Reading;
+    // Preparing the vocal for listening is quick; its progress would only
+    // make the listening bar run ahead and stop.
+    const bool report = stage != Stage::Listening;
+    QThread* thread = QThread::create([self, cancelled, input, output, target, next, measure, report] {
+        QString error;
+        ConvertControl control;
+        control.stop = [cancelled] { return cancelled->load(); };
+        if (report) {
+            control.progress = [self](double p) {
+                QMetaObject::invokeMethod(qApp, [self, p] {
+                    if (self)
+                        self->setStageProgress(p);
+                });
+            };
+        }
+        bool ok = convertAudio(input, output, AudioTarget(target), &error, control);
+        qint64 duration = -1;
+        if (ok && measure)
+            duration = audioDurationMs(output, &error);
+        if (ok && measure && duration <= 0)
+            ok = false;
+        QMetaObject::invokeMethod(qApp, [self, ok, error, duration, next] {
+            if (!self)
+                return;
+            if (self->m_cancelled->load()) {
+                self->setStage(Stage::Cancelled);
+                emit self->finished();
+                return;
+            }
+            if (!ok) {
+                self->fail(error.isEmpty() ? QStringLiteral("the music could not be read") : error);
+                return;
+            }
+            if (duration > 0)
+                self->m_durationMs = duration;
+            (self->*next)();
+        });
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start(QThread::LowPriority);
+}
+
+void MakeJob::read()
+{
+    runConversion(Stage::Reading, m_source, QDir(m_work).filePath(QStringLiteral("mix.wav")),
+                  int(AudioTarget::Wav44kStereo), &MakeJob::separate);
+}
+
+void MakeJob::separate()
+{
+    setStage(Stage::Separating);
+    startProcess(m_setup.python, {QStringLiteral("-I"), m_setup.separateScript, QStringLiteral("--mix"),
+                                  QDir(m_work).filePath(QStringLiteral("mix.wav")), QStringLiteral("--out"),
+                                  QDir(m_work).filePath(QStringLiteral("sep")), QStringLiteral("--model"),
+                                  m_setup.separationModel});
+}
+
+void MakeJob::prepareListening()
+{
+    QFile::remove(QDir(m_work).filePath(QStringLiteral("mix.wav")));  // not needed any more
+    runConversion(Stage::Listening, vocalsWav(), QDir(m_work).filePath(QStringLiteral("vocals16k.wav")),
+                  int(AudioTarget::Wav16kMono), &MakeJob::listen);
+}
+
+void MakeJob::listen()
+{
+    m_stageClock.restart();
+    m_stageFraction = 0;
+    QStringList arguments = {QStringLiteral("-m"), m_setup.whisperModel,
+                             QStringLiteral("-f"), QDir(m_work).filePath(QStringLiteral("vocals16k.wav")),
+                             QStringLiteral("-ojf"), QStringLiteral("-of"), QDir(m_work).filePath(QStringLiteral("heard")),
+                             QStringLiteral("-nfa"), QStringLiteral("-dtw"), m_setup.whisperDtw,
+                             QStringLiteral("--vad"), QStringLiteral("-vm"), m_setup.vadModel,
+                             QStringLiteral("-pp"), QStringLiteral("-np")};
+    if (!m_setup.language.isEmpty())
+        arguments << QStringLiteral("-l") << m_setup.language;
+    startProcess(m_setup.whisperCli, arguments);
+    // whisper.cpp reports little progress with voice detection on: estimate
+    // from the expected time until it says it is done.
+    auto* ticker = new QTimer(m_process);
+    connect(ticker, &QTimer::timeout, this, [this] {
+        const double expected = std::max(5.0, expectedSecondsPerMinute(Stage::Listening) * m_durationMs / 60000.0);
+        setStageProgress(std::min(0.95, m_stageClock.elapsed() / 1000.0 / expected));
+    });
+    ticker->start(500);
+}
+
+void MakeJob::encode()
+{
+    QFile::remove(QDir(m_work).filePath(QStringLiteral("vocals16k.wav")));
+    runConversion(Stage::Encoding, QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav")), instrumentalMp3(),
+                  int(AudioTarget::Mp3), &MakeJob::finish);
+}
+
+void MakeJob::finish()
+{
+    QFile::remove(QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav")));
+    setStage(Stage::Done);
+    emit finished();
+}
+
+void MakeJob::startProcess(const QString& program, const QStringList& arguments)
+{
+    m_stdout.clear();
+    m_stderrTail.clear();
+    m_processError.clear();
+    m_processDone = false;
+    auto* process = new QProcess(this);
+    m_process = process;
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    if (!m_setup.torchHome.isEmpty())
+        environment.insert(QStringLiteral("TORCH_HOME"), m_setup.torchHome);
+    environment.insert(QStringLiteral("PYTHONNOUSERSITE"), QStringLiteral("1"));
+    environment.insert(QStringLiteral("PYTORCH_ENABLE_MPS_FALLBACK"), QStringLiteral("1"));
+    process->setProcessEnvironment(environment);
+    process->setWorkingDirectory(m_work);
+    connect(process, &QProcess::readyReadStandardOutput, this, &MakeJob::onProcessOutput);
+    connect(process, &QProcess::readyReadStandardError, this, &MakeJob::onProcessOutput);
+    connect(process, &QProcess::finished, this, &MakeJob::onProcessFinished);
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && process == m_process) {
+            m_process = nullptr;
+            process->deleteLater();
+            if (m_cancelled->load()) {
+                setStage(Stage::Cancelled);
+                emit finished();
+            } else {
+                fail(QStringLiteral("part of the Song Maker engine could not be started"));
+            }
+        }
+    });
+    process->start(program, arguments);
+}
+
+void MakeJob::onProcessOutput()
+{
+    if (!m_process)
+        return;
+    m_stdout += m_process->readAllStandardOutput();
+    const QByteArray err = m_process->readAllStandardError();
+    m_stderrTail = (m_stderrTail + err).right(4096);
+    // whisper.cpp: "progress = 45%"
+    static const QRegularExpression percent(QStringLiteral("progress =\\s*(\\d+)%"));
+    for (auto it = percent.globalMatch(QString::fromUtf8(err)); it.hasNext();)
+        setStageProgress(it.next().captured(1).toInt() / 100.0 * 0.99);
+    // The separation engine: one JSON object per line.
+    qsizetype newline;
+    while ((newline = m_stdout.indexOf('\n')) >= 0) {
+        const QByteArray line = m_stdout.left(newline).trimmed();
+        m_stdout.remove(0, newline + 1);
+        const QJsonObject o = QJsonDocument::fromJson(line).object();
+        if (o.contains(QStringLiteral("progress")))
+            setStageProgress(o.value(QStringLiteral("progress")).toDouble());
+        if (o.contains(QStringLiteral("error")))
+            m_processError = o.value(QStringLiteral("error")).toString().left(300);
+        if (o.value(QStringLiteral("done")).toBool())
+            m_processDone = true;
+    }
+}
+
+void MakeJob::onProcessFinished(int exitCode, QProcess::ExitStatus status)
+{
+    QProcess* process = m_process;
+    if (!process)
+        return;
+    onProcessOutput();
+    m_process = nullptr;
+    process->deleteLater();
+    if (m_cancelled->load()) {
+        setStage(Stage::Cancelled);
+        emit finished();
+        return;
+    }
+    const bool ok = status == QProcess::NormalExit && exitCode == 0;
+    if (m_stage == Stage::Separating) {
+        if (!ok || !m_processDone || !QFileInfo::exists(vocalsWav())
+            || !QFileInfo::exists(QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav")))) {
+            fail(m_processError.isEmpty() ? QStringLiteral("separating the voice stopped unexpectedly")
+                                          : m_processError);
+            return;
+        }
+        prepareListening();
+    } else if (m_stage == Stage::Listening) {
+        if (!ok || !QFileInfo::exists(heardJson())) {
+            fail(QStringLiteral("listening to the words stopped unexpectedly"));
+            return;
+        }
+        encode();
+    }
+}
+
+} // namespace maker

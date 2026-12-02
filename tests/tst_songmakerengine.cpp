@@ -1,0 +1,213 @@
+// The Song Maker's job runner with a stand-in engine (fks-fake-engine): the
+// stages, progress, results, failures and cancelling, without AI models.
+#include "TestMedia.h"
+#include "maker/LyricsAlignment.h"
+#include "maker/MakerEngine.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+
+using namespace maker;
+
+namespace {
+
+QByteArray readAll(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+bool touch(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write("x") == 1;
+}
+
+// An engine folder whose processes are the stand-in.
+QString makeEngineFolder(const QString& root)
+{
+    const QString folder = QDir(root).filePath(QStringLiteral("maker-engine"));
+    QDir().mkpath(folder);
+    touch(QDir(folder).filePath(QStringLiteral("fks_separate.py")));
+    touch(QDir(folder).filePath(QStringLiteral("model.bin")));
+    touch(QDir(folder).filePath(QStringLiteral("vad.bin")));
+    const QString fake = QStringLiteral(FKS_FAKE_ENGINE);
+    QFile json(QDir(folder).filePath(QStringLiteral("engine.json")));
+    if (!json.open(QIODevice::WriteOnly))
+        qFatal("cannot write engine.json");
+    json.write(QStringLiteral(R"({"format":1,"python":"%1","separateScript":"fks_separate.py",
+        "whisperCli":"%1","whisperModel":"model.bin","vadModel":"vad.bin","torchHome":"torch"})")
+                   .arg(fake).toUtf8());
+    return folder;
+}
+
+struct Run {
+    MakeJob::Stage stage;
+    QList<double> progress;
+    QStringList stages;
+    qint64 ms = 0;
+};
+
+Run runJob(MakeJob& job, std::function<void(MakeJob&)> during = {})
+{
+    Run run;
+    QObject::connect(&job, &MakeJob::changed, &job, [&] {
+        run.progress.append(job.progress());
+        if (run.stages.isEmpty() || run.stages.last() != job.stageText())
+            run.stages.append(job.stageText());
+        if (during)
+            during(job);
+    });
+    QSignalSpy finished(&job, &MakeJob::finished);
+    QElapsedTimer timer;
+    timer.start();
+    job.start();
+    if (finished.isEmpty())
+        finished.wait(60000);
+    run.ms = timer.elapsed();
+    run.stage = job.stage();
+    return run;
+}
+
+} // namespace
+
+class TestSongMakerEngine : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void init() { qputenv("FKS_FAKE_ENGINE", "ok"); }
+    void engineSettingsAreChecked();
+    void aSongIsMadeStageByStage();
+    void separationProblemIsReportedPlainly();
+    void crashedEngineIsAFailureNotAHang();
+    void cancelWhileSeparating();
+    void cancelWhileListening();
+    void listeningProblemIsReported();
+
+private:
+    QTemporaryDir m_dir;
+    QString m_song;
+    QString m_engine;
+};
+
+void TestSongMakerEngine::initTestCase()
+{
+    gst_init(nullptr, nullptr);
+    m_song = m_dir.filePath(QStringLiteral("My Song.mp3"));
+    QVERIFY(testmedia::writeMp3(m_song, 4000));
+    m_engine = makeEngineFolder(m_dir.path());
+}
+
+void TestSongMakerEngine::engineSettingsAreChecked()
+{
+    QString why;
+    QVERIFY(!EngineSetup::load(m_dir.filePath(QStringLiteral("nowhere")), &why));
+    QVERIFY(why.contains(QStringLiteral("not installed")));
+    const auto setup = EngineSetup::load(m_engine, &why);
+    QVERIFY2(setup, qPrintable(why));
+    QCOMPARE(setup->separationModel, QStringLiteral("htdemucs_ft"));
+    QCOMPARE(setup->language, QStringLiteral("en"));
+    QVERIFY(setup->whisperModel.endsWith(QStringLiteral("model.bin")));
+    QFile::rename(QDir(m_engine).filePath(QStringLiteral("vad.bin")), QDir(m_engine).filePath(QStringLiteral("vad.moved")));
+    QVERIFY(!EngineSetup::load(m_engine, &why));
+    QVERIFY(why.contains(QStringLiteral("vad.bin")));
+    QFile::rename(QDir(m_engine).filePath(QStringLiteral("vad.moved")), QDir(m_engine).filePath(QStringLiteral("vad.bin")));
+}
+
+void TestSongMakerEngine::aSongIsMadeStageByStage()
+{
+    const QByteArray original = readAll(m_song);
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    bool estimated = false;
+    const Run run = runJob(job, [&](MakeJob& j) { estimated = estimated || j.secondsLeft() >= 0; });
+    QCOMPARE(run.stage, MakeJob::Stage::Done);
+    QCOMPARE(run.stages, (QStringList{QStringLiteral("Reading the music"),
+                                       QStringLiteral("Separating the voice from the music"),
+                                       QStringLiteral("Listening to the words"),
+                                       QStringLiteral("Saving the music without the voice"), QStringLiteral("Finished")}));
+    for (int i = 1; i < run.progress.size(); ++i)
+        QVERIFY2(run.progress[i] >= run.progress[i - 1], "progress went backwards");
+    QCOMPARE(run.progress.last(), 1.0);
+    QVERIFY(estimated);
+    QVERIFY(qAbs(job.durationMs() - 4000) < 200);
+    QVERIFY(readAll(job.instrumentalMp3()).size() > 10000);
+    QVERIFY(QFile::exists(job.vocalsWav()));
+    QCOMPARE(heardWordsFromWhisperJson(readAll(job.heardJson())).size(), 3);
+    // Working files that are no longer needed are gone; the song is untouched.
+    QVERIFY(!QFile::exists(work.filePath(QStringLiteral("job/mix.wav"))));
+    QVERIFY(!QFile::exists(work.filePath(QStringLiteral("job/vocals16k.wav"))));
+    QCOMPARE(readAll(m_song), original);
+}
+
+void TestSongMakerEngine::separationProblemIsReportedPlainly()
+{
+    qputenv("FKS_FAKE_ENGINE", "error");
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    const Run run = runJob(job);
+    QCOMPARE(run.stage, MakeJob::Stage::Failed);
+    QVERIFY2(job.message().contains(QStringLiteral("out of memory")), qPrintable(job.message()));
+    QVERIFY(!QFile::exists(job.instrumentalMp3()));
+}
+
+void TestSongMakerEngine::crashedEngineIsAFailureNotAHang()
+{
+    qputenv("FKS_FAKE_ENGINE", "crash");
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    const Run run = runJob(job);
+    QCOMPARE(run.stage, MakeJob::Stage::Failed);
+    QVERIFY(job.message().contains(QStringLiteral("stopped unexpectedly")));
+}
+
+void TestSongMakerEngine::cancelWhileSeparating()
+{
+    qputenv("FKS_FAKE_ENGINE", "hang");
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    bool asked = false;
+    const Run run = runJob(job, [&](MakeJob& j) {
+        if (!asked && j.stage() == MakeJob::Stage::Separating && j.progress() > 0.03) {
+            asked = true;
+            QTimer::singleShot(200, &j, &MakeJob::cancel);
+        }
+    });
+    QCOMPARE(run.stage, MakeJob::Stage::Cancelled);
+    QVERIFY2(run.ms < 15000, qPrintable(QString::number(run.ms)));  // not the engine's 120 s
+}
+
+void TestSongMakerEngine::cancelWhileListening()
+{
+    qputenv("FKS_FAKE_ENGINE", "whisper-hang");
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    bool asked = false;
+    const Run run = runJob(job, [&](MakeJob& j) {
+        if (!asked && j.stage() == MakeJob::Stage::Listening) {
+            asked = true;
+            QTimer::singleShot(300, &j, &MakeJob::cancel);
+        }
+    });
+    QCOMPARE(run.stage, MakeJob::Stage::Cancelled);
+    QVERIFY(run.ms < 15000);
+    QVERIFY(!QFile::exists(job.instrumentalMp3()));
+}
+
+void TestSongMakerEngine::listeningProblemIsReported()
+{
+    qputenv("FKS_FAKE_ENGINE", "whisper-error");
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    const Run run = runJob(job);
+    QCOMPARE(run.stage, MakeJob::Stage::Failed);
+    QVERIFY(job.message().contains(QStringLiteral("listening")));
+}
+
+QTEST_GUILESS_MAIN(TestSongMakerEngine)
+#include "tst_songmakerengine.moc"
