@@ -46,11 +46,16 @@ add_library(fks_maker STATIC
     src/maker/LyricsAlignment.h
     src/maker/MakerEngine.cpp
     src/maker/MakerEngine.h
+    src/maker/SongSaver.cpp
+    src/maker/SongSaver.h
     src/maker/SongLyrics.cpp
     src/maker/SongLyrics.h
 )
 target_include_directories(fks_maker PUBLIC src)
 target_link_libraries(fks_maker PUBLIC fks_cdg fks_library Qt6::Core Qt6::Gui GStreamer::GStreamer)
+
+add_executable(fks-make-song tools/fks-make-song.cpp)
+target_link_libraries(fks-make-song PRIVATE fks_maker)
 
 # Musical keys and key detection from decoded audio: plain C++ with no Qt or
 # GStreamer dependency, so it can be tested in isolation.

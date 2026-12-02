@@ -1,0 +1,131 @@
+// Karaoke Song Maker from the command line (the same steps as the program):
+//
+//   fks-make-song <music file> --title T --artist A --out <folder>
+//                 [--lyrics <text file>] [--engine <engine folder>] [--work <folder>]
+//
+// Separates the voice, listens to the words, times the lyrics (the text
+// file's lines when given, otherwise the words heard), and saves
+// "<Artist - Title>.mp3/.cdg/.fksproj" into --out. The music file is only
+// read. Progress and a timing report go to the terminal.
+#include "maker/KaraokeProject.h"
+#include "maker/LyricsAlignment.h"
+#include "maker/MakerEngine.h"
+#include "maker/SongSaver.h"
+
+#include <QCommandLineParser>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTextStream>
+
+#include <gst/gst.h>
+
+using namespace maker;
+
+int main(int argc, char** argv)
+{
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    gst_init(&argc, &argv);
+    QTextStream out(stdout);
+    QCommandLineParser parser;
+    parser.addPositionalArgument(QStringLiteral("music"), QStringLiteral("the music file"));
+    parser.addOption({QStringLiteral("title"), QStringLiteral("song title"), QStringLiteral("title")});
+    parser.addOption({QStringLiteral("artist"), QStringLiteral("artist"), QStringLiteral("artist")});
+    parser.addOption({QStringLiteral("out"), QStringLiteral("where to save"), QStringLiteral("folder")});
+    parser.addOption({QStringLiteral("lyrics"), QStringLiteral("lyrics, one line per line"), QStringLiteral("file")});
+    parser.addOption({QStringLiteral("engine"), QStringLiteral("engine folder"), QStringLiteral("folder")});
+    parser.addOption({QStringLiteral("work"), QStringLiteral("working folder"), QStringLiteral("folder")});
+    parser.addHelpOption();
+    parser.process(app);
+    if (parser.positionalArguments().size() != 1 || !parser.isSet(QStringLiteral("title"))
+        || !parser.isSet(QStringLiteral("out")))
+        parser.showHelp(2);
+    const QString music = QFileInfo(parser.positionalArguments().first()).absoluteFilePath();
+
+    const QString dataFolder = QDir::homePath() + QStringLiteral("/Library/Application Support/Granda/FrankiesKaraokeStudio");
+    QString why;
+    const auto setup = EngineSetup::load(parser.value(QStringLiteral("engine")).isEmpty()
+                                             ? EngineSetup::defaultFolder(dataFolder)
+                                             : parser.value(QStringLiteral("engine")),
+                                         &why);
+    if (!setup) {
+        out << "Engine: " << why << Qt::endl;
+        return 1;
+    }
+    QTemporaryDir scratch;
+    const QString work = parser.value(QStringLiteral("work")).isEmpty() ? scratch.filePath(QStringLiteral("job"))
+                                                                         : parser.value(QStringLiteral("work"));
+    MakeJob job(*setup, music, work);
+    QElapsedTimer clock;
+    clock.start();
+    QString lastStage;
+    QObject::connect(&job, &MakeJob::changed, &job, [&] {
+        if (job.stageText() != lastStage) {
+            out << QStringLiteral("[%1 s] %2").arg(clock.elapsed() / 1000.0, 0, 'f', 1).arg(job.stageText()) << Qt::endl;
+            lastStage = job.stageText();
+        }
+    });
+    QObject::connect(&job, &MakeJob::finished, &app, &QCoreApplication::quit);
+    job.start();
+    if (job.stage() != MakeJob::Stage::Done && job.stage() != MakeJob::Stage::Failed)
+        app.exec();
+    if (job.stage() != MakeJob::Stage::Done) {
+        out << "Failed: " << job.message() << Qt::endl;
+        return 1;
+    }
+
+    QFile heardFile(job.heardJson());
+    if (!heardFile.open(QIODevice::ReadOnly)) {
+        out << "Failed: no transcription" << Qt::endl;
+        return 1;
+    }
+    const QList<HeardWord> heard = heardWordsFromWhisperJson(heardFile.readAll(), &why);
+    KaraokeProject project;
+    project.lyrics.title = parser.value(QStringLiteral("title"));
+    project.lyrics.artist = parser.value(QStringLiteral("artist"));
+    project.lyrics.durationMs = job.durationMs();
+    project.sourcePath = music;
+    project.sourceSize = QFileInfo(music).size();
+    project.sourceSha256 = fileSha256(music);
+    project.separationModel = setup->separationModel + QStringLiteral(" (vocals); instrumental = original - vocals");
+    if (parser.isSet(QStringLiteral("lyrics"))) {
+        QFile text(parser.value(QStringLiteral("lyrics")));
+        if (!text.open(QIODevice::ReadOnly)) {
+            out << "Cannot read the lyrics file" << Qt::endl;
+            return 1;
+        }
+        project.lyrics.lines = linesFromText(QString::fromUtf8(text.readAll()));
+        const AlignmentReport report = alignLyrics(project.lyrics.lines, heard);
+        project.transcriptionModel = QStringLiteral("typed by the user; timed with ") + QFileInfo(setup->whisperModel).fileName();
+        out << QStringLiteral("Timing: %1 of %2 typed words heard (%3 %), %4 line(s) to check by hand")
+                   .arg(report.matched).arg(report.words).arg(report.coverage() * 100, 0, 'f', 0)
+                   .arg(report.uncertainLines.size())
+            << Qt::endl;
+        for (const int line : report.uncertainLines)
+            project.uncertainLines << project.lyrics.lines[line].text();
+        if (!report.uncertainLines.isEmpty()) {
+            out << "Not saved: some lines need their time set by hand (in the program)." << Qt::endl;
+            return 3;
+        }
+    } else {
+        project.lyrics.lines = draftLinesFromHeard(heard);
+        project.transcriptionModel = QFileInfo(setup->whisperModel).fileName() + QStringLiteral(" (draft, not checked)");
+        out << QStringLiteral("Draft lyrics: %1 lines from %2 heard words").arg(project.lyrics.lines.size()).arg(heard.size())
+            << Qt::endl;
+    }
+    SavedSong saved;
+    if (!saveNewSong(project, job.instrumentalMp3(), parser.value(QStringLiteral("out")), &saved, &why)) {
+        out << "Not saved: " << why << Qt::endl;
+        return 1;
+    }
+    out << QStringLiteral("Saved in %1 s:\n  %2\n  %3\n  %4")
+               .arg(clock.elapsed() / 1000.0, 0, 'f', 1)
+               .arg(saved.mp3Path, saved.cdgPath, saved.projectPath)
+        << Qt::endl;
+    return 0;
+}
