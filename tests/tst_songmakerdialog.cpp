@@ -1,0 +1,271 @@
+// The Karaoke Song Maker window, driven as the owner would, with a stand-in
+// engine (fks-fake-engine). Synthetic audio and invented words only.
+#include "SongMakerDialog.h"
+#include "SongPair.h"
+#include "TestMedia.h"
+#include "maker/KaraokeProject.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace maker;
+
+namespace {
+
+bool touch(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write("x") == 1;
+}
+
+void installFakeEngine(const QString& dataFolder)
+{
+    const QString folder = QDir(dataFolder).filePath(QStringLiteral("maker-engine"));
+    QDir().mkpath(folder);
+    touch(QDir(folder).filePath(QStringLiteral("fks_separate.py")));
+    touch(QDir(folder).filePath(QStringLiteral("model.bin")));
+    touch(QDir(folder).filePath(QStringLiteral("vad.bin")));
+    QFile json(QDir(folder).filePath(QStringLiteral("engine.json")));
+    if (!json.open(QIODevice::WriteOnly))
+        qFatal("cannot write engine.json");
+    json.write(QStringLiteral(R"({"format":1,"python":"%1","separateScript":"fks_separate.py",
+        "whisperCli":"%1","whisperModel":"model.bin","vadModel":"vad.bin"})")
+                   .arg(QStringLiteral(FKS_FAKE_ENGINE)).toUtf8());
+}
+
+QByteArray readAll(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+} // namespace
+
+class TestSongMakerDialog : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void init();
+    void cleanup();
+    void withoutTheEngineNothingCanBeMade();
+    void aTypedSongIsMadeReviewedAndSaved();
+    void wordsWrittenByListening();
+    void aLineNotHeardIsTimedByHand();
+    void linesCanBeNudged();
+    void playItUsesTheMainPlayer();
+    void aSavedSongCanBeChanged();
+    void severalSongsAreExported();
+    void cancellingKeepsNothing();
+    void aProblemIsExplained();
+
+private:
+    void makeSong(const QString& title, const QString& words);
+    QString m_song;
+    QTemporaryDir m_media;
+    std::unique_ptr<QTemporaryDir> m_data;
+    std::unique_ptr<SongMakerDialog> m_dialog;
+    QStringList m_previews;
+};
+
+void TestSongMakerDialog::initTestCase()
+{
+    gst_init(nullptr, nullptr);
+    m_song = m_media.filePath(QStringLiteral("Test Band - 01 - A Little Tune.mp3"));
+    QVERIFY(testmedia::writeMp3(m_song, 5000));
+}
+
+void TestSongMakerDialog::init()
+{
+    qputenv("FKS_FAKE_ENGINE", "ok");
+    m_data = std::make_unique<QTemporaryDir>();
+    installFakeEngine(m_data->path());
+    m_previews.clear();
+    SongMakerDialog::Context context;
+    context.dataFolder = m_data->path();
+    context.preview = [this](const QString& mp3) {
+        m_previews << mp3;
+        return resolveSongPair(mp3).pair.isValid();
+    };
+    m_dialog = std::make_unique<SongMakerDialog>(context);
+    m_dialog->show();
+}
+
+void TestSongMakerDialog::cleanup()
+{
+    m_dialog.reset();
+    m_data.reset();
+}
+
+void TestSongMakerDialog::makeSong(const QString& title, const QString& words)
+{
+    QTest::mouseClick(m_dialog->newSongButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::New);
+    m_dialog->setMusicFile(m_song);
+    m_dialog->titleEdit()->setText(title);
+    if (words.isEmpty())
+        m_dialog->listenChoice()->setChecked(true);
+    else
+        m_dialog->lyricsEdit()->setPlainText(words);
+    QTest::mouseClick(m_dialog->startButton(), Qt::LeftButton);
+}
+
+void TestSongMakerDialog::withoutTheEngineNothingCanBeMade()
+{
+    QDir(QDir(m_data->path()).filePath(QStringLiteral("maker-engine"))).removeRecursively();
+    m_dialog->refreshSongs();
+    QVERIFY(!m_dialog->newSongButton()->isEnabled());
+}
+
+void TestSongMakerDialog::aTypedSongIsMadeReviewedAndSaved()
+{
+    const QByteArray original = readAll(m_song);
+    makeSong(QStringLiteral("A Little Tune"), QStringLiteral("a little tune"));
+    QCOMPARE(m_dialog->titleEdit()->text(), QStringLiteral("A Little Tune"));
+    QCOMPARE(m_dialog->artistEdit()->text(), QStringLiteral("Test Band"));  // guessed from the file name
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QCOMPARE(m_dialog->lineTable()->rowCount(), 1);
+    QCOMPARE(m_dialog->lineTable()->item(0, 0)->text(), QStringLiteral("0:01.0"));
+    QCOMPARE(m_dialog->lineTable()->item(0, 1)->text(), QStringLiteral("a little tune"));
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QCOMPARE(m_dialog->songList()->count(), 1);
+    QCOMPARE(m_dialog->songList()->item(0)->text(), QStringLiteral("Test Band – A Little Tune"));
+    const QDir songs(m_dialog->songsFolder());
+    QVERIFY(songs.exists(QStringLiteral("Test Band - A Little Tune.mp3")));
+    QVERIFY(songs.exists(QStringLiteral("Test Band - A Little Tune.cdg")));
+    QVERIFY(songs.exists(QStringLiteral("Test Band - A Little Tune.fksproj")));
+    QVERIFY(resolveSongPair(songs.filePath(QStringLiteral("Test Band - A Little Tune.mp3"))).pair.isValid());
+    QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    KaraokeProject project;
+    QVERIFY(loadProject(songs.filePath(QStringLiteral("Test Band - A Little Tune.fksproj")), &project, nullptr));
+    QCOMPARE(project.sourcePath, m_song);
+    QCOMPARE(project.sourceSha256.size(), 32);
+    QCOMPARE(readAll(m_song), original);
+}
+
+void TestSongMakerDialog::wordsWrittenByListening()
+{
+    makeSong(QStringLiteral("Heard Song"), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QCOMPARE(m_dialog->lineTable()->rowCount(), 1);
+    QCOMPARE(m_dialog->lineTable()->item(0, 1)->text(), QStringLiteral("a little tune"));
+    QVERIFY(m_dialog->project().transcriptionModel.contains(QStringLiteral("draft")));
+}
+
+void TestSongMakerDialog::aLineNotHeardIsTimedByHand()
+{
+    makeSong(QStringLiteral("Two Lines"), QStringLiteral("a little tune\nnever heard at all today"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QCOMPARE(m_dialog->lineTable()->item(1, 0)->text(), QStringLiteral("—"));
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);  // not saved without a time
+    QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("line 2")));
+    m_dialog->lineTable()->item(1, 0)->setText(QStringLiteral("0:03"));
+    QCOMPARE(m_dialog->project().lyrics.lines[1].startMs, qint64(3000));
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QCOMPARE(m_dialog->songList()->count(), 1);
+}
+
+void TestSongMakerDialog::linesCanBeNudged()
+{
+    makeSong(QStringLiteral("Nudge"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    m_dialog->lineTable()->selectRow(0);
+    QTest::mouseClick(m_dialog->laterButton(), Qt::LeftButton);
+    QTest::mouseClick(m_dialog->laterButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, qint64(1400));
+    QCOMPARE(m_dialog->lineTable()->item(0, 0)->text(), QStringLiteral("0:01.4"));
+    QTest::mouseClick(m_dialog->earlierButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, qint64(1200));
+    m_dialog->lineTable()->item(0, 1)->setText(QStringLiteral("a little song"));
+    QCOMPARE(m_dialog->project().lyrics.lines[0].text(), QStringLiteral("a little song"));
+}
+
+void TestSongMakerDialog::playItUsesTheMainPlayer()
+{
+    makeSong(QStringLiteral("Preview"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);
+    QCOMPARE(m_previews.size(), 1);
+    QVERIFY2(resolveSongPair(m_previews.first()).pair.isValid(), qPrintable(m_previews.first()));
+    QVERIFY(m_dialog->statusLabel()->text().isEmpty());
+}
+
+void TestSongMakerDialog::aSavedSongCanBeChanged()
+{
+    makeSong(QStringLiteral("Change Me"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    const QString projectPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+    const QString cdg = QDir(m_dialog->songsFolder()).filePath(QStringLiteral("Test Band - Change Me.cdg"));
+    const QByteArray before = readAll(cdg);
+    QVERIFY(m_dialog->editSong(projectPath));
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);
+    m_dialog->lineTable()->selectRow(0);
+    QTest::mouseClick(m_dialog->laterButton(), Qt::LeftButton);
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QVERIFY(readAll(cdg) != before);  // the lyrics were written again
+    KaraokeProject project;
+    QVERIFY(loadProject(projectPath, &project, nullptr));
+    QCOMPARE(project.lyrics.lines[0].startMs, qint64(1200));
+    QCOMPARE(m_dialog->songList()->count(), 1);  // the same song, not a second one
+}
+
+void TestSongMakerDialog::severalSongsAreExported()
+{
+    for (const QString& title : {QStringLiteral("First"), QStringLiteral("Second")}) {
+        makeSong(title, QStringLiteral("a little tune"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+        QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    }
+    QCOMPARE(m_dialog->songList()->count(), 2);
+    QStringList projects;
+    for (int i = 0; i < m_dialog->songList()->count(); ++i)
+        projects << m_dialog->songList()->item(i)->data(Qt::UserRole).toString();
+    QTemporaryDir drive;
+    QString summary = m_dialog->exportTo(projects, drive.path());
+    QVERIFY2(summary.startsWith(QStringLiteral("2 song(s)")), qPrintable(summary));
+    QVERIFY(QFile::exists(drive.filePath(QStringLiteral("Test Band - First.mp3"))));
+    QVERIFY(QFile::exists(drive.filePath(QStringLiteral("Test Band - Second.cdg"))));
+    summary = m_dialog->exportTo(projects, drive.path());
+    QVERIFY2(summary.contains(QStringLiteral("already there")), qPrintable(summary));
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files).size(), 4);
+}
+
+void TestSongMakerDialog::cancellingKeepsNothing()
+{
+    qputenv("FKS_FAKE_ENGINE", "hang");
+    makeSong(QStringLiteral("Cancel"), QStringLiteral("a little tune"));
+    QTRY_VERIFY_WITH_TIMEOUT(m_dialog->job() && m_dialog->job()->stage() == MakeJob::Stage::Separating, 20000);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Working);
+    QTest::mouseClick(m_dialog->cancelButton(), Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::New, 15000);
+    QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("Cancelled")));
+    QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    QVERIFY(!QDir(m_dialog->songsFolder()).exists() || QDir(m_dialog->songsFolder()).isEmpty());
+}
+
+void TestSongMakerDialog::aProblemIsExplained()
+{
+    qputenv("FKS_FAKE_ENGINE", "error");
+    makeSong(QStringLiteral("Problem"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::New, 30000);
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("out of memory")),
+             qPrintable(m_dialog->statusLabel()->text()));
+    QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+}
+
+QTEST_MAIN(TestSongMakerDialog)
+#include "tst_songmakerdialog.moc"

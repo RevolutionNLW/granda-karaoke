@@ -16,6 +16,7 @@ class AudibleEnds;
 class Updater;
 class LyricsView;
 class QAction;
+class SongMakerDialog;
 class SettingsDialog;
 class LibraryController;
 class LibraryView;
@@ -62,6 +63,7 @@ public:
     bool displaySleepBlocked() const { return m_displaySleepBlocker.isActive(); }
     QPushButton* lyricsButton() const { return m_lyricsButton; }
     QToolButton* settingsButton() const { return m_settingsButton; }
+    QPushButton* songMakerButton() const { return m_songMakerButton; }
     QPushButton* playButton() const { return m_playButton; }
     QPushButton* pauseButton() const { return m_pauseButton; }
     QPushButton* stopButton() const { return m_stopButton; }
@@ -116,6 +118,13 @@ public:
     // The action behind a configurable shortcut (see ui/Shortcuts.h).
     QAction* shortcutAction(const QString& id) const { return m_actions.value(id); }
     SettingsDialog* openSettings();
+    // The Karaoke Song Maker (only where its engine is installed; see
+    // SongMakerDialog). dataFolder: the program's data folder.
+    void setSongMakerFolder(const QString& dataFolder);
+    SongMakerDialog* openSongMaker();
+    // Plays an MP3 + CD+G pair that is not in the library (a made song), as
+    // a singer would see it, with Key and Tempo.
+    bool playSongFile(const QString& mp3Path);
     // Where the program keeps its files, for Settings > Advanced (label, path).
     void setDataLocations(QList<QPair<QString, QString>> locations)
     {
@@ -243,6 +252,9 @@ private:
     QString m_fittedInputs;  // what fitNowPlayingLine last fitted
     QPushButton* m_lyricsButton;
     QToolButton* m_settingsButton;
+    QPushButton* m_songMakerButton = nullptr;
+    QString m_songMakerFolder;
+    QPointer<SongMakerDialog> m_songMaker;
     QPushButton* m_playButton;
     QPushButton* m_pauseButton;
     QPushButton* m_stopButton;

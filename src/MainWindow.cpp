@@ -14,6 +14,8 @@
 #include "playlist/PlaylistStore.h"
 #include "AppPreferences.h"
 #include "SettingsDialog.h"
+#include "SongMakerDialog.h"
+#include "maker/MakerEngine.h"
 #include "SmartAutoplayEnd.h"
 #include "update/Updater.h"
 #include "library/SongKeys.h"
@@ -178,6 +180,7 @@ MainWindow::MainWindow(KaraokePlayer* player, ISongSettingsStore* settingsStore,
             showLyrics();
     });
     connect(m_settingsButton, &QToolButton::clicked, this, [this] { openSettings(); });
+    connect(m_songMakerButton, &QPushButton::clicked, this, [this] { openSongMaker(); });
     connect(m_playButton, &QPushButton::clicked, this, &MainWindow::onPlay);
     connect(m_pauseButton, &QPushButton::clicked, this, &MainWindow::onPause);
     connect(m_stopButton, &QPushButton::clicked, this, &MainWindow::onStop);
@@ -418,6 +421,9 @@ QWidget* MainWindow::buildPlayerBar()
     theme::setIconSize(m_settingsButton, 18);
     m_settingsButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
     m_settingsButton->setToolTip(QStringLiteral("Settings"));
+    m_songMakerButton = makeButton(QStringLiteral("Make Karaoke Song"), bar, QStringLiteral("ghostButton"));
+    m_songMakerButton->setToolTip(QStringLiteral("Make a karaoke song from a music file"));
+    m_songMakerButton->setVisible(false);  // only where the Song Maker engine is installed
 
     const auto separator = [bar](QHBoxLayout* row) {
         theme::addSpacing(row, 10);
@@ -445,6 +451,7 @@ QWidget* MainWindow::buildPlayerBar()
     // no Exit button: the window's close button, the Exit shortcut and
     // Settings > General > Quit Application close the program.
     topRow->addWidget(m_lyricsButton);
+    topRow->addWidget(m_songMakerButton);
     topRow->addWidget(m_settingsButton);
 
     auto* layout = new QVBoxLayout(bar);
@@ -654,6 +661,47 @@ void MainWindow::applyDisplaySleep()
 {
     m_displaySleepBlocker.setActive(m_player->state() == KaraokePlayer::State::Playing
                                     && m_preferences->flag(pref::KeepDisplayAwake, true));
+}
+
+void MainWindow::setSongMakerFolder(const QString& dataFolder)
+{
+    m_songMakerFolder = dataFolder;
+    // Shown where the engine is installed, or where songs were made before
+    // (to play, change and export them).
+    const bool engine = maker::EngineSetup::load(maker::EngineSetup::defaultFolder(dataFolder), nullptr).has_value();
+    const bool songs = !QDir(QDir(dataFolder).filePath(QStringLiteral("My Karaoke Songs")))
+                            .entryList({QStringLiteral("*.fksproj")}, QDir::Files).isEmpty();
+    m_songMakerButton->setVisible(!dataFolder.isEmpty() && (engine || songs));
+    qCInfo(lcUi) << "Song Maker:" << (engine ? "engine installed" : "no engine") << "| made songs:" << songs;
+}
+
+SongMakerDialog* MainWindow::openSongMaker()
+{
+    if (m_songMakerFolder.isEmpty())
+        return nullptr;
+    if (!m_songMaker) {
+        SongMakerDialog::Context context;
+        context.dataFolder = m_songMakerFolder;
+        context.preview = [this](const QString& mp3) { return playSongFile(mp3); };
+        m_songMaker = new SongMakerDialog(std::move(context), this);
+        m_songMaker->setAttribute(Qt::WA_DeleteOnClose);
+    }
+    m_songMaker->show();
+    m_songMaker->raise();
+    m_songMaker->activateWindow();
+    return m_songMaker;
+}
+
+bool MainWindow::playSongFile(const QString& mp3Path)
+{
+    m_playlistPlayback->cancelPendingAutoplay();
+    if (!loadSong(mp3Path))
+        return false;
+    m_playSongId = 0;
+    m_playlistPlayback->clear();
+    updateControls();
+    m_player->play();
+    return true;
 }
 
 SettingsDialog* MainWindow::openSettings()

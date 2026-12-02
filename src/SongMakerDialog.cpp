@@ -1,0 +1,771 @@
+#include "SongMakerDialog.h"
+
+#include "Logging.h"
+#include "maker/CdgLyricsWriter.h"
+#include "maker/KaraokeExport.h"
+#include "maker/LyricsAlignment.h"
+#include "maker/MakerEngine.h"
+#include "maker/SongSaver.h"
+#include "ui/Theme.h"
+
+#include <QButtonGroup>
+#include <QCloseEvent>
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStackedWidget>
+#include <QTableWidget>
+#include <QUuid>
+#include <QVBoxLayout>
+
+using namespace maker;
+
+namespace {
+
+QLabel* label(const QString& text, QWidget* parent, const QString& objectName = {})
+{
+    auto* l = new QLabel(text, parent);
+    l->setWordWrap(true);
+    if (!objectName.isEmpty())
+        l->setObjectName(objectName);
+    return l;
+}
+
+QPushButton* button(const QString& text, QWidget* parent)
+{
+    auto* b = new QPushButton(text, parent);
+    b->setAutoDefault(false);
+    return b;
+}
+
+QString clock(qint64 ms)
+{
+    if (ms < 0)
+        return QStringLiteral("—");
+    return QStringLiteral("%1:%2.%3")
+        .arg(ms / 60000)
+        .arg((ms / 1000) % 60, 2, 10, QLatin1Char('0'))
+        .arg((ms / 100) % 10);
+}
+
+// "1:23.4", "1:23", "83.4" -> milliseconds; -1 if not a time.
+qint64 parseClock(const QString& text)
+{
+    static const QRegularExpression pattern(QStringLiteral("^\\s*(?:(\\d+):)?(\\d+(?:[.,]\\d+)?)\\s*$"));
+    const auto match = pattern.match(text);
+    if (!match.hasMatch())
+        return -1;
+    const double seconds = match.captured(2).replace(QLatin1Char(','), QLatin1Char('.')).toDouble();
+    return qint64(match.captured(1).toLongLong() * 60000 + seconds * 1000 + 0.5);
+}
+
+QString songName(const KaraokeProject& p)
+{
+    return p.lyrics.artist.isEmpty() ? p.lyrics.title : p.lyrics.artist + QStringLiteral(" – ") + p.lyrics.title;
+}
+
+// A first guess at title and artist from a file name ("Artist - Title").
+void guessNames(const QString& path, QString* title, QString* artist)
+{
+    const QString base = QFileInfo(path).completeBaseName();
+    const QStringList parts = base.split(QStringLiteral(" - "), Qt::SkipEmptyParts);
+    if (parts.size() >= 2) {
+        *artist = parts.first().trimmed();
+        QString last = parts.last().trimmed();
+        last.remove(QRegularExpression(QStringLiteral("^\\d+[-.\\s]*\\d*\\s*")));  // "01-02 " track numbers
+        *title = last.isEmpty() ? parts.last().trimmed() : last;
+    } else {
+        *title = base;
+        artist->clear();
+    }
+}
+
+} // namespace
+
+SongMakerDialog::SongMakerDialog(Context context, QWidget* parent)
+    : QDialog(parent)
+    , m_context(std::move(context))
+{
+    setWindowTitle(QStringLiteral("Karaoke Song Maker"));
+    setObjectName(QStringLiteral("songMaker"));
+    auto* layout = new QVBoxLayout(this);
+    m_pages = new QStackedWidget(this);
+    m_pages->addWidget(buildSongsPage());
+    m_pages->addWidget(buildNewPage());
+    m_pages->addWidget(buildWorkingPage());
+    m_pages->addWidget(buildReviewPage());
+    layout->addWidget(m_pages, 1);
+    m_status = label(QString(), this, QStringLiteral("settingsHint"));
+    layout->addWidget(m_status);
+    theme::setMinimumWidth(this, 720);
+    theme::setMinimumHeight(this, 520);
+    theme::rescale(this);
+
+    // Unfinished work from an earlier session that is over a day old goes.
+    const QDateTime old = QDateTime::currentDateTime().addDays(-1);
+    for (const QFileInfo& entry : QDir(workFolder()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (entry.lastModified() < old)
+            QDir(entry.absoluteFilePath()).removeRecursively();
+    }
+    refreshSongs();
+    showPage(Page::Songs);
+}
+
+SongMakerDialog::~SongMakerDialog()
+{
+    if (m_job)
+        m_job->cancel();
+}
+
+QString SongMakerDialog::songsFolder() const
+{
+    return QDir(m_context.dataFolder).filePath(QStringLiteral("My Karaoke Songs"));
+}
+
+QString SongMakerDialog::workFolder() const
+{
+    return QDir(m_context.dataFolder).filePath(QStringLiteral("maker/work"));
+}
+
+SongMakerDialog::Page SongMakerDialog::page() const
+{
+    return Page(m_pages->currentIndex());
+}
+
+void SongMakerDialog::showPage(Page page)
+{
+    m_pages->setCurrentIndex(int(page));
+    if (page == Page::Songs)
+        refreshSongs();
+}
+
+void SongMakerDialog::setStatus(const QString& text, bool problem)
+{
+    m_status->setText(text);
+    m_status->setStyleSheet(problem ? theme::dangerStyle() : QString());
+}
+
+// ---- My Karaoke Songs ---------------------------------------------------------
+
+QWidget* SongMakerDialog::buildSongsPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->addWidget(label(QStringLiteral("My Karaoke Songs"), page, QStringLiteral("settingsSection")));
+    layout->addWidget(label(QStringLiteral("Songs made on this computer. Select one or more to play, change or export "
+                                           "them for Frankie's laptop."),
+                            page, QStringLiteral("settingsHint")));
+    m_songs = new QListWidget(page);
+    m_songs->setObjectName(QStringLiteral("madeSongs"));
+    m_songs->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    layout->addWidget(m_songs, 1);
+    auto* row = new QHBoxLayout;
+    m_newSong = button(QStringLiteral("Make a New Song…"), page);
+    m_play = button(QStringLiteral("Play"), page);
+    m_edit = button(QStringLiteral("Change Words and Timing"), page);
+    m_export = button(QStringLiteral("Export for Frankie's Laptop…"), page);
+    row->addWidget(m_newSong);
+    row->addStretch();
+    row->addWidget(m_play);
+    row->addWidget(m_edit);
+    row->addWidget(m_export);
+    layout->addLayout(row);
+    m_engineHint = label(QString(), page, QStringLiteral("settingsHint"));
+    layout->addWidget(m_engineHint);
+
+    connect(m_newSong, &QPushButton::clicked, this, [this] {
+        m_musicFile.clear();
+        m_fileLabel->setText(QStringLiteral("No music chosen yet"));
+        m_title->clear();
+        m_artist->clear();
+        m_lyricsText->clear();
+        setStatus({});
+        showPage(Page::New);
+    });
+    connect(m_play, &QPushButton::clicked, this, &SongMakerDialog::playSelected);
+    connect(m_edit, &QPushButton::clicked, this, &SongMakerDialog::editSelected);
+    connect(m_export, &QPushButton::clicked, this, &SongMakerDialog::exportSelected);
+    connect(m_songs, &QListWidget::itemSelectionChanged, this, [this] {
+        const int n = int(m_songs->selectedItems().size());
+        m_play->setEnabled(n == 1);
+        m_edit->setEnabled(n == 1);
+        m_export->setEnabled(n >= 1);
+    });
+    connect(m_songs, &QListWidget::itemDoubleClicked, this, [this] { playSelected(); });
+    return page;
+}
+
+void SongMakerDialog::refreshSongs()
+{
+    m_songs->clear();
+    QList<QPair<QDateTime, QListWidgetItem*>> items;
+    QDirIterator it(songsFolder(), {QStringLiteral("*.fksproj")}, QDir::Files);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        KaraokeProject project;
+        if (!loadProject(path, &project, nullptr))
+            continue;
+        auto* item = new QListWidgetItem(songName(project));
+        item->setData(Qt::UserRole, path);
+        items.append({project.modified, item});
+    }
+    std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& [when, item] : items)
+        m_songs->addItem(item);
+    m_play->setEnabled(false);
+    m_edit->setEnabled(false);
+    m_export->setEnabled(false);
+    QString why;
+    const bool engine = EngineSetup::load(EngineSetup::defaultFolder(m_context.dataFolder), &why).has_value();
+    m_newSong->setEnabled(engine);
+    m_engineHint->setText(engine ? QString() : QStringLiteral("New songs cannot be made here: %1.").arg(why));
+    m_engineHint->setVisible(!engine);
+}
+
+QStringList SongMakerDialog::selectedProjects() const
+{
+    QStringList paths;
+    for (const QListWidgetItem* item : m_songs->selectedItems())
+        paths << item->data(Qt::UserRole).toString();
+    return paths;
+}
+
+void SongMakerDialog::playSelected()
+{
+    const QStringList paths = selectedProjects();
+    if (paths.size() != 1 || !m_context.preview)
+        return;
+    KaraokeProject project;
+    QString error;
+    if (!loadProject(paths.first(), &project, &error)) {
+        setStatus(error, true);
+        return;
+    }
+    if (!m_context.preview(QFileInfo(paths.first()).dir().filePath(project.instrumentalFile)))
+        setStatus(QStringLiteral("The song could not be played."), true);
+}
+
+void SongMakerDialog::editSelected()
+{
+    const QStringList paths = selectedProjects();
+    if (paths.size() == 1)
+        editSong(paths.first());
+}
+
+bool SongMakerDialog::editSong(const QString& projectPath)
+{
+    QString error;
+    KaraokeProject project;
+    if (!loadProject(projectPath, &project, &error)) {
+        setStatus(error, true);
+        return false;
+    }
+    m_project = project;
+    m_projectPath = projectPath;
+    m_jobFolder.clear();
+    showReview();
+    return true;
+}
+
+void SongMakerDialog::exportSelected()
+{
+    const QStringList paths = selectedProjects();
+    if (paths.isEmpty())
+        return;
+    const QString folder = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Where should the songs go? (for example Frankie's karaoke drive)"));
+    if (folder.isEmpty())
+        return;
+    const QString summary = exportTo(paths, folder);
+    QMessageBox::information(this, QStringLiteral("Export for Frankie's Laptop"), summary);
+}
+
+QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString& folder)
+{
+    QList<ExportSong> songs;
+    QStringList problems;
+    for (const QString& path : projectPaths) {
+        KaraokeProject project;
+        QString error;
+        if (!loadProject(path, &project, &error)) {
+            problems << QStringLiteral("%1: %2").arg(QFileInfo(path).completeBaseName(), error);
+            continue;
+        }
+        const QDir dir = QFileInfo(path).dir();
+        songs.append(ExportSong{dir.filePath(project.instrumentalFile), dir.filePath(project.lyricsFile),
+                                project.lyrics.title, project.lyrics.artist});
+    }
+    int written = 0;
+    int already = 0;
+    const QList<ExportOutcome> outcomes = exportSongs(songs, folder);
+    for (int i = 0; i < outcomes.size(); ++i) {
+        const ExportOutcome& out = outcomes[i];
+        if (out.status == ExportOutcome::Status::Written)
+            ++written;
+        else if (out.status == ExportOutcome::Status::AlreadyThere)
+            ++already;
+        else
+            problems << QStringLiteral("%1: %2").arg(songs[i].title, out.detail);
+        if (out.status == ExportOutcome::Status::Written && !out.detail.isEmpty())
+            problems << QStringLiteral("%1: %2").arg(songs[i].title, out.detail);
+    }
+    QString summary = QStringLiteral("%1 song(s) copied to %2.").arg(written).arg(QDir::toNativeSeparators(folder));
+    if (already)
+        summary += QStringLiteral(" %1 were already there and were left as they are.").arg(already);
+    if (!problems.isEmpty())
+        summary += QStringLiteral("\n\n") + problems.join(QLatin1Char('\n'));
+    summary += QStringLiteral("\n\nOn Frankie's laptop, refresh the library to see them.");
+    setStatus(summary.section(QLatin1Char('\n'), 0, 0), !problems.isEmpty());
+    qCInfo(lcUi).noquote() << "Song Maker export:" << summary;
+    return summary;
+}
+
+// ---- A new song ----------------------------------------------------------------
+
+QWidget* SongMakerDialog::buildNewPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->addWidget(label(QStringLiteral("Make a New Song"), page, QStringLiteral("settingsSection")));
+    auto* fileRow = new QHBoxLayout;
+    m_fileLabel = label(QStringLiteral("No music chosen yet"), page);
+    auto* choose = button(QStringLiteral("Choose Music…"), page);
+    fileRow->addWidget(m_fileLabel, 1);
+    fileRow->addWidget(choose);
+    layout->addLayout(fileRow);
+    layout->addWidget(label(QStringLiteral("The music file is only read; it is never changed."), page,
+                            QStringLiteral("settingsHint")));
+    auto* names = new QHBoxLayout;
+    m_title = new QLineEdit(page);
+    m_title->setPlaceholderText(QStringLiteral("Song title"));
+    m_artist = new QLineEdit(page);
+    m_artist->setPlaceholderText(QStringLiteral("Artist"));
+    names->addWidget(m_title, 1);
+    names->addWidget(m_artist, 1);
+    layout->addLayout(names);
+    m_typed = new QRadioButton(QStringLiteral("I will type or paste the words (best)"), page);
+    m_listen = new QRadioButton(QStringLiteral("Let the computer listen and write the words (check them afterwards)"),
+                                page);
+    m_typed->setChecked(true);
+    auto* group = new QButtonGroup(page);
+    group->addButton(m_typed);
+    group->addButton(m_listen);
+    layout->addWidget(m_typed);
+    layout->addWidget(m_listen);
+    m_lyricsText = new QPlainTextEdit(page);
+    m_lyricsText->setPlaceholderText(QStringLiteral("One line of the song per line."));
+    layout->addWidget(m_lyricsText, 1);
+    auto* row = new QHBoxLayout;
+    auto* back = button(QStringLiteral("Back"), page);
+    m_start = button(QStringLiteral("Make the Song"), page);
+    row->addWidget(back);
+    row->addStretch();
+    row->addWidget(m_start);
+    layout->addLayout(row);
+
+    connect(choose, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Choose the music"), QDir::homePath(),
+            QStringLiteral("Music (*.flac *.mp3 *.wav *.m4a *.aac *.ogg *.opus *.aiff *.aif);;All files (*)"));
+        if (!path.isEmpty())
+            setMusicFile(path);
+    });
+    connect(m_typed, &QRadioButton::toggled, m_lyricsText, &QWidget::setEnabled);
+    connect(back, &QPushButton::clicked, this, [this] { showPage(Page::Songs); });
+    connect(m_start, &QPushButton::clicked, this, &SongMakerDialog::startMaking);
+    return page;
+}
+
+void SongMakerDialog::setMusicFile(const QString& path)
+{
+    m_musicFile = path;
+    m_fileLabel->setText(QFileInfo(path).fileName());
+    if (m_title->text().isEmpty() && m_artist->text().isEmpty()) {
+        QString title;
+        QString artist;
+        guessNames(path, &title, &artist);
+        m_title->setText(title);
+        m_artist->setText(artist);
+    }
+}
+
+void SongMakerDialog::startMaking()
+{
+    if (m_musicFile.isEmpty() || !QFileInfo(m_musicFile).isFile()) {
+        setStatus(QStringLiteral("Please choose the music first."), true);
+        return;
+    }
+    if (m_title->text().trimmed().isEmpty()) {
+        setStatus(QStringLiteral("Please give the song a title."), true);
+        return;
+    }
+    if (m_typed->isChecked() && linesFromText(m_lyricsText->toPlainText()).isEmpty()) {
+        setStatus(QStringLiteral("Please type or paste the words, or let the computer listen."), true);
+        return;
+    }
+    QString why;
+    const auto setup = EngineSetup::load(EngineSetup::defaultFolder(m_context.dataFolder), &why);
+    if (!setup) {
+        setStatus(why, true);
+        return;
+    }
+    m_jobFolder = QDir(workFolder()).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    m_job = new MakeJob(*setup, m_musicFile, m_jobFolder, this);
+    connect(m_job, &MakeJob::changed, this, &SongMakerDialog::onJobChanged);
+    connect(m_job, &MakeJob::finished, this, &SongMakerDialog::onJobFinished);
+    setStatus({});
+    showPage(Page::Working);
+    qCInfo(lcUi).noquote() << "Song Maker: making" << QFileInfo(m_musicFile).fileName();
+    m_job->start();
+}
+
+// ---- Working -------------------------------------------------------------------
+
+QWidget* SongMakerDialog::buildWorkingPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->addStretch();
+    m_stage = label(QString(), page, QStringLiteral("settingsSection"));
+    m_stage->setAlignment(Qt::AlignCenter);
+    layout->addWidget(m_stage);
+    m_progress = new QProgressBar(page);
+    m_progress->setRange(0, 1000);
+    m_progress->setTextVisible(false);
+    layout->addWidget(m_progress);
+    m_timeLeft = label(QString(), page, QStringLiteral("settingsHint"));
+    m_timeLeft->setAlignment(Qt::AlignCenter);
+    layout->addWidget(m_timeLeft);
+    layout->addStretch();
+    auto* row = new QHBoxLayout;
+    m_cancel = button(QStringLiteral("Cancel"), page);
+    row->addStretch();
+    row->addWidget(m_cancel);
+    layout->addLayout(row);
+    connect(m_cancel, &QPushButton::clicked, this, [this] {
+        if (m_job) {
+            m_cancel->setEnabled(false);
+            m_stage->setText(QStringLiteral("Stopping…"));
+            m_job->cancel();
+        }
+    });
+    return page;
+}
+
+void SongMakerDialog::onJobChanged()
+{
+    if (!m_job)
+        return;
+    m_cancel->setEnabled(true);
+    m_stage->setText(m_job->stageText());
+    m_progress->setValue(int(m_job->progress() * 1000));
+    const int left = m_job->secondsLeft();
+    m_timeLeft->setText(left < 0 ? QString()
+                        : left < 60 ? QStringLiteral("Less than a minute left")
+                                    : QStringLiteral("About %1 minutes left").arg((left + 59) / 60));
+}
+
+void SongMakerDialog::onJobFinished()
+{
+    MakeJob* job = m_job;
+    if (!job)
+        return;
+    const MakeJob::Stage stage = job->stage();
+    if (stage == MakeJob::Stage::Cancelled) {
+        job->deleteLater();
+        discardWork();
+        setStatus(QStringLiteral("Cancelled. Nothing was kept."));
+        showPage(Page::New);
+        return;
+    }
+    if (stage == MakeJob::Stage::Failed) {
+        const QString why = job->message();
+        job->deleteLater();
+        discardWork();
+        setStatus(QStringLiteral("The song could not be made: %1").arg(why), true);
+        showPage(Page::New);
+        return;
+    }
+    // What was heard becomes the timing (or the words themselves).
+    QFile heardFile(job->heardJson());
+    QString error;
+    QList<HeardWord> heard;
+    if (heardFile.open(QIODevice::ReadOnly))
+        heard = heardWordsFromWhisperJson(heardFile.readAll(), &error);
+    m_project = KaraokeProject{};
+    m_project.lyrics.title = m_title->text().trimmed();
+    m_project.lyrics.artist = m_artist->text().trimmed();
+    m_project.lyrics.durationMs = job->durationMs();
+    m_project.sourcePath = m_musicFile;
+    m_project.sourceSize = QFileInfo(m_musicFile).size();
+    m_project.sourceSha256 = fileSha256(m_musicFile);
+    m_project.separationModel = QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
+    m_project.created = QDateTime::currentDateTimeUtc();
+    if (m_listen->isChecked()) {
+        m_project.lyrics.lines = draftLinesFromHeard(heard);
+        m_project.transcriptionModel = QStringLiteral("written by the computer (draft)");
+        m_reviewHint->setText(QStringLiteral("The computer wrote these words: please check every line."));
+    } else {
+        m_project.lyrics.lines = linesFromText(m_lyricsText->toPlainText());
+        const AlignmentReport report = alignLyrics(m_project.lyrics.lines, heard);
+        m_project.transcriptionModel = QStringLiteral("typed; timed by listening");
+        for (const int line : report.uncertainLines)
+            m_project.uncertainLines << m_project.lyrics.lines[line].text();
+        m_reviewHint->setText(report.uncertainLines.isEmpty()
+                                  ? QStringLiteral("All lines were timed. Play the song to check it.")
+                                  : QStringLiteral("%1 line(s) could not be heard clearly: type the time each one "
+                                                   "starts (minutes:seconds), then play the song to check.")
+                                        .arg(report.uncertainLines.size()));
+    }
+    job->deleteLater();
+    m_projectPath.clear();
+    showReview();
+}
+
+void SongMakerDialog::discardWork()
+{
+    if (!m_jobFolder.isEmpty())
+        QDir(m_jobFolder).removeRecursively();
+    m_jobFolder.clear();
+}
+
+// ---- Review --------------------------------------------------------------------
+
+QWidget* SongMakerDialog::buildReviewPage()
+{
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->addWidget(label(QStringLiteral("Words and Timing"), page, QStringLiteral("settingsSection")));
+    m_reviewHint = label(QString(), page, QStringLiteral("settingsHint"));
+    layout->addWidget(m_reviewHint);
+    m_lines = new QTableWidget(0, 2, page);
+    m_lines->setObjectName(QStringLiteral("lyricLines"));
+    m_lines->setHorizontalHeaderLabels({QStringLiteral("Starts at"), QStringLiteral("Words")});
+    m_lines->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_lines->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_lines->verticalHeader()->setVisible(false);
+    m_lines->setSelectionBehavior(QAbstractItemView::SelectRows);
+    layout->addWidget(m_lines, 1);
+    auto* row = new QHBoxLayout;
+    auto* back = button(QStringLiteral("Back"), page);
+    m_earlier = button(QStringLiteral("Earlier (0.2 s)"), page);
+    m_later = button(QStringLiteral("Later (0.2 s)"), page);
+    m_previewButton = button(QStringLiteral("Play It"), page);
+    m_save = button(QStringLiteral("Save"), page);
+    row->addWidget(back);
+    row->addStretch();
+    row->addWidget(m_earlier);
+    row->addWidget(m_later);
+    row->addWidget(m_previewButton);
+    row->addWidget(m_save);
+    layout->addLayout(row);
+
+    connect(m_lines, &QTableWidget::cellChanged, this, &SongMakerDialog::onLineEdited);
+    connect(m_earlier, &QPushButton::clicked, this, [this] { shiftSelected(-200); });
+    connect(m_later, &QPushButton::clicked, this, [this] { shiftSelected(200); });
+    connect(m_previewButton, &QPushButton::clicked, this, &SongMakerDialog::previewCurrent);
+    connect(m_save, &QPushButton::clicked, this, &SongMakerDialog::saveCurrent);
+    connect(back, &QPushButton::clicked, this, [this] {
+        if (m_projectPath.isEmpty()
+            && QMessageBox::question(this, QStringLiteral("Karaoke Song Maker"),
+                                     QStringLiteral("Leave without saving this song?"))
+                   != QMessageBox::Yes)
+            return;
+        discardWork();
+        showPage(Page::Songs);
+    });
+    return page;
+}
+
+void SongMakerDialog::showReview()
+{
+    if (!m_projectPath.isEmpty())
+        m_reviewHint->setText(QStringLiteral("Change the words or times, play the song to check, then save."));
+    fillLines();
+    setStatus({});
+    showPage(Page::Review);
+}
+
+void SongMakerDialog::fillLines()
+{
+    m_filling = true;
+    const auto& lines = m_project.lyrics.lines;
+    m_lines->setRowCount(int(lines.size()));
+    for (int i = 0; i < lines.size(); ++i) {
+        auto* time = new QTableWidgetItem(clock(lines[i].startMs));
+        auto* words = new QTableWidgetItem(lines[i].text());
+        if (lines[i].startMs < 0) {
+            time->setBackground(QColor(0xF0, 0xC8, 0x40, 90));
+            time->setToolTip(QStringLiteral("Not heard clearly: type when this line starts"));
+        }
+        m_lines->setItem(i, 0, time);
+        m_lines->setItem(i, 1, words);
+    }
+    m_filling = false;
+}
+
+void SongMakerDialog::onLineEdited(int row, int column)
+{
+    if (m_filling || row < 0 || row >= m_project.lyrics.lines.size())
+        return;
+    LyricLine& line = m_project.lyrics.lines[row];
+    const QString text = m_lines->item(row, column)->text();
+    if (column == 1) {
+        const QList<LyricLine> parsed = linesFromText(text);
+        if (parsed.isEmpty()) {
+            fillLines();
+            return;
+        }
+        line.words = parsed.first().words;  // retimed across the line when saved
+    } else {
+        const qint64 start = parseClock(text);
+        if (start < 0 || start >= m_project.lyrics.durationMs) {
+            setStatus(QStringLiteral("Please type a time like 1:23.4"), true);
+            fillLines();
+            return;
+        }
+        if (line.startMs >= 0 && line.endMs > line.startMs) {
+            const qint64 delta = start - line.startMs;
+            line.startMs += delta;
+            line.endMs += delta;
+            for (TimedWord& w : line.words) {
+                if (w.startMs >= 0)
+                    w.startMs += delta;
+                if (w.endMs >= 0)
+                    w.endMs += delta;
+            }
+        } else {
+            // A line that had no time: it lasts until the next timed line
+            // (at most a moment per word).
+            line.startMs = start;
+            qint64 next = m_project.lyrics.durationMs;
+            for (int k = row + 1; k < m_project.lyrics.lines.size(); ++k) {
+                if (m_project.lyrics.lines[k].startMs >= 0) {
+                    next = m_project.lyrics.lines[k].startMs;
+                    break;
+                }
+            }
+            line.endMs = std::min(next - 100, start + 600 * qint64(line.words.size()));
+            for (TimedWord& w : line.words)
+                w.startMs = w.endMs = -1;
+        }
+        m_project.uncertainLines.removeAll(line.text());
+    }
+    setStatus({});
+    fillLines();
+}
+
+void SongMakerDialog::shiftSelected(qint64 deltaMs)
+{
+    const auto rows = m_lines->selectionModel()->selectedRows();
+    for (const QModelIndex& index : rows) {
+        LyricLine& line = m_project.lyrics.lines[index.row()];
+        if (line.startMs < 0)
+            continue;
+        const qint64 delta = std::max(-line.startMs, deltaMs);
+        line.startMs += delta;
+        line.endMs += delta;
+        for (TimedWord& w : line.words) {
+            if (w.startMs >= 0)
+                w.startMs += delta;
+            if (w.endMs >= 0)
+                w.endMs += delta;
+        }
+    }
+    fillLines();
+    for (const QModelIndex& index : rows)
+        m_lines->selectRow(index.row());
+}
+
+void SongMakerDialog::previewCurrent()
+{
+    SongLyrics lyrics = m_project.lyrics;
+    QString error;
+    if (!completeTimes(lyrics, &error)) {
+        setStatus(QStringLiteral("Not ready to play: %1.").arg(error), true);
+        return;
+    }
+    // A temporary pair beside the work (or in the work area for a saved song).
+    const QString folder = m_jobFolder.isEmpty() ? QDir(workFolder()).filePath(QStringLiteral("preview")) : m_jobFolder;
+    QDir().mkpath(folder);
+    const QString mp3 = QDir(folder).filePath(QStringLiteral("preview.mp3"));
+    const QString source = m_jobFolder.isEmpty()
+                               ? QFileInfo(m_projectPath).dir().filePath(m_project.instrumentalFile)
+                               : QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3"));
+    QFile::remove(mp3);
+    const std::vector<std::uint8_t> cdg = writeCdgLyrics(lyrics);
+    QSaveFile cdgFile(QDir(folder).filePath(QStringLiteral("preview.cdg")));
+    if (!QFile::copy(source, mp3) || !cdgFile.open(QIODevice::WriteOnly)
+        || cdgFile.write(reinterpret_cast<const char*>(cdg.data()), qint64(cdg.size())) != qint64(cdg.size())
+        || !cdgFile.commit()) {
+        setStatus(QStringLiteral("The song could not be prepared for playing."), true);
+        return;
+    }
+    if (!m_context.preview || !m_context.preview(mp3))
+        setStatus(QStringLiteral("The song could not be played."), true);
+}
+
+void SongMakerDialog::saveCurrent()
+{
+    QString error;
+    SongLyrics check = m_project.lyrics;
+    if (!completeTimes(check, &error)) {
+        setStatus(QStringLiteral("Not ready to save: %1.").arg(error), true);
+        return;
+    }
+    if (m_projectPath.isEmpty()) {
+        SavedSong saved;
+        if (!saveNewSong(m_project, QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3")), songsFolder(),
+                         &saved, &error)) {
+            setStatus(QStringLiteral("The song could not be saved: %1").arg(error), true);
+            return;
+        }
+        qCInfo(lcUi).noquote() << "Song Maker: saved" << saved.mp3Path;
+        discardWork();
+        showPage(Page::Songs);
+        setStatus(saved.note.isEmpty() ? QStringLiteral("Saved in My Karaoke Songs.")
+                                       : QStringLiteral("Saved in My Karaoke Songs (%1).").arg(saved.note));
+    } else {
+        if (!updateSavedSong(m_project, m_projectPath, &error)) {
+            setStatus(QStringLiteral("The song could not be saved: %1").arg(error), true);
+            return;
+        }
+        showPage(Page::Songs);
+        setStatus(QStringLiteral("Saved."));
+    }
+}
+
+void SongMakerDialog::closeEvent(QCloseEvent* event)
+{
+    if (m_job && m_job->stage() != MakeJob::Stage::Done && m_job->stage() != MakeJob::Stage::Failed
+        && m_job->stage() != MakeJob::Stage::Cancelled) {
+        // Closing while a song is being made: stop it first.
+        m_job->cancel();
+        event->ignore();
+        return;
+    }
+    QDialog::closeEvent(event);
+}
+
+void SongMakerDialog::reject()
+{
+    if (m_job && page() == Page::Working) {
+        m_job->cancel();
+        return;
+    }
+    QDialog::reject();
+}

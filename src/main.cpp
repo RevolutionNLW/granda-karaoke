@@ -237,6 +237,7 @@ int main(int argc, char* argv[])
         libraryController.startConfiguredScan();
 
         window.setUpdater(&updater);
+        window.setSongMakerFolder(appDataPath);
         qCInfo(lcApp).noquote() << "Updates:"
                                 << (updater.state() == Updater::State::NotConfigured
                                         ? QStringLiteral("not set up in this build")

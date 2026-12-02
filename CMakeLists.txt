@@ -184,6 +184,8 @@ add_library(fks_core STATIC
     src/MainWindow.cpp
     src/MainWindow.h
     src/SettingsDialog.cpp
+    src/SongMakerDialog.cpp
+    src/SongMakerDialog.h
     src/SettingsDialog.h
     src/update/UpdateKeys.h
     src/update/UpdateManifest.cpp
@@ -210,7 +212,7 @@ add_library(fks_core STATIC
     src/ui/Theme.h
 )
 target_include_directories(fks_core PUBLIC src)
-target_link_libraries(fks_core PUBLIC fks_ocr fks_playlist Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network GStreamer::GStreamer)
+target_link_libraries(fks_core PUBLIC fks_ocr fks_playlist fks_maker Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network GStreamer::GStreamer)
 
 if(APPLE)
     target_link_libraries(fks_core PRIVATE "-framework IOKit" "-framework CoreFoundation" "-framework Security")

@@ -1,0 +1,134 @@
+#pragma once
+
+#include "maker/KaraokeProject.h"
+#include "maker/MakerEngine.h"
+
+#include <QDialog>
+#include <QPointer>
+
+#include <functional>
+
+class QButtonGroup;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPlainTextEdit;
+class QProgressBar;
+class QPushButton;
+class QRadioButton;
+class QStackedWidget;
+class QTableWidget;
+
+// The Karaoke Song Maker (see docs/design/v0.2.0-karaoke-maker.md): make a
+// karaoke song from a music file on this computer, check and correct its
+// words and timing, play it, keep it in "My Karaoke Songs" and export
+// finished songs for Frankie's laptop as ordinary MP3 + CD+G pairs.
+// Shown only where the Song Maker engine is installed.
+class SongMakerDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    struct Context {
+        QString dataFolder;  // the program's data folder
+        // Plays an MP3 + CD+G pair in the main window (as a singer sees it).
+        std::function<bool(const QString& mp3Path)> preview;
+    };
+
+    explicit SongMakerDialog(Context context, QWidget* parent = nullptr);
+    ~SongMakerDialog() override;
+
+    QString songsFolder() const;
+    QString workFolder() const;
+
+    // For tests: the pages and their controls.
+    enum class Page { Songs, New, Working, Review };
+    Page page() const;
+    QListWidget* songList() const { return m_songs; }
+    QTableWidget* lineTable() const { return m_lines; }
+    QLabel* statusLabel() const { return m_status; }
+    QPushButton* newSongButton() const { return m_newSong; }
+    QPushButton* startButton() const { return m_start; }
+    QPushButton* cancelButton() const { return m_cancel; }
+    QPushButton* saveButton() const { return m_save; }
+    QPushButton* previewButton() const { return m_previewButton; }
+    QPushButton* earlierButton() const { return m_earlier; }
+    QPushButton* laterButton() const { return m_later; }
+    QLineEdit* titleEdit() const { return m_title; }
+    QLineEdit* artistEdit() const { return m_artist; }
+    QPlainTextEdit* lyricsEdit() const { return m_lyricsText; }
+    QRadioButton* listenChoice() const { return m_listen; }
+    maker::MakeJob* job() const { return m_job; }
+    const maker::KaraokeProject& project() const { return m_project; }
+    // Instead of the file chooser (tests and drag-and-drop).
+    void setMusicFile(const QString& path);
+    // Opens a saved song for editing (its project file).
+    bool editSong(const QString& projectPath);
+    // Exports the given saved songs (project files) into a folder; returns a
+    // summary in plain words.
+    QString exportTo(const QStringList& projectPaths, const QString& folder);
+    void refreshSongs();
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+    void reject() override;
+
+private:
+    QWidget* buildSongsPage();
+    QWidget* buildNewPage();
+    QWidget* buildWorkingPage();
+    QWidget* buildReviewPage();
+    void showPage(Page page);
+    void startMaking();
+    void onJobChanged();
+    void onJobFinished();
+    void showReview();
+    void fillLines();
+    void onLineEdited(int row, int column);
+    void shiftSelected(qint64 deltaMs);
+    void previewCurrent();
+    void saveCurrent();
+    void exportSelected();
+    void playSelected();
+    void editSelected();
+    void discardWork();
+    void setStatus(const QString& text, bool problem = false);
+    QStringList selectedProjects() const;
+
+    Context m_context;
+    QStackedWidget* m_pages = nullptr;
+    // Songs
+    QListWidget* m_songs = nullptr;
+    QPushButton* m_newSong = nullptr;
+    QPushButton* m_play = nullptr;
+    QPushButton* m_edit = nullptr;
+    QPushButton* m_export = nullptr;
+    QLabel* m_engineHint = nullptr;
+    // New
+    QLabel* m_fileLabel = nullptr;
+    QLineEdit* m_title = nullptr;
+    QLineEdit* m_artist = nullptr;
+    QRadioButton* m_typed = nullptr;
+    QRadioButton* m_listen = nullptr;
+    QPlainTextEdit* m_lyricsText = nullptr;
+    QPushButton* m_start = nullptr;
+    // Working
+    QLabel* m_stage = nullptr;
+    QProgressBar* m_progress = nullptr;
+    QLabel* m_timeLeft = nullptr;
+    QPushButton* m_cancel = nullptr;
+    // Review
+    QTableWidget* m_lines = nullptr;
+    QLabel* m_reviewHint = nullptr;
+    QPushButton* m_earlier = nullptr;
+    QPushButton* m_later = nullptr;
+    QPushButton* m_previewButton = nullptr;
+    QPushButton* m_save = nullptr;
+    QLabel* m_status = nullptr;
+
+    QString m_musicFile;
+    QPointer<maker::MakeJob> m_job;
+    QString m_jobFolder;
+    maker::KaraokeProject m_project;
+    QString m_projectPath;  // the saved song being edited (empty for a new one)
+    bool m_filling = false;
+};
