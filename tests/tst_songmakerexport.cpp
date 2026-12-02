@@ -15,6 +15,7 @@
 #include "maker/SongSaver.h"
 
 #include <QDir>
+#include <QRegularExpression>
 #include <QtEndian>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -363,7 +364,7 @@ void TestSongMakerExport::savedSongsAreWholeOrNotThere()
     QCOMPARE(readId3Tags(saved.mp3Path).title, QStringLiteral("Morning Lane (Slow)"));
     QVERIFY(loadProject(saved.projectPath, &loaded, &error));
     QCOMPARE(loaded.lyrics.lines[0].startMs, qint64(1500));
-    QCOMPARE(QDir(songs).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 2);
+    QCOMPARE(savedSongProjects(songs).size(), 2);
     // What an interrupted save leaves is put right.
     QDir dir(songs);
     QVERIFY(dir.mkpath(QStringLiteral(".fks-maker/previous")));
@@ -376,7 +377,7 @@ void TestSongMakerExport::savedSongsAreWholeOrNotThere()
     QVERIFY(dir.exists(QStringLiteral("Test Singers - Morning Lane (2)")));  // the newer one kept
     QCOMPARE(QDir(dir.filePath(QStringLiteral(".fks-maker/previous"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 0);
     QCOMPARE(QDir(dir.filePath(QStringLiteral(".fks-maker"))).entryList({QStringLiteral("saving-*")}, QDir::Dirs).size(), 0);
-    QCOMPARE(dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 2);
+    QCOMPARE(dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).filter(QRegularExpression(QStringLiteral("^[^.]"))).size(), 2);
     QCOMPARE(savedSongProjects(songs).size(), 2);
     // A song whose title starts with a dot is an ordinary, visible song.
     project.lyrics.artist.clear();

@@ -4,6 +4,7 @@
 #include "SongPair.h"
 #include "TestMedia.h"
 #include "maker/KaraokeProject.h"
+#include "maker/SongSaver.h"
 
 #include <QApplication>
 #include <QDir>
@@ -158,7 +159,7 @@ void TestSongMakerDialog::aTypedSongIsMadeReviewedAndSaved()
     QVERIFY(songs.exists(QStringLiteral("Test Band - A Little Tune.cdg")));
     QVERIFY(songs.exists(QStringLiteral("Test Band - A Little Tune.fksproj")));
     QVERIFY(resolveSongPair(songs.filePath(QStringLiteral("Test Band - A Little Tune.mp3"))).pair.isValid());
-    QCOMPARE(QDir(m_dialog->songsFolder()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 1);
+    QCOMPARE(savedSongProjects(m_dialog->songsFolder()).size(), 1);
     QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
     KaraokeProject project;
     QVERIFY(loadProject(songs.filePath(QStringLiteral("Test Band - A Little Tune.fksproj")), &project, nullptr));

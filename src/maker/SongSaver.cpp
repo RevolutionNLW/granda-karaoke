@@ -115,7 +115,9 @@ QStringList savedSongProjects(const QString& songsFolder)
 {
     QStringList projects;
     const QDir dir(songsFolder);
-    for (const QFileInfo& entry : dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {  // not hidden ones
+    for (const QFileInfo& entry : dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (entry.fileName().startsWith(QLatin1Char('.')))
+            continue;  // the program's own (".fks-maker"); not hidden on Windows
         const QDir song(entry.absoluteFilePath());
         const QStringList found = song.entryList({QStringLiteral("*.fksproj")}, QDir::Files);
         if (found.size() == 1)
