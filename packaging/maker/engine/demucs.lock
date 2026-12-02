@@ -1,0 +1,4 @@
+# demucs is published only as source: built by setup-maker-engine.sh with
+# the hash-checked setuptools and wheel from requirements-macos-arm64.lock
+# (--no-build-isolation), never with tools fetched on the fly.
+demucs==4.0.1 --hash=sha256:e45a5a788bae79767c37bbf6e69aae03862ddcca05550fb79b926346a177d713

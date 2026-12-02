@@ -77,28 +77,45 @@ QByteArray fileSha256(const QString& path)
     return hash.result();
 }
 
-void recoverSongsFolder(const QString& songsFolder)
+namespace {
+
+// The program's own working folder inside the songs folder (never a song).
+QString transactions(const QString& songsFolder)
 {
-    QDir dir(songsFolder);
-    for (const QFileInfo& entry : dir.entryInfoList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
+    return QDir(songsFolder).filePath(QStringLiteral(".fks-maker"));
+}
+
+} // namespace
+
+QStringList recoverSongsFolder(const QString& songsFolder)
+{
+    QStringList problems;
+    QDir songs(songsFolder);
+    const QDir tx(transactions(songsFolder));
+    for (const QFileInfo& entry : tx.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (entry.fileName().startsWith(QLatin1String("saving-")) && !QDir(entry.absoluteFilePath()).removeRecursively())
+            problems << QStringLiteral("unfinished work could not be removed (%1)").arg(entry.fileName());
+    }
+    const QDir previous(tx.filePath(QStringLiteral("previous")));
+    for (const QFileInfo& entry : previous.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         const QString name = entry.fileName();
-        if (name.startsWith(QLatin1String(".saving-"))) {
-            QDir(entry.absoluteFilePath()).removeRecursively();
-        } else if (name.startsWith(QLatin1Char('.')) && name.endsWith(QLatin1String(".previous"))) {
-            const QString original = name.mid(1, name.size() - 1 - int(qstrlen(".previous")));
-            if (!dir.exists(original))
-                dir.rename(name, original);  // the new version never arrived
-            else
-                QDir(entry.absoluteFilePath()).removeRecursively();
+        if (!songs.exists(name)) {
+            // The new version never arrived: the old one goes back.
+            if (!QDir().rename(entry.absoluteFilePath(), songs.filePath(name)))
+                problems << QStringLiteral("\"%1\" could not be put back; it is in %2")
+                                .arg(name, QDir::toNativeSeparators(entry.absoluteFilePath()));
+        } else if (!QDir(entry.absoluteFilePath()).removeRecursively()) {
+            problems << QStringLiteral("an old copy of \"%1\" could not be removed").arg(name);
         }
     }
+    return problems;
 }
 
 QStringList savedSongProjects(const QString& songsFolder)
 {
     QStringList projects;
     const QDir dir(songsFolder);
-    for (const QFileInfo& entry : dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+    for (const QFileInfo& entry : dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {  // not hidden ones
         const QDir song(entry.absoluteFilePath());
         const QStringList found = song.entryList({QStringLiteral("*.fksproj")}, QDir::Files);
         if (found.size() == 1)
@@ -127,12 +144,13 @@ bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const Q
     QString name;
     for (int n = 1; n < 1000 && name.isEmpty(); ++n) {
         const QString candidate = n == 1 ? base : QStringLiteral("%1 (%2)").arg(base).arg(n);
-        if (!dir.exists(candidate) && !dir.exists(QStringLiteral(".%1.previous").arg(candidate)))
+        if (!dir.exists(candidate) && !QDir(transactions(songsFolder)).exists(QStringLiteral("previous/") + candidate))
             name = candidate;
     }
     if (name.isEmpty())
         return fail(QStringLiteral("no free name for %1").arg(base));
-    QTemporaryDir staging(dir.filePath(QStringLiteral(".saving-XXXXXX")));
+    QDir().mkpath(transactions(songsFolder));
+    QTemporaryDir staging(QDir(transactions(songsFolder)).filePath(QStringLiteral("saving-XXXXXX")));
     if (!staging.isValid())
         return fail(QStringLiteral("there is no room to save the song"));
     if (!project.created.isValid())
@@ -140,7 +158,7 @@ bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const Q
     project.modified = QDateTime::currentDateTimeUtc();
     if (!writeSongFiles(project, audio, staging.path(), name, error))
         return false;
-    if (!dir.rename(QFileInfo(staging.path()).fileName(), name))
+    if (!QDir().rename(staging.path(), dir.filePath(name)))
         return fail(QStringLiteral("the song could not be given its name"));
     staging.setAutoRemove(false);
     if (saved) {
@@ -171,23 +189,25 @@ bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString
     const QByteArray audio = mp3Audio(readAll(song.filePath(project.instrumentalFile)));
     if (audio.isEmpty())
         return fail(QStringLiteral("the song's music file is missing"));
-    QTemporaryDir staging(parent.filePath(QStringLiteral(".saving-XXXXXX")));
+    const QString tx = transactions(parent.path());
+    QDir().mkpath(QDir(tx).filePath(QStringLiteral("previous")));
+    QTemporaryDir staging(QDir(tx).filePath(QStringLiteral("saving-XXXXXX")));
     if (!staging.isValid())
         return fail(QStringLiteral("there is no room to save the song"));
     project.modified = QDateTime::currentDateTimeUtc();
     // The file names stay as they were (the folder keeps its name too).
     if (!writeSongFiles(project, audio, staging.path(), info.completeBaseName(), error))
         return false;
-    const QString previous = QStringLiteral(".%1.previous").arg(name);
-    QDir(parent.filePath(previous)).removeRecursively();
-    if (!parent.rename(name, previous))
+    const QString previous = QDir(tx).filePath(QStringLiteral("previous/") + name);
+    QDir(previous).removeRecursively();
+    if (!QDir().rename(song.path(), previous))
         return fail(QStringLiteral("the song is in use; it was not changed"));
-    if (!parent.rename(QFileInfo(staging.path()).fileName(), name)) {
-        parent.rename(previous, name);
+    if (!QDir().rename(staging.path(), parent.filePath(name))) {
+        QDir().rename(previous, song.path());
         return fail(QStringLiteral("the song could not be saved; the earlier version was kept"));
     }
     staging.setAutoRemove(false);
-    QDir(parent.filePath(previous)).removeRecursively();
+    QDir(previous).removeRecursively();
     return true;
 }
 

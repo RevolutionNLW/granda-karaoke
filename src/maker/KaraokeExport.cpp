@@ -16,12 +16,10 @@ namespace {
 void appendFrame(QByteArray& tag, const char id[4], const QString& text)
 {
     QByteArray body;
-    body.append(char(1));  // UTF-16 with byte-order mark
-    body.append(char(0xFF));
-    body.append(char(0xFE));
+    body.append("\x01\xFF\xFE", 3);  // UTF-16 with byte-order mark
     for (const QChar c : text) {
-        body.append(char(c.unicode() & 0xFF));
-        body.append(char(c.unicode() >> 8));
+        body.append(static_cast<char>(static_cast<uchar>(c.unicode() & 0xFF)));
+        body.append(static_cast<char>(static_cast<uchar>(c.unicode() >> 8)));
     }
     body.append(char(0));
     body.append(char(0));
@@ -108,6 +106,11 @@ QString songFileBase(const QString& artist, const QString& title)
     if (t.isEmpty())
         t = QStringLiteral("Untitled");
     QString base = a.isEmpty() ? t : a + QStringLiteral(" - ") + t;
+    // No hidden names (a leading dot), which the program keeps for itself.
+    while (base.startsWith(QLatin1Char('.')) || base.startsWith(QLatin1Char(' ')))
+        base.remove(0, 1);
+    if (base.isEmpty())
+        base = QStringLiteral("Untitled");
     if (base.size() > 120)
         base = base.left(120).trimmed();
     while (base.endsWith(QLatin1Char('.')) || base.endsWith(QLatin1Char(' ')))

@@ -84,6 +84,7 @@ private slots:
     void repeatedChorusKeepsItsOrder();
     void linesNotHeardAreLeftForTheUser();
     void syntheticSongIsTimedClosely();
+    void unmappedTimesAreRefusedNotGuessed();
     void draftLinesFollowThePauses();
     void automaticTimesAreMadeConsistent();
     void projectRoundTrip();
@@ -275,7 +276,7 @@ void TestSongMaker::whisperResultIsRead()
     QCOMPARE(words.size(), 2);
     QCOMPARE(words[0].text, QStringLiteral("Hello,"));
     QCOMPARE(words[0].startMs, qint64(1050));  // the DTW time of its first token
-    QCOMPARE(words[0].endMs, qint64(1400));
+    QCOMPARE(words[0].endMs, qint64(2000));  // until the next word
     QCOMPARE(words[1].text, QStringLiteral("world"));
     QCOMPARE(words[1].startMs, qint64(2000));
     QVERIFY(heardWordsFromWhisperJson("not json", &error).isEmpty());
@@ -350,6 +351,10 @@ void TestSongMaker::linesNotHeardAreLeftForTheUser()
         fast.append(HeardWord{QStringList{QStringLiteral("one"), QStringLiteral("two"), QStringLiteral("three"),
                                           QStringLiteral("four")}[i], 1000 + i * 10, 1005 + i * 10});
     QCOMPARE(alignLyrics(squeezed, fast).uncertainLines, QList<int>{0});
+    // Two common words heard far apart (not one sung line).
+    auto apart = linesFromText(QStringLiteral("oh baby"));
+    QList<HeardWord> spread = {{QStringLiteral("oh"), 1000, 1200}, {QStringLiteral("baby"), 40000, 40400}};
+    QCOMPARE(alignLyrics(apart, spread).uncertainLines, QList<int>{0});
     // Nothing heard at all.
     auto silent = linesFromText(QStringLiteral("one two three"));
     QVERIFY(!alignLyrics(silent, {}).confident());
@@ -375,6 +380,18 @@ void TestSongMaker::syntheticSongIsTimedClosely()
     for (int k = 0; k < 12; ++k)
         QVERIFY2(qAbs(lines[k].startMs - truth[k]) <= 300,
                  qPrintable(QStringLiteral("line %1 at %2 ms, sung at %3").arg(k + 1).arg(lines[k].startMs).arg(truth[k])));
+}
+
+void TestSongMaker::unmappedTimesAreRefusedNotGuessed()
+{
+    // whisper.cpp v1.9.6 with voice detection: word times without the
+    // removed pauses (the 8 s introduction is missing from them). Using them
+    // would show lyrics early, so they are refused with a plain reason.
+    QFile file(QStringLiteral(FKS_MAKER_TEST_DATA "/fixture-a-whisper-vad-unmapped.json"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QString error;
+    QVERIFY(heardWordsFromWhisperJson(file.readAll(), &error).isEmpty());
+    QVERIFY2(error.contains(QStringLiteral("setting up again")), qPrintable(error));
 }
 
 void TestSongMaker::draftLinesFollowThePauses()
@@ -417,6 +434,7 @@ void TestSongMaker::automaticTimesAreMadeConsistent()
     late.lines[1].endMs = 1000;
     tidyTimes(late.lines, late.durationMs);
     QCOMPARE(late.lines[0].endMs, qint64(1100));
+    QCOMPARE(late.lines[0].startMs, qint64(900));  // moved earlier to keep its minimum
     QCOMPARE(late.lines[1].startMs, qint64(-1));
 }
 

@@ -1,0 +1,820 @@
+{
+"transcription": [
+{
+"offsets": {
+"from": 7970,
+"to": 14160
+},
+"tokens": [
+{
+"text": "[_BEG_]",
+"offsets": {
+"from": 0,
+"to": 0
+},
+"t_dtw": -1
+},
+{
+"text": " the",
+"offsets": {
+"from": 40,
+"to": 100
+},
+"t_dtw": 0
+},
+{
+"text": " kettle",
+"offsets": {
+"from": 220,
+"to": 640
+},
+"t_dtw": 32
+},
+{
+"text": " sings",
+"offsets": {
+"from": 640,
+"to": 1000
+},
+"t_dtw": 58
+},
+{
+"text": " a",
+"offsets": {
+"from": 1000,
+"to": 1070
+},
+"t_dtw": 80
+},
+{
+"text": " morning",
+"offsets": {
+"from": 1070,
+"to": 1580
+},
+"t_dtw": 106
+},
+{
+"text": " tune",
+"offsets": {
+"from": 1580,
+"to": 1610
+},
+"t_dtw": 140
+},
+{
+"text": ",",
+"offsets": {
+"from": 1920,
+"to": 2030
+},
+"t_dtw": 162
+},
+{
+"text": " while",
+"offsets": {
+"from": 2030,
+"to": 2360
+},
+"t_dtw": 198
+},
+{
+"text": " sp",
+"offsets": {
+"from": 2360,
+"to": 2490
+},
+"t_dtw": 220
+},
+{
+"text": "arr",
+"offsets": {
+"from": 2490,
+"to": 2580
+},
+"t_dtw": 234
+},
+{
+"text": "ows",
+"offsets": {
+"from": 2700,
+"to": 2870
+},
+"t_dtw": 250
+},
+{
+"text": " gather",
+"offsets": {
+"from": 2870,
+"to": 3260
+},
+"t_dtw": 278
+},
+{
+"text": " on",
+"offsets": {
+"from": 3260,
+"to": 3390
+},
+"t_dtw": 308
+},
+{
+"text": " the",
+"offsets": {
+"from": 3390,
+"to": 3580
+},
+"t_dtw": 318
+},
+{
+"text": " line",
+"offsets": {
+"from": 3580,
+"to": 3670
+},
+"t_dtw": 352
+},
+{
+"text": ",",
+"offsets": {
+"from": 3980,
+"to": 3980
+},
+"t_dtw": 370
+},
+{
+"text": " we",
+"offsets": {
+"from": 3980,
+"to": 4090
+},
+"t_dtw": 400
+},
+{
+"text": " walk",
+"offsets": {
+"from": 4090,
+"to": 4280
+},
+"t_dtw": 424
+},
+{
+"text": " together",
+"offsets": {
+"from": 4370,
+"to": 4740
+},
+"t_dtw": 448
+},
+{
+"text": " down",
+"offsets": {
+"from": 4740,
+"to": 4980
+},
+"t_dtw": 486
+},
+{
+"text": " the",
+"offsets": {
+"from": 4980,
+"to": 5140
+},
+"t_dtw": 506
+},
+{
+"text": "[_TT_257]",
+"offsets": {
+"from": 5140,
+"to": 5140
+},
+"t_dtw": -1
+}
+]
+},
+{
+"offsets": {
+"from": 14160,
+"to": 21280
+},
+"tokens": [
+{
+"text": " lane",
+"offsets": {
+"from": 5180,
+"to": 5400
+},
+"t_dtw": 532
+},
+{
+"text": ",",
+"offsets": {
+"from": 5400,
+"to": 5530
+},
+"t_dtw": 544
+},
+{
+"text": " and",
+"offsets": {
+"from": 5530,
+"to": 5720
+},
+"t_dtw": 578
+},
+{
+"text": " count",
+"offsets": {
+"from": 5720,
+"to": 6040
+},
+"t_dtw": 606
+},
+{
+"text": " the",
+"offsets": {
+"from": 6040,
+"to": 6230
+},
+"t_dtw": 622
+},
+{
+"text": " windows",
+"offsets": {
+"from": 6230,
+"to": 6690
+},
+"t_dtw": 652
+},
+{
+"text": " lit",
+"offsets": {
+"from": 6690,
+"to": 6750
+},
+"t_dtw": 680
+},
+{
+"text": " with",
+"offsets": {
+"from": 7060,
+"to": 7140
+},
+"t_dtw": 698
+},
+{
+"text": " gold",
+"offsets": {
+"from": 7140,
+"to": 7290
+},
+"t_dtw": 732
+},
+{
+"text": ",",
+"offsets": {
+"from": 7420,
+"to": 7530
+},
+"t_dtw": 748
+},
+{
+"text": " the",
+"offsets": {
+"from": 7530,
+"to": 7720
+},
+"t_dtw": 776
+},
+{
+"text": " river",
+"offsets": {
+"from": 7720,
+"to": 8040
+},
+"t_dtw": 800
+},
+{
+"text": " carries",
+"offsets": {
+"from": 8040,
+"to": 8500
+},
+"t_dtw": 834
+},
+{
+"text": " all",
+"offsets": {
+"from": 8500,
+"to": 8690
+},
+"t_dtw": 858
+},
+{
+"text": " our",
+"offsets": {
+"from": 8690,
+"to": 8810
+},
+"t_dtw": 876
+},
+{
+"text": " names",
+"offsets": {
+"from": 9120,
+"to": 9200
+},
+"t_dtw": 908
+},
+{
+"text": ",",
+"offsets": {
+"from": 9200,
+"to": 9330
+},
+"t_dtw": 932
+},
+{
+"text": " beyond",
+"offsets": {
+"from": 9330,
+"to": 9720
+},
+"t_dtw": 980
+},
+{
+"text": " the",
+"offsets": {
+"from": 9720,
+"to": 9900
+},
+"t_dtw": 1006
+},
+{
+"text": " will",
+"offsets": {
+"from": 9950,
+"to": 10170
+},
+"t_dtw": 1022
+},
+{
+"text": "ow",
+"offsets": {
+"from": 10170,
+"to": 10420
+},
+"t_dtw": 1038
+},
+{
+"text": "[_TT_521]",
+"offsets": {
+"from": 10420,
+"to": 10420
+},
+"t_dtw": -1
+}
+]
+},
+{
+"offsets": {
+"from": 21280,
+"to": 28710
+},
+"tokens": [
+{
+"text": " and",
+"offsets": {
+"from": 10460,
+"to": 10530
+},
+"t_dtw": 1046
+},
+{
+"text": " the",
+"offsets": {
+"from": 10640,
+"to": 10780
+},
+"t_dtw": 1056
+},
+{
+"text": " stone",
+"offsets": {
+"from": 10780,
+"to": 11090
+},
+"t_dtw": 1084
+},
+{
+"text": ",",
+"offsets": {
+"from": 11090,
+"to": 11150
+},
+"t_dtw": 1110
+},
+{
+"text": " so",
+"offsets": {
+"from": 11210,
+"to": 11330
+},
+"t_dtw": 1142
+},
+{
+"text": " hold",
+"offsets": {
+"from": 11330,
+"to": 11580
+},
+"t_dtw": 1176
+},
+{
+"text": " the",
+"offsets": {
+"from": 11580,
+"to": 11760
+},
+"t_dtw": 1192
+},
+{
+"text": " lantern",
+"offsets": {
+"from": 11760,
+"to": 12030
+},
+"t_dtw": 1216
+},
+{
+"text": " near",
+"offsets": {
+"from": 12340,
+"to": 12440
+},
+"t_dtw": 1248
+},
+{
+"text": " your",
+"offsets": {
+"from": 12440,
+"to": 12560
+},
+"t_dtw": 1268
+},
+{
+"text": " heart",
+"offsets": {
+"from": 12700,
+"to": 13000
+},
+"t_dtw": 1302
+},
+{
+"text": ",",
+"offsets": {
+"from": 13000,
+"to": 13000
+},
+"t_dtw": 1320
+},
+{
+"text": " and",
+"offsets": {
+"from": 13120,
+"to": 13300
+},
+"t_dtw": 1350
+},
+{
+"text": " every",
+"offsets": {
+"from": 13300,
+"to": 13610
+},
+"t_dtw": 1370
+},
+{
+"text": " road",
+"offsets": {
+"from": 13610,
+"to": 13860
+},
+"t_dtw": 1398
+},
+{
+"text": " will",
+"offsets": {
+"from": 13860,
+"to": 14080
+},
+"t_dtw": 1414
+},
+{
+"text": " let",
+"offsets": {
+"from": 14290,
+"to": 14290
+},
+"t_dtw": 1430
+},
+{
+"text": " us",
+"offsets": {
+"from": 14400,
+"to": 14410
+},
+"t_dtw": 1450
+},
+{
+"text": " home",
+"offsets": {
+"from": 14410,
+"to": 14660
+},
+"t_dtw": 1474
+},
+{
+"text": ",",
+"offsets": {
+"from": 14660,
+"to": 14870
+},
+"t_dtw": 1494
+},
+{
+"text": " the",
+"offsets": {
+"from": 14920,
+"to": 15340
+},
+"t_dtw": 1524
+},
+{
+"text": " harvest",
+"offsets": {
+"from": 15340,
+"to": 15640
+},
+"t_dtw": 1554
+},
+{
+"text": " moon",
+"offsets": {
+"from": 15640,
+"to": 15850
+},
+"t_dtw": 1582
+},
+{
+"text": "[_TT_797]",
+"offsets": {
+"from": 15940,
+"to": 15940
+},
+"t_dtw": -1
+}
+]
+},
+{
+"offsets": {
+"from": 28710,
+"to": 36200
+},
+"tokens": [
+{
+"text": " is",
+"offsets": {
+"from": 15980,
+"to": 16050
+},
+"t_dtw": 1604
+},
+{
+"text": " rising",
+"offsets": {
+"from": 16160,
+"to": 16510
+},
+"t_dtw": 1634
+},
+{
+"text": " slow",
+"offsets": {
+"from": 16510,
+"to": 16800
+},
+"t_dtw": 1668
+},
+{
+"text": ",",
+"offsets": {
+"from": 16800,
+"to": 16940
+},
+"t_dtw": 1700
+},
+{
+"text": " above",
+"offsets": {
+"from": 16940,
+"to": 17300
+},
+"t_dtw": 1740
+},
+{
+"text": " the",
+"offsets": {
+"from": 17300,
+"to": 17510
+},
+"t_dtw": 1762
+},
+{
+"text": " hills",
+"offsets": {
+"from": 17510,
+"to": 17870
+},
+"t_dtw": 1782
+},
+{
+"text": " we",
+"offsets": {
+"from": 17870,
+"to": 18010
+},
+"t_dtw": 1802
+},
+{
+"text": " used",
+"offsets": {
+"from": 18010,
+"to": 18300
+},
+"t_dtw": 1828
+},
+{
+"text": " to",
+"offsets": {
+"from": 18300,
+"to": 18440
+},
+"t_dtw": 1846
+},
+{
+"text": " know",
+"offsets": {
+"from": 18440,
+"to": 18730
+},
+"t_dtw": 1864
+},
+{
+"text": ",",
+"offsets": {
+"from": 18730,
+"to": 18870
+},
+"t_dtw": 1886
+},
+{
+"text": " sing",
+"offsets": {
+"from": 18870,
+"to": 19160
+},
+"t_dtw": 1930
+},
+{
+"text": " it",
+"offsets": {
+"from": 19160,
+"to": 19300
+},
+"t_dtw": 1944
+},
+{
+"text": " softly",
+"offsets": {
+"from": 19300,
+"to": 19600
+},
+"t_dtw": 1976
+},
+{
+"text": " sing",
+"offsets": {
+"from": 19920,
+"to": 20020
+},
+"t_dtw": 2008
+},
+{
+"text": " it",
+"offsets": {
+"from": 20020,
+"to": 20160
+},
+"t_dtw": 2032
+},
+{
+"text": " clear",
+"offsets": {
+"from": 20160,
+"to": 20520
+},
+"t_dtw": 2054
+},
+{
+"text": ",",
+"offsets": {
+"from": 20520,
+"to": 20660
+},
+"t_dtw": 2082
+},
+{
+"text": " the",
+"offsets": {
+"from": 20660,
+"to": 20870
+},
+"t_dtw": 2118
+},
+{
+"text": " evening",
+"offsets": {
+"from": 20870,
+"to": 21360
+},
+"t_dtw": 2148
+},
+{
+"text": " bells",
+"offsets": {
+"from": 21360,
+"to": 21830
+},
+"t_dtw": 2172
+},
+{
+"text": "[_TT_1092]",
+"offsets": {
+"from": 21840,
+"to": 21840
+},
+"t_dtw": -1
+}
+]
+},
+{
+"offsets": {
+"from": 36200,
+"to": 36940
+},
+"tokens": [
+{
+"text": " are",
+"offsets": {
+"from": 21880,
+"to": 21950
+},
+"t_dtw": 2194
+},
+{
+"text": " ringing",
+"offsets": {
+"from": 22060,
+"to": 22290
+},
+"t_dtw": 2214
+},
+{
+"text": " near",
+"offsets": {
+"from": 22400,
+"to": 22580
+},
+"t_dtw": 2244
+},
+{
+"text": ".",
+"offsets": {
+"from": 22580,
+"to": 22580
+},
+"t_dtw": 2256
+},
+{
+"text": "[_TT_1129]",
+"offsets": {
+"from": 22580,
+"to": 22580
+},
+"t_dtw": -1
+}
+]
+}
+]
+}

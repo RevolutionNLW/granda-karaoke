@@ -118,7 +118,7 @@ SongMakerDialog::SongMakerDialog(Context context, QWidget* parent)
     // What an interrupted save left is put right. Work that never reached the
     // review (a cancelled or failed song, or one stopped by closing the
     // program) is removed after a day; unfinished songs are kept.
-    recoverSongsFolder(songsFolder());
+    const QStringList problems = recoverSongsFolder(songsFolder());
     const QDateTime old = QDateTime::currentDateTime().addDays(-1);
     for (const QFileInfo& entry : QDir(workFolder()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (entry.lastModified() < old && !QFileInfo::exists(QDir(entry.absoluteFilePath()).filePath(QStringLiteral("draft.fksproj"))))
@@ -126,6 +126,8 @@ SongMakerDialog::SongMakerDialog(Context context, QWidget* parent)
     }
     refreshSongs();
     showPage(Page::Songs);
+    if (!problems.isEmpty())
+        setStatus(problems.join(QLatin1Char('\n')), true);
 }
 
 SongMakerDialog::~SongMakerDialog()
@@ -267,9 +269,28 @@ bool SongMakerDialog::anyUnfinishedSelected() const
 
 QMessageBox::StandardButton SongMakerDialog::ask(const QString& text, QMessageBox::StandardButtons buttons)
 {
-    if (m_context.ask)
-        return m_context.ask(text, buttons);
-    return QMessageBox::question(this, QStringLiteral("Karaoke Song Maker"), text, buttons);
+    // One question at a time: while one is open, other requests are refused
+    // (Cancel/No), and what happened meanwhile is checked again afterwards.
+    if (m_asking)
+        return buttons & QMessageBox::Cancel ? QMessageBox::Cancel : QMessageBox::No;
+    m_asking = true;
+    const QMessageBox::StandardButton answer =
+        m_context.ask ? m_context.ask(text, buttons)
+                      : QMessageBox::question(this, QStringLiteral("Karaoke Song Maker"), text, buttons);
+    m_asking = false;
+    return answer;
+}
+
+bool SongMakerDialog::requestClose()
+{
+    if (m_job && page() == Page::Working) {
+        if (ask(QStringLiteral("Stop making this song?"), QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
+            return false;
+        if (m_job && page() == Page::Working)
+            m_job->cancel();  // the program closing ends it; nothing is kept
+        return true;
+    }
+    return leaveReview();
 }
 
 void SongMakerDialog::deleteSelected()
@@ -585,6 +606,8 @@ void SongMakerDialog::onJobFinished()
     QList<HeardWord> heard;
     if (heardFile.open(QIODevice::ReadOnly))
         heard = heardWordsFromWhisperJson(heardFile.readAll(), &error);
+    if (!error.isEmpty())
+        qCWarning(lcUi).noquote() << "Song Maker:" << error;
     m_project = KaraokeProject{};
     m_project.lyrics.title = m_title->text().trimmed();
     m_project.lyrics.artist = m_artist->text().trimmed();
@@ -626,6 +649,10 @@ void SongMakerDialog::onJobFinished()
     job->deleteLater();
     m_projectPath.clear();
     showReview();
+    if (!error.isEmpty())
+        setStatus(QStringLiteral("The words could not be timed automatically: %1. Type each line's time, "
+                                 "or set the engine up again.").arg(error),
+                  true);
     checkpoint();
 }
 
@@ -856,16 +883,19 @@ void SongMakerDialog::changed()
         m_dirty = true;
 }
 
-void SongMakerDialog::checkpoint()
+bool SongMakerDialog::checkpoint()
 {
     if (!m_projectPath.isEmpty() || m_jobFolder.isEmpty())
-        return;
+        return true;
     KaraokeProject draft = m_project;
     draft.instrumentalFile = QStringLiteral("instrumental.mp3");
     draft.modified = QDateTime::currentDateTimeUtc();
     QString error;
-    if (!saveProject(draft, draftPath(), &error))
+    if (!saveProject(draft, draftPath(), &error)) {
         setStatus(QStringLiteral("Your changes could not be kept on disk: %1").arg(error), true);
+        return false;
+    }
+    return true;
 }
 
 bool SongMakerDialog::leaveReview()
@@ -874,7 +904,11 @@ bool SongMakerDialog::leaveReview()
         return true;
     if (m_projectPath.isEmpty()) {
         // A new song is kept as it is, to finish later.
-        checkpoint();
+        if (!checkpoint()
+            && ask(QStringLiteral("This unfinished song could not be kept on disk. Leave it anyway (it will be lost)?"),
+                   QMessageBox::Yes | QMessageBox::No)
+                   != QMessageBox::Yes)
+            return false;
         m_jobFolder.clear();
         setStatus(QStringLiteral("Not saved yet: it is kept under Unfinished, to finish later."));
         return true;
@@ -906,10 +940,14 @@ void SongMakerDialog::reject()
         // Closing while a song is being made: stop it (if wanted), then close.
         if (ask(QStringLiteral("Stop making this song?"), QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
             return;
-        m_closeAfterCancel = true;
-        m_cancel->setEnabled(false);
-        m_job->cancel();
-        return;
+        // While the question was open the song may have finished, failed or
+        // been cancelled: only a song still being made is waited for.
+        if (m_job && page() == Page::Working) {
+            m_closeAfterCancel = true;
+            m_cancel->setEnabled(false);
+            m_job->cancel();
+            return;
+        }
     }
     if (!leaveReview())
         return;

@@ -843,6 +843,12 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+    // The Song Maker first: a song being made, or unsaved changes, are not
+    // dropped without asking.
+    if (m_songMaker && m_songMaker->isVisible() && !m_songMaker->requestClose()) {
+        event->ignore();
+        return;
+    }
     if (m_preferences->flag(pref::ConfirmExit, false) && !m_exitConfirmed
         && !(m_exitConfirmation && m_exitConfirmation())) {
         event->ignore();

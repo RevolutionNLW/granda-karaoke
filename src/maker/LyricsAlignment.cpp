@@ -67,31 +67,64 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
     }
     QList<HeardWord> words;
     qint64 lastStart = 0;
-    for (const QJsonValue seg : doc.object().value(QStringLiteral("transcription")).toArray()) {
-        QString text;
-        qint64 start = -1;
-        qint64 end = 0;
-        int depth = 0;  // inside [..] or (..): sound descriptions, not lyrics
-        const auto flush = [&] {
-            const QString trimmed = text.trimmed();
-            if (!trimmed.isEmpty() && !normaliseWord(trimmed).isEmpty() && start >= 0) {
-                const qint64 s = std::max(start, lastStart);
-                words.append(HeardWord{trimmed, s, std::max(end, s + 50)});
-                lastStart = s;
-            }
-            text.clear();
-            start = -1;
+    for (const QJsonValue segValue : doc.object().value(QStringLiteral("transcription")).toArray()) {
+        const QJsonObject seg = segValue.toObject();
+        struct Token {
+            QString text;
+            qint64 from;  // offsets (ms)
+            qint64 to;
+            qint64 dtw;   // DTW time (ms), or -1
         };
-        for (const QJsonValue tokValue : seg.toObject().value(QStringLiteral("tokens")).toArray()) {
+        QList<Token> tokens;
+        for (const QJsonValue tokValue : seg.value(QStringLiteral("tokens")).toArray()) {
             const QJsonObject tok = tokValue.toObject();
             const QString t = tok.value(QStringLiteral("text")).toString();
             if (t.startsWith(QLatin1String("[_")) || t.startsWith(QLatin1String("<|")))
                 continue;  // timestamps and other special tokens
+            const QJsonObject offsets = tok.value(QStringLiteral("offsets")).toObject();
+            const qint64 dtw = tok.value(QStringLiteral("t_dtw")).toInteger(-1);
+            const qint64 from = offsets.value(QStringLiteral("from")).toInteger(0);
+            tokens.append(Token{t, from, offsets.value(QStringLiteral("to")).toInteger(from), dtw >= 0 ? dtw * 10 : -1});
+        }
+        if (tokens.isEmpty())
+            continue;
+        // With voice detection on, whisper.cpp gives segment times in the
+        // song's time; token offsets are in the time of the speech-only audio
+        // (pauses taken out) and only the DTW times are mapped back (in the
+        // versions the engine uses). DTW times lying before their segment mean
+        // an engine that does not map them: refused rather than guessed, as
+        // such lyrics would run ahead of the singing.
+        const QJsonObject segOffsets = seg.value(QStringLiteral("offsets")).toObject();
+        const qint64 segFrom = segOffsets.value(QStringLiteral("from")).toInteger(-1);
+        const qint64 segTo = segOffsets.value(QStringLiteral("to")).toInteger(-1);
+        const qint64 firstTime = tokens.first().dtw >= 0 ? tokens.first().dtw : tokens.first().from;
+        if (segFrom >= 0 && firstTime + 1000 < segFrom) {
+            if (error)
+                *error = QStringLiteral("the times of the words could not be read (the Song Maker engine needs "
+                                        "setting up again)");
+            return {};
+        }
+        // Words: each starts at its first token's time and lasts until the
+        // next word (the last one: until the segment ends).
+        struct Raw {
+            QString text;
+            qint64 start;
+        };
+        QList<Raw> raw;
+        QString text;
+        qint64 start = -1;
+        int depth = 0;  // inside [..] or (..): sound descriptions, not lyrics
+        const auto flush = [&] {
+            const QString trimmed = text.trimmed();
+            if (!trimmed.isEmpty() && !normaliseWord(trimmed).isEmpty() && start >= 0)
+                raw.append(Raw{trimmed, start});
+            text.clear();
+            start = -1;
+        };
+        for (const Token& tok : tokens) {
+            const QString& t = tok.text;
             if (t.startsWith(QLatin1Char(' ')) && !text.isEmpty())
                 flush();
-            const qint64 dtw = tok.value(QStringLiteral("t_dtw")).toInteger(-1);
-            const QJsonObject offsets = tok.value(QStringLiteral("offsets")).toObject();
-            const qint64 from = dtw >= 0 ? dtw * 10 : offsets.value(QStringLiteral("from")).toInteger();
             for (const QChar c : t) {
                 if (c == QLatin1Char('[') || c == QLatin1Char('('))
                     ++depth;
@@ -106,11 +139,17 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
                 continue;
             }
             if (start < 0)
-                start = from;
+                start = tok.dtw >= 0 ? tok.dtw : tok.from;
             text += t;
-            end = offsets.value(QStringLiteral("to")).toInteger(from);
         }
         flush();
+        for (int k = 0; k < raw.size(); ++k) {
+            const qint64 s0 = std::max(raw[k].start, lastStart);
+            qint64 e = k + 1 < raw.size() ? raw[k + 1].start : (segTo > s0 ? segTo : s0 + 400);
+            e = std::max(e, s0 + 50);
+            words.append(HeardWord{raw[k].text, s0, e});
+            lastStart = s0;
+        }
     }
     return words;
 }
@@ -240,8 +279,12 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
         // At least half the line heard, and not squeezed into less time than
         // its words can be sung in (a sign of matching the wrong passage).
         bool trusted = matched > 0 && matched * 2 >= count;
-        if (trusted && matched >= 3)
-            trusted = line.words[last].endMs - line.words[first].startMs >= 80 * qint64(matched);
+        if (trusted && matched >= 2) {
+            // Neither squeezed nor stretched beyond what singing allows.
+            const qint64 span = line.words[last].startMs - line.words[first].startMs;
+            const qint64 between = last - first;
+            trusted = span >= 60 * between && span <= std::max<qint64>(8000, 2500 * between);
+        }
         if (!trusted) {
             for (TimedWord& w : line.words)
                 w.startMs = w.endMs = -1;

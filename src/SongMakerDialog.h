@@ -73,6 +73,10 @@ public:
     // summary in plain words.
     QString exportTo(const QStringList& projectPaths, const QString& folder);
     void refreshSongs();
+    // Before the program closes: true if the window may go (a song being
+    // made is stopped after asking; unsaved changes are saved or dropped as
+    // the user says); false if the user chose to stay.
+    bool requestClose();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -102,7 +106,7 @@ private:
     bool anyUnfinishedSelected() const;
     void deleteSelected();
     void changed();         // the lyrics or times were changed
-    void checkpoint();      // an unfinished song's draft is kept on disk
+    bool checkpoint();      // an unfinished song's draft is kept on disk
     // Leaving the review: false if the user chose to stay.
     bool leaveReview();
     QMessageBox::StandardButton ask(const QString& text, QMessageBox::StandardButtons buttons);
@@ -149,4 +153,5 @@ private:
     bool m_filling = false;
     bool m_dirty = false;            // unsaved changes to a saved song
     bool m_closeAfterCancel = false;
+    bool m_asking = false;           // a question is open (no second one)
 };

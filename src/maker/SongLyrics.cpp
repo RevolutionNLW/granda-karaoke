@@ -37,9 +37,12 @@ void tidyTimes(QList<LyricLine>& lines, qint64 durationMs, qint64 minLineMs)
             continue;
         line.startMs = qMax(line.startMs, previousEnd);
         line.endMs = qMax(line.endMs, line.startMs + minLineMs);
-        if (durationMs > 0)
-            line.endMs = qMin(line.endMs, durationMs);
-        if (line.endMs <= line.startMs) {
+        if (durationMs > 0 && line.endMs > durationMs) {
+            // Too close to the end: earlier, if that does not overlap.
+            line.endMs = durationMs;
+            line.startMs = qMax(previousEnd, qMin(line.startMs, durationMs - minLineMs));
+        }
+        if (line.endMs - line.startMs < minLineMs) {
             line.startMs = line.endMs = -1;
             for (TimedWord& w : line.words)
                 w.startMs = w.endMs = -1;

@@ -200,6 +200,8 @@ void TestSongMakerExport::fileNamesAreSafeEverywhere()
     QCOMPARE(songFileBase(QString(), QStringLiteral("aux.cdg")), QStringLiteral("Song aux.cdg"));
     QCOMPARE(songFileBase(QString(), QStringLiteral("LPT1.anything")), QStringLiteral("Song LPT1.anything"));
     QCOMPARE(songFileBase(QStringLiteral("Nul"), QStringLiteral("Song")), QStringLiteral("Nul - Song"));
+    QCOMPARE(songFileBase(QString(), QStringLiteral(".saving-family")), QStringLiteral("saving-family"));
+    QCOMPARE(songFileBase(QString(), QStringLiteral("...")), QStringLiteral("Untitled"));
     QVERIFY(songFileBase(QStringLiteral("A"), QString(300, QLatin1Char('x'))).size() <= 120);
 }
 
@@ -361,17 +363,29 @@ void TestSongMakerExport::savedSongsAreWholeOrNotThere()
     QCOMPARE(readId3Tags(saved.mp3Path).title, QStringLiteral("Morning Lane (Slow)"));
     QVERIFY(loadProject(saved.projectPath, &loaded, &error));
     QCOMPARE(loaded.lyrics.lines[0].startMs, qint64(1500));
-    QCOMPARE(QDir(songs).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 2);
+    QCOMPARE(QDir(songs).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 2);
     // What an interrupted save leaves is put right.
     QDir dir(songs);
-    QVERIFY(dir.rename(QStringLiteral("Test Singers - Morning Lane"), QStringLiteral(".Test Singers - Morning Lane.previous")));
-    QVERIFY(dir.mkpath(QStringLiteral(".saving-abc123")));
-    QVERIFY(dir.mkpath(QStringLiteral(".Test Singers - Morning Lane (2).previous")));
-    recoverSongsFolder(songs);
+    QVERIFY(dir.mkpath(QStringLiteral(".fks-maker/previous")));
+    QVERIFY(dir.rename(QStringLiteral("Test Singers - Morning Lane"),
+                       QStringLiteral(".fks-maker/previous/Test Singers - Morning Lane")));
+    QVERIFY(dir.mkpath(QStringLiteral(".fks-maker/saving-abc123")));
+    QVERIFY(dir.mkpath(QStringLiteral(".fks-maker/previous/Test Singers - Morning Lane (2)")));
+    QVERIFY(recoverSongsFolder(songs).isEmpty());
     QVERIFY(dir.exists(QStringLiteral("Test Singers - Morning Lane")));  // put back
-    QVERIFY(dir.exists(QStringLiteral("Test Singers - Morning Lane (2)")));
-    QCOMPARE(dir.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 2);
+    QVERIFY(dir.exists(QStringLiteral("Test Singers - Morning Lane (2)")));  // the newer one kept
+    QCOMPARE(QDir(dir.filePath(QStringLiteral(".fks-maker/previous"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 0);
+    QCOMPARE(QDir(dir.filePath(QStringLiteral(".fks-maker"))).entryList({QStringLiteral("saving-*")}, QDir::Dirs).size(), 0);
+    QCOMPARE(dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 2);
     QCOMPARE(savedSongProjects(songs).size(), 2);
+    // A song whose title starts with a dot is an ordinary, visible song.
+    project.lyrics.artist.clear();
+    project.lyrics.title = QStringLiteral(".saving-family");
+    SavedSong dotted;
+    QVERIFY(saveNewSong(project, song.mp3Path, songs, &dotted, &error));
+    QCOMPARE(QFileInfo(dotted.folder).fileName(), QStringLiteral("saving-family"));
+    QVERIFY(recoverSongsFolder(songs).isEmpty());
+    QVERIFY(savedSongProjects(songs).contains(dotted.projectPath));
 }
 
 void TestSongMakerExport::exportedSongPlaysWithKeyAndTempo()

@@ -13,9 +13,10 @@
 //                                    /<Artist - Title>.fksproj (the editable project)
 //
 // The three files always belong together: a song folder is built completely
-// in a hidden staging folder beside it, checked, and only then given its
-// name with one rename, so after any interruption a song is either all there
-// (old or new version) or not there at all.
+// in the program's own hidden folder "My Karaoke Songs/.fks-maker" (song
+// names never start with a dot), checked, and only then moved into place
+// with one rename, so after any interruption a song is either all there (old
+// or new version) or not there at all.
 namespace maker {
 
 struct SavedSong {
@@ -35,9 +36,10 @@ bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const Q
 // written again (CD+G, MP3 tags, project) and swapped in for the old one.
 bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString* error);
 
-// Puts right what an interrupted save left in the songs folder (an old
-// version moved aside but not replaced is put back; staging folders go).
-void recoverSongsFolder(const QString& songsFolder);
+// Puts right what an interrupted save left (an old version moved aside but
+// not replaced is put back; unfinished staging goes). Returns, in plain
+// words, anything that could not be put right.
+QStringList recoverSongsFolder(const QString& songsFolder);
 
 // The project files of the saved songs (one per song folder).
 QStringList savedSongProjects(const QString& songsFolder);
