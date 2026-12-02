@@ -20,8 +20,8 @@
 #
 # Each installation goes into its own folder (versions/<date-time>); only
 # when it is complete and working does engine.json switch to it (one
-# rename), so an interrupted run never breaks the engine in use. Older
-# versions are then removed. Remove the whole folder to uninstall. Frankie's
+# rename), so an interrupted run never breaks the engine in use. The
+# previous version is kept (it may still be in use); older ones are removed. Remove the whole folder to uninstall. Frankie's
 # Windows laptop never needs any of this.
 set -euo pipefail
 
@@ -145,9 +145,11 @@ cat > engine.json.partial <<EOF
 }
 EOF
 mv engine.json.partial engine.json
-# The engine in use is the one just installed; older ones go.
+# The engine in use is the one just installed. The one before it is kept
+# (a song being made while this ran may still be using it); older ones go.
+[[ -n "$CURRENT" ]] || CURRENT="$VERSION"
 for old in versions/*; do
-    [[ "$old" == "$VERSION" ]] || rm -rf "$old"
+    [[ "$old" == "$VERSION" || "$old" == "$CURRENT" ]] || rm -rf "$old"
 done
 say "The Song Maker engine is ready in: $ROOT"
 du -sh "$ROOT" | cut -f1 | sed 's/^/   size: /'

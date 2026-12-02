@@ -286,9 +286,11 @@ bool SongMakerDialog::requestClose()
     if (m_job && page() == Page::Working) {
         if (ask(QStringLiteral("Stop making this song?"), QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
             return false;
-        if (m_job && page() == Page::Working)
+        if (m_job && page() == Page::Working) {
             m_job->cancel();  // the program closing ends it; nothing is kept
-        return true;
+            return true;
+        }
+        // It finished while the question was open: now it is under review.
     }
     return leaveReview();
 }
@@ -904,13 +906,16 @@ bool SongMakerDialog::leaveReview()
         return true;
     if (m_projectPath.isEmpty()) {
         // A new song is kept as it is, to finish later.
-        if (!checkpoint()
+        const bool kept = checkpoint();
+        if (!kept
             && ask(QStringLiteral("This unfinished song could not be kept on disk. Leave it anyway (it will be lost)?"),
                    QMessageBox::Yes | QMessageBox::No)
                    != QMessageBox::Yes)
             return false;
         m_jobFolder.clear();
-        setStatus(QStringLiteral("Not saved yet: it is kept under Unfinished, to finish later."));
+        setStatus(kept ? QStringLiteral("Not saved yet: it is kept under Unfinished, to finish later.")
+                       : QStringLiteral("The unfinished song was not kept."),
+                  !kept);
         return true;
     }
     if (!m_dirty)
