@@ -1,5 +1,7 @@
 #include "SelfCheck.h"
 
+#include "maker/AudioConvert.h"
+
 #include "AppStorage.h"
 #include "AudioOutputs.h"
 #include "KaraokePlayer.h"
@@ -15,6 +17,7 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QSaveFile>
+#include <QTemporaryDir>
 #include <QSslSocket>
 #include <QGuiApplication>
 #include <QSqlDatabase>
@@ -161,6 +164,56 @@ void checkAudioComponents(Report& report, bool packaged)
 #endif
 }
 
+// The Karaoke Song Maker (macOS): every audio part its conversions need is
+// here (and, packaged, comes from the package), and the test song converts
+// to each format it writes. Elsewhere the Song Maker is not offered.
+void checkSongMaker(Report& report, bool packaged, const QString& songPath)
+{
+#ifdef Q_OS_MACOS
+    const QString programFolder = QDir::cleanPath(QCoreApplication::applicationDirPath());
+    for (const maker::AudioComponent& component : maker::requiredAudioComponents()) {
+        GstElementFactory* factory = gst_element_factory_find(component.element);
+        QString file;
+        if (factory) {
+            if (GstPlugin* plugin = gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory))) {
+                if (const gchar* filename = gst_plugin_get_filename(plugin))
+                    file = QDir::cleanPath(QString::fromUtf8(filename));
+                gst_object_unref(plugin);
+            }
+            gst_object_unref(factory);
+        }
+        const bool inPackage = file.isEmpty() || file.startsWith(programFolder + QLatin1Char('/'));
+        report.check(factory && (!packaged || inPackage),
+                     QStringLiteral("Song Maker component %1 (%2)")
+                         .arg(QLatin1String(component.element), QLatin1String(component.purpose)),
+                     file.isEmpty() ? QStringLiteral("(built in)") : file);
+    }
+    const SongPairResult song = songPath.isEmpty() ? SongPairResult{} : resolveSongPair(songPath);
+    if (!song.pair.isValid())
+        return;
+    QTemporaryDir scratch;
+    const struct {
+        maker::AudioTarget target;
+        const char* name;
+        const char* what;
+    } targets[] = {{maker::AudioTarget::Wav44kStereo, "mix.wav", "WAV for separating"},
+                   {maker::AudioTarget::Wav16kMono, "vocals16k.wav", "WAV for listening"},
+                   {maker::AudioTarget::Mp3, "instrumental.mp3", "MP3"}};
+    for (const auto& t : targets) {
+        const QString out = scratch.filePath(QLatin1String(t.name));
+        QString error;
+        const bool ok = scratch.isValid() && maker::convertAudio(song.pair.mp3Path, out, t.target, &error)
+                        && QFileInfo(out).size() > 1000;
+        report.check(ok, QStringLiteral("Song Maker converts music to %1").arg(QLatin1String(t.what)),
+                     ok ? QStringLiteral("%1 bytes").arg(QFileInfo(out).size()) : error);
+    }
+#else
+    Q_UNUSED(packaged)
+    Q_UNUSED(songPath)
+    report.note(QStringLiteral("Song Maker"), QStringLiteral("not offered on this system"));
+#endif
+}
+
 void checkPlayback(Report& report, const QString& songPath)
 {
     const SongPairResult resolved = resolveSongPair(songPath);
@@ -295,6 +348,8 @@ int run(const QString& reportPath, const QString& songPath, const QStringList& m
     checkAudioComponents(report, packaged);
     if (!songPath.isEmpty() && gst_is_initialized())
         checkPlayback(report, songPath);
+    if (gst_is_initialized())
+        checkSongMaker(report, packaged, songPath);
     if (gst_is_initialized()) {
         noteSoundOutputs(report);
         checkDefaultOutput(report);

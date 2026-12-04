@@ -6,6 +6,7 @@
 #include "Logging.h"
 #include "MainWindow.h"
 #include "SelfCheck.h"
+#include "SongMakerCheck.h"
 #include "Shutdown.h"
 #include "SongSettings.h"
 #include "library/Catalogue.h"
@@ -97,6 +98,12 @@ int main(int argc, char* argv[])
     }
     if (probe)
         return 0;
+
+    // Whole Song Maker check (testing a packaged copy without its window):
+    // FrankiesKaraokeStudio --song-maker-check <music file> <export folder> [<lyrics file>]
+    if (const qsizetype check = launchArguments.indexOf(QStringLiteral("--song-maker-check")); check >= 0)
+        return songmakercheck::run(appDataPath, launchArguments.value(check + 1), launchArguments.value(check + 2),
+                                   launchArguments.value(check + 3));
 
     const QString logFile = logging::install();
     qCInfo(lcApp) << "Frankie's Karaoke Studio" << FKS_VERSION << "starting; Qt" << qVersion()

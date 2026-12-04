@@ -184,6 +184,8 @@ add_library(fks_core STATIC
     src/MainWindow.cpp
     src/MainWindow.h
     src/SettingsDialog.cpp
+    src/SongMakerCheck.cpp
+    src/SongMakerCheck.h
     src/SongMakerDialog.cpp
     src/SongMakerDialog.h
     src/SettingsDialog.h

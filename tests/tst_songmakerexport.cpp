@@ -15,6 +15,7 @@
 #include "maker/SongSaver.h"
 
 #include <QDir>
+#include <QSet>
 #include <QRegularExpression>
 #include <QtEndian>
 #include <QSqlDatabase>
@@ -108,6 +109,8 @@ private slots:
     void exportedSongPlaysWithKeyAndTempo();
     void musicIsConvertedForEachStep();
     void conversionCanBeStoppedAndFailsCleanly();
+    void everyOfferedFormatIsRead();
+    void macPackageCarriesEveryAudioComponent();
 };
 
 namespace {
@@ -483,6 +486,116 @@ void TestSongMakerExport::conversionCanBeStoppedAndFailsCleanly()
     QVERIFY(!convertAudio(dir.filePath(QStringLiteral("missing.flac")), out, AudioTarget::Mp3, &error));
     QVERIFY(error.contains(QStringLiteral("cannot be read")));
     QCOMPARE(audioDurationMs(text), qint64(-1));
+}
+
+namespace {
+
+// A few seconds of tone through the given encoder chain (from the
+// development GStreamer, which has encoders the package does not need).
+bool writeEncoded(const QString& path, const QString& chain)
+{
+    GError* error = nullptr;
+    GstElement* pipeline = gst_parse_launch(
+        QStringLiteral("audiotestsrc num-buffers=200 samplesperbuffer=441 volume=0.2 ! audio/x-raw,rate=44100,channels=2 "
+                       "! audioconvert ! audioresample ! %1 ! filesink name=out").arg(chain).toUtf8().constData(), &error);
+    if (!pipeline) {
+        g_clear_error(&error);
+        return false;
+    }
+    GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+    g_object_set(sink, "location", QFile::encodeName(path).constData(), nullptr);
+    gst_object_unref(sink);
+    gst_element_set_state(pipeline, GST_STATE_PLAYING);
+    GstBus* bus = gst_element_get_bus(pipeline);
+    GstMessage* message = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND,
+                                                     GstMessageType(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    const bool ok = message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS;
+    if (message)
+        gst_message_unref(message);
+    gst_object_unref(bus);
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    gst_object_unref(pipeline);
+    return ok;
+}
+
+} // namespace
+
+void TestSongMakerExport::everyOfferedFormatIsRead()
+{
+    // Each format the Song Maker's file chooser offers is read and converted
+    // (the components it needs are the ones the package must carry).
+    QVERIFY2(missingAudioComponents().isEmpty(), qPrintable(missingAudioComponents().join(QLatin1Char(','))));
+    QTemporaryDir dir;
+    struct Format {
+        const char* file;
+        const char* chain;
+    };
+    QList<Format> formats = {{"song.flac", "flacenc"},
+                             {"song.mp3", "lamemp3enc"},
+                             {"song.wav", "wavenc"},
+                             {"song.aiff", "aiffmux"},
+                             {"song.ogg", "vorbisenc ! oggmux"},
+                             {"song.opus", "audioresample ! audio/x-raw,rate=48000 ! opusenc ! oggmux"}};
+#ifdef Q_OS_MACOS
+    formats.append(Format{"song.m4a", "atenc ! mp4mux"});
+#endif
+    for (const Format& f : formats) {
+        const QString source = dir.filePath(QLatin1String(f.file));
+        if (!writeEncoded(source, QLatin1String(f.chain)))
+            QSKIP(qPrintable(QStringLiteral("this GStreamer cannot write %1 for the test").arg(QLatin1String(f.file))));
+        QString error;
+        const QString wav = dir.filePath(QStringLiteral("out.wav"));
+        QVERIFY2(convertAudio(source, wav, AudioTarget::Wav44kStereo, &error),
+                 qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(f.file), error)));
+        const qint64 length = audioDurationMs(wav, &error);
+        QVERIFY2(qAbs(length - 2000) < 200, qPrintable(QStringLiteral("%1: %2 ms").arg(QLatin1String(f.file)).arg(length)));
+        QVERIFY(offeredMusicFormats().contains(QStringLiteral("*.") + QFileInfo(source).suffix()));
+    }
+}
+
+void TestSongMakerExport::macPackageCarriesEveryAudioComponent()
+{
+    // The Mac package's plugin list must provide every element the player
+    // and the Song Maker use: a missing one is found here, not by the owner
+    // ("no element 'wavenc'", 2026-12-04).
+    QFile script(QStringLiteral(FKS_SOURCE_DIR "/packaging/macos/package-macos.sh"));
+    QVERIFY(script.open(QIODevice::ReadOnly));
+    const QString text = QString::fromUtf8(script.readAll());
+    const qsizetype from = text.indexOf(QStringLiteral("PLUGINS=("));
+    QVERIFY(from >= 0);
+    const QString list = text.mid(from + 9, text.indexOf(QLatin1Char(')'), from) - from - 9);
+    QSet<QString> packaged;
+    for (const QString& line : list.split(QLatin1Char('\n'))) {
+        const QString code = line.section(QLatin1Char('#'), 0, 0);
+        for (const QString& name : code.split(QLatin1Char(' '), Qt::SkipEmptyParts))
+            packaged.insert(name.trimmed());
+    }
+    QStringList elements;
+    for (const char* e : KaraokePlayer::requiredElements())
+        elements << QLatin1String(e);
+    for (const AudioComponent& c : requiredAudioComponents())
+        elements << QLatin1String(c.element);
+    QStringList notCarried;
+    for (const QString& element : std::as_const(elements)) {
+        GstElementFactory* factory = gst_element_factory_find(element.toUtf8().constData());
+        QVERIFY2(factory, qPrintable(element + QStringLiteral(" is not in this GStreamer")));
+        GstPlugin* plugin = gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory));
+        gst_object_unref(factory);
+        if (!plugin)
+            continue;  // built into GStreamer itself
+        QString name = QFileInfo(QString::fromUtf8(gst_plugin_get_filename(plugin))).completeBaseName();
+        gst_object_unref(plugin);
+        if (name.startsWith(QLatin1String("lib")))
+            name.remove(0, 3);
+        name.remove(0, int(qstrlen("gst")));
+#ifndef Q_OS_MACOS
+        if (name == QLatin1String("wasapi2") || name == QLatin1String("directsound"))
+            continue;  // Windows outputs (the Mac package has osxaudio)
+#endif
+        if (!packaged.contains(name))
+            notCarried << QStringLiteral("%1 (plugin %2)").arg(element, name);
+    }
+    QVERIFY2(notCarried.isEmpty(), qPrintable(notCarried.join(QStringLiteral(", "))));
 }
 
 QTEST_MAIN(TestSongMakerExport)

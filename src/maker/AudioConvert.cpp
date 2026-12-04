@@ -159,6 +159,62 @@ bool convertAudio(const QString& input, const QString& output, AudioTarget targe
     return true;
 }
 
+QList<AudioComponent> requiredAudioComponents()
+{
+    return {
+        {"uridecodebin", "reading music"},
+        {"decodebin", "reading music"},
+        {"typefind", "recognising the music format"},
+        {"audioconvert", "converting audio"},
+        {"audioresample", "converting audio"},
+        {"capsfilter", "converting audio"},
+        {"filesink", "writing audio"},
+        {"fakesink", "measuring the song's length"},
+        {"wavenc", "writing WAV for separating and listening"},
+        {"lamemp3enc", "writing the MP3"},
+        {"flacparse", "reading FLAC"},
+        {"flacdec", "reading FLAC"},
+        {"id3demux", "reading MP3"},
+        {"mpegaudioparse", "reading MP3"},
+        {"mpg123audiodec", "reading MP3"},
+        {"wavparse", "reading WAV"},
+        {"aiffparse", "reading AIFF"},
+        {"oggdemux", "reading OGG and Opus"},
+        {"vorbisdec", "reading OGG Vorbis"},
+        {"opusparse", "reading Opus"},
+        {"opusdec", "reading Opus"},
+#ifdef Q_OS_MACOS
+        {"qtdemux", "reading M4A"},
+        {"aacparse", "reading M4A (AAC)"},
+        {"atdec", "reading M4A (AAC, macOS decoder)"},
+#endif
+    };
+}
+
+QStringList missingAudioComponents()
+{
+    QStringList missing;
+    if (!gst_is_initialized())
+        return {QStringLiteral("the audio system (not started)")};
+    for (const AudioComponent& c : requiredAudioComponents()) {
+        GstElementFactory* factory = gst_element_factory_find(c.element);
+        if (!factory)
+            missing << QStringLiteral("%1 (%2)").arg(QLatin1String(c.element), QLatin1String(c.purpose));
+        else
+            gst_object_unref(factory);
+    }
+    return missing;
+}
+
+QString offeredMusicFormats()
+{
+#ifdef Q_OS_MACOS
+    return QStringLiteral("Music (*.flac *.mp3 *.wav *.aiff *.aif *.ogg *.opus *.m4a)");
+#else
+    return QStringLiteral("Music (*.flac *.mp3 *.wav *.aiff *.aif *.ogg *.opus)");
+#endif
+}
+
 qint64 audioDurationMs(const QString& path, QString* error)
 {
     qint64 duration = -1;

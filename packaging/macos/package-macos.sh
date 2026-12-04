@@ -126,13 +126,18 @@ rm -f "$CONTENTS/PlugIns/tls/libqopensslbackend.dylib"
 
 # --- GStreamer -------------------------------------------------------------------
 # Only the plugins a karaoke song needs (see KaraokePlayer::requiredElements),
-# the same set as the Windows package with the macOS sound output (osxaudio).
+# the same set as the Windows package with the macOS sound output (osxaudio),
+# plus what the Karaoke Song Maker's conversions need (maker::
+# requiredAudioComponents): reading FLAC, WAV, AIFF, OGG/Opus and M4A (AAC
+# through osxaudio's Apple decoder), writing WAV and MP3.
+# tests/tst_songmakerexport.cpp checks this list against both.
 PLUGINS=(
     coreelements playback typefindfunctions pbtypes
     audioconvert audioresample volume audiotestsrc autodetect
     osxaudio
     soundtouch audiofx
     mpg123 audioparsers id3demux apetag
+    flac wavparse wavenc lame aiff ogg vorbis opus opusparse isomp4
 )
 PLUGIN_DIR="$CONTENTS/PlugIns/gstreamer/plugins"
 mkdir -p "$PLUGIN_DIR" "$MACOS/lib"

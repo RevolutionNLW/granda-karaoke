@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
 
@@ -27,5 +29,22 @@ bool convertAudio(const QString& input, const QString& output, AudioTarget targe
 
 // Length of a playable audio file in milliseconds (decoded), or -1.
 qint64 audioDurationMs(const QString& path, QString* error = nullptr);
+
+// Every GStreamer element the Song Maker's conversions need, with what it is
+// for: reading each offered music format, and writing WAV and MP3. A
+// packaged copy must carry all of them (packaging/macos/package-macos.sh;
+// tests/tst_songmakerexport.cpp checks the list against it).
+struct AudioComponent {
+    const char* element;
+    const char* purpose;
+};
+QList<AudioComponent> requiredAudioComponents();
+
+// The required components GStreamer cannot find, as "element (purpose)".
+// GStreamer must be initialised.
+QStringList missingAudioComponents();
+
+// File-chooser patterns for the music formats the components above read.
+QString offeredMusicFormats();
 
 } // namespace maker

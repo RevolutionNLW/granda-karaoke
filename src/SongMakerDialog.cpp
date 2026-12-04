@@ -1,6 +1,7 @@
 #include "SongMakerDialog.h"
 
 #include "Logging.h"
+#include "maker/AudioConvert.h"
 #include "maker/CdgLyricsWriter.h"
 #include "maker/KaraokeExport.h"
 #include "maker/LyricsAlignment.h"
@@ -478,7 +479,7 @@ QWidget* SongMakerDialog::buildNewPage()
     connect(choose, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getOpenFileName(
             this, QStringLiteral("Choose the music"), QDir::homePath(),
-            QStringLiteral("Music (*.flac *.mp3 *.wav *.m4a *.aac *.ogg *.opus *.aiff *.aif);;All files (*)"));
+            offeredMusicFormats() + QStringLiteral(";;All files (*)"));
         if (!path.isEmpty())
             setMusicFile(path);
     });
@@ -513,6 +514,16 @@ void SongMakerDialog::startMaking()
     }
     if (m_typed->isChecked() && linesFromText(m_lyricsText->toPlainText()).isEmpty()) {
         setStatus(QStringLiteral("Please type or paste the words, or let the computer listen."), true);
+        return;
+    }
+    // Every audio part the conversions need, before anything starts (not
+    // half-way through a song).
+    if (const QStringList missing = missingAudioComponents(); !missing.isEmpty()) {
+        qCWarning(lcUi).noquote() << "Song Maker: missing audio components:" << missing.join(QStringLiteral(", "));
+        setStatus(QStringLiteral("This copy of the program is missing audio parts the Song Maker needs (%1). "
+                                 "Please reinstall the program.")
+                      .arg(missing.join(QStringLiteral(", "))),
+                  true);
         return;
     }
     QString why;

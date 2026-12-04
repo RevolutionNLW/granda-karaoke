@@ -1,0 +1,238 @@
+#include "SongMakerCheck.h"
+
+#include "KaraokePlayer.h"
+#include "SongPair.h"
+#include "cdg/CdgDecoder.h"
+#include "library/Id3Reader.h"
+#include "maker/AudioConvert.h"
+#include "maker/KaraokeExport.h"
+#include "maker/KaraokeProject.h"
+#include "maker/LyricsAlignment.h"
+#include "maker/MakerEngine.h"
+#include "maker/SongSaver.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QTimer>
+
+#include <cstdio>
+#include <functional>
+
+#include <gst/gst.h>
+
+namespace songmakercheck {
+
+namespace {
+
+class Report {
+public:
+    void check(bool ok, const QString& what, const QString& detail = {})
+    {
+        line(QStringLiteral("[%1] %2%3").arg(ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"), what,
+                                              detail.isEmpty() ? QString() : QStringLiteral(": ") + detail));
+        if (!ok)
+            ++m_failures;
+    }
+    void note(const QString& what, const QString& detail) { line(QStringLiteral("[INFO] %1: %2").arg(what, detail)); }
+    void line(const QString& text)
+    {
+        std::fputs((text + QLatin1Char('\n')).toUtf8().constData(), stdout);
+        std::fflush(stdout);
+    }
+    int failures() const { return m_failures; }
+
+private:
+    int m_failures = 0;
+};
+
+bool waitFor(const std::function<bool()>& done, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done() && !timer.hasExpired(timeoutMs)) {
+        QEventLoop loop;
+        QTimer::singleShot(50, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return done();
+}
+
+QByteArray readAll(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+} // namespace
+
+int run(const QString& dataFolder, const QString& musicFile, const QString& exportFolder, const QString& lyricsFile)
+{
+    Report report;
+    report.line(QStringLiteral("Frankie's Karaoke Studio - Song Maker check"));
+    report.note(QStringLiteral("Version"), QCoreApplication::applicationVersion());
+    report.note(QStringLiteral("Program folder"), QCoreApplication::applicationDirPath());
+    report.note(QStringLiteral("Data folder"), dataFolder);
+    if (musicFile.isEmpty() || exportFolder.isEmpty()) {
+        report.line(QStringLiteral("Usage: --song-maker-check <music file> <export folder>"));
+        return 2;
+    }
+    const QByteArray sourceBefore = maker::fileSha256(musicFile);
+    report.check(!sourceBefore.isEmpty(), QStringLiteral("Music file can be read"), QFileInfo(musicFile).fileName());
+
+    QString error;
+    const bool started = KaraokePlayer::initializeGStreamer(&error);
+    report.check(started, QStringLiteral("Audio system starts"), error);
+    if (!started)
+        return 1;
+    // Where each audio part comes from: a packaged copy uses only its own.
+    const bool packaged = QFileInfo(QCoreApplication::applicationDirPath()
+                                    + QStringLiteral("/lib/gstreamer-1.0")).isDir();
+    const QString programFolder = QDir::cleanPath(QCoreApplication::applicationDirPath());
+    QStringList outside;
+    for (const maker::AudioComponent& c : maker::requiredAudioComponents()) {
+        if (GstElementFactory* factory = gst_element_factory_find(c.element)) {
+            if (GstPlugin* plugin = gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory))) {
+                const QString file = QDir::cleanPath(QString::fromUtf8(gst_plugin_get_filename(plugin)));
+                if (packaged && !file.startsWith(programFolder + QLatin1Char('/')))
+                    outside << QLatin1String(c.element);
+                gst_object_unref(plugin);
+            }
+            gst_object_unref(factory);
+        }
+    }
+    const QStringList missing = maker::missingAudioComponents();
+    report.check(missing.isEmpty(), QStringLiteral("Song Maker audio parts present"), missing.join(QStringLiteral(", ")));
+    report.check(outside.isEmpty(), QStringLiteral("Song Maker audio parts come from this copy"),
+                 outside.isEmpty() ? (packaged ? QStringLiteral("packaged") : QStringLiteral("development build"))
+                                   : outside.join(QStringLiteral(", ")));
+    if (!missing.isEmpty())
+        return 1;
+
+    const auto setup = maker::EngineSetup::load(maker::EngineSetup::defaultFolder(dataFolder), &error);
+    report.check(setup.has_value(), QStringLiteral("Song Maker engine installed"), error);
+    if (!setup)
+        return 1;
+
+    // Make: the same job the window runs.
+    const QString work = QDir(dataFolder).filePath(QStringLiteral("maker/check-job"));
+    QDir(work).removeRecursively();
+    maker::MakeJob job(*setup, musicFile, work);
+    QElapsedTimer clock;
+    clock.start();
+    QString stage;
+    QObject::connect(&job, &maker::MakeJob::changed, &job, [&] {
+        if (job.stageText() != stage) {
+            stage = job.stageText();
+            report.note(QStringLiteral("Stage"), QStringLiteral("%1 s %2").arg(clock.elapsed() / 1000.0, 0, 'f', 1).arg(stage));
+        }
+    });
+    job.start();
+    waitFor([&job] {
+        return job.stage() == maker::MakeJob::Stage::Done || job.stage() == maker::MakeJob::Stage::Failed
+               || job.stage() == maker::MakeJob::Stage::Cancelled;
+    }, 30 * 60 * 1000);
+    report.check(job.stage() == maker::MakeJob::Stage::Done, QStringLiteral("Song made (voice separated, words heard)"),
+                 job.stage() == maker::MakeJob::Stage::Done
+                     ? QStringLiteral("%1 s for %2 s of music").arg(clock.elapsed() / 1000).arg(job.durationMs() / 1000)
+                     : job.message());
+    if (job.stage() != maker::MakeJob::Stage::Done)
+        return 1;
+
+    const QList<maker::HeardWord> heard = maker::heardWordsFromWhisperJson(readAll(job.heardJson()), &error);
+    report.check(!heard.isEmpty(), QStringLiteral("Words heard with their times"),
+                 heard.isEmpty() ? error : QStringLiteral("%1 words").arg(heard.size()));
+    maker::KaraokeProject project;
+    project.lyrics.title = QFileInfo(musicFile).completeBaseName().section(QStringLiteral(" - "), -1).trimmed();
+    project.lyrics.artist = QFileInfo(musicFile).completeBaseName().section(QStringLiteral(" - "), 0, 0).trimmed();
+    project.lyrics.durationMs = job.durationMs();
+    if (lyricsFile.isEmpty()) {
+        report.note(QStringLiteral("Words"), QStringLiteral("written by listening"));
+        project.lyrics.lines = maker::draftLinesFromHeard(heard);
+        maker::tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
+    } else {
+        report.note(QStringLiteral("Words"), QStringLiteral("typed (from %1), timed by listening").arg(QFileInfo(lyricsFile).fileName()));
+        project.lyrics.lines = maker::linesFromText(QString::fromUtf8(readAll(lyricsFile)));
+        const maker::AlignmentReport aligned = maker::alignLyrics(project.lyrics.lines, heard);
+        maker::tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
+        int untimed = 0;
+        for (const maker::LyricLine& line : project.lyrics.lines)
+            untimed += line.startMs < 0;
+        report.check(!project.lyrics.lines.isEmpty() && untimed == 0,
+                     QStringLiteral("Typed words timed by listening"),
+                     QStringLiteral("%1 of %2 words heard, %3 line(s) left to time by hand")
+                         .arg(aligned.matched).arg(aligned.words).arg(untimed));
+        if (untimed > 0)
+            return 1;  // the window would ask for those times; nothing to save here
+    }
+    project.sourcePath = musicFile;
+    project.sourceSize = QFileInfo(musicFile).size();
+    project.sourceSha256 = sourceBefore;
+    project.separationModel = setup->separationModel + QStringLiteral(" (vocals); instrumental = original - vocals");
+    project.transcriptionModel = QStringLiteral("written by the computer (draft)");
+    report.note(QStringLiteral("Lyric lines"), QString::number(project.lyrics.lines.size()));
+
+    // Save, and read it back as the window would after a restart.
+    maker::SavedSong saved;
+    const QString songs = QDir(dataFolder).filePath(QStringLiteral("My Karaoke Songs"));
+    const bool savedOk = maker::saveNewSong(project, job.instrumentalMp3(), songs, &saved, &error);
+    report.check(savedOk, QStringLiteral("Song saved with its project"), savedOk ? saved.folder : error);
+    QDir(work).removeRecursively();
+    if (!savedOk)
+        return 1;
+    maker::KaraokeProject loaded;
+    const bool reloaded = maker::loadProject(saved.projectPath, &loaded, &error)
+                          && maker::savedSongProjects(songs).contains(saved.projectPath)
+                          && loaded.lyrics.lines.size() == project.lyrics.lines.size();
+    report.check(reloaded, QStringLiteral("Saved song reads back (listed, same lines)"), error);
+
+    // Export, and check the pair as Frankie's laptop will meet it.
+    QDir().mkpath(exportFolder);
+    const maker::ExportOutcome out = maker::exportSongs({maker::ExportSong{saved.mp3Path, saved.cdgPath,
+                                                                           loaded.lyrics.title, loaded.lyrics.artist}},
+                                                        exportFolder)
+                                         .value(0);
+    report.check(out.status != maker::ExportOutcome::Status::Failed, QStringLiteral("Exported for Frankie's laptop"),
+                 out.status == maker::ExportOutcome::Status::Failed ? out.detail : out.mp3Path);
+    if (out.status == maker::ExportOutcome::Status::Failed)
+        return 1;
+    const SongPairResult pair = resolveSongPair(out.mp3Path);
+    report.check(pair.pair.isValid(), QStringLiteral("Exported MP3 and CD+G pair up"), pair.error);
+    const Id3Tags tags = readId3Tags(out.mp3Path);
+    report.check(tags.title == loaded.lyrics.title && tags.artist == loaded.lyrics.artist,
+                 QStringLiteral("Exported MP3 has the title and artist"), tags.artist + QStringLiteral(" / ") + tags.title);
+    cdg::CdgDecoder decoder;
+    const QByteArray cdg = readAll(out.cdgPath);
+    decoder.setData(std::vector<std::uint8_t>(cdg.begin(), cdg.end()));
+    decoder.advanceTo(decoder.durationMs());
+    report.check(decoder.skippedInstructions() == 0 && decoder.trailingBytes() == 0
+                     && decoder.durationMs() + 1000 >= loaded.lyrics.durationMs,
+                 QStringLiteral("Exported CD+G decodes cleanly and lasts the whole song"),
+                 QStringLiteral("%1 s").arg(decoder.durationMs() / 1000));
+
+    // Play the exported pair, as Frankie's player does.
+    if (pair.pair.isValid()) {
+        KaraokePlayer player(nullptr, QStringLiteral("fakesink"));
+        QString failure;
+        QObject::connect(&player, &KaraokePlayer::errorOccurred, [&failure](const QString& m) { failure = m; });
+        const bool loadedPair = player.load(pair.pair);
+        player.setKeySemitones(2);
+        player.setTempoPercent(90);
+        player.play();
+        const bool plays = loadedPair && waitFor([&player] { return player.positionMs() >= 3000; }, 15000);
+        report.check(plays && failure.isEmpty() && player.decoder().packetsApplied() > 0,
+                     QStringLiteral("Exported song plays with Key +2 and Tempo 90% and its lyrics follow"),
+                     failure.isEmpty() ? QStringLiteral("position %1 ms").arg(player.positionMs()) : failure);
+        player.stop();
+    }
+
+    report.check(maker::fileSha256(musicFile) == sourceBefore, QStringLiteral("Music file unchanged (SHA-256)"));
+    report.line(report.failures() == 0 ? QStringLiteral("RESULT: PASS")
+                                       : QStringLiteral("RESULT: FAIL (%1 problems)").arg(report.failures()));
+    return report.failures() == 0 ? 0 : 1;
+}
+
+} // namespace songmakercheck
