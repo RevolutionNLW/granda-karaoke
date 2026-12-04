@@ -22,7 +22,10 @@ void LyricsView::setFrame(const QImage& frame)
 
 void LyricsView::setModernLyrics(std::shared_ptr<const lyrics::ModernLyrics> lyrics)
 {
+    // A new song (or none) starts from its beginning: never painted at the
+    // previous song's position.
     m_modern = std::move(lyrics);
+    m_positionMs = 0;
     if (isVisible())
         update();
 }

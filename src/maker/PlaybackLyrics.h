@@ -16,8 +16,9 @@ namespace maker {
 // it), rounded up so lyrics are never early.
 inline constexpr qint64 kMp3LyricsOffsetMs = 26;
 
-// Every time moved by kMp3LyricsOffsetMs (kept inside the song). The lyrics
-// must have complete times (completeTimes()).
+// Every time moved by kMp3LyricsOffsetMs (so the last words may end up to
+// that much after durationMs, as the MP3's audio does). The lyrics must have
+// complete times (completeTimes()).
 SongLyrics forPlayback(const SongLyrics& lyrics);
 
 // The CD+G of a project.

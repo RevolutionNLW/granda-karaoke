@@ -402,6 +402,19 @@ void TestSongMakerDialog::openedFromSettingsOnlyWhereSongsAreMade()
     laptop.setSongMakerFolder(playOnly.path());
     QVERIFY(!laptop.songMakerAvailable());
     QVERIFY(!laptop.openSettings()->pageNames().contains(QStringLiteral("Song Maker")));
+
+    // No engine (removed, or not there yet), but songs were made here: the
+    // page stays, to play, change and export them.
+    QTemporaryDir madeBefore;
+    const QString songFolder = QDir(madeBefore.path()).filePath(QStringLiteral("My Karaoke Songs/Band - Song"));
+    QVERIFY(QDir().mkpath(songFolder));
+    QFile project(QDir(songFolder).filePath(QStringLiteral("Band - Song.fksproj")));
+    QVERIFY(project.open(QIODevice::WriteOnly));
+    project.close();
+    MainWindow studio(&player, &settings);
+    studio.setSongMakerFolder(madeBefore.path());
+    QVERIFY(studio.songMakerAvailable());
+    QVERIFY(studio.openSettings()->pageNames().contains(QStringLiteral("Song Maker")));
 }
 
 QTEST_MAIN(TestSongMakerDialog)

@@ -16,6 +16,7 @@
 #include "SettingsDialog.h"
 #include "SongMakerDialog.h"
 #include "maker/MakerEngine.h"
+#include "maker/SongSaver.h"
 #include "SmartAutoplayEnd.h"
 #include "update/Updater.h"
 #include "library/SongKeys.h"
@@ -667,8 +668,8 @@ void MainWindow::setSongMakerFolder(const QString& dataFolder)
     // Shown where the engine is installed, or where songs were made before
     // (to play, change and export them).
     const bool engine = maker::EngineSetup::load(maker::EngineSetup::defaultFolder(dataFolder), nullptr).has_value();
-    const bool songs = !QDir(QDir(dataFolder).filePath(QStringLiteral("My Karaoke Songs")))
-                            .entryList({QStringLiteral("*.fksproj")}, QDir::Files).isEmpty();
+    const bool songs = !dataFolder.isEmpty()
+                       && !maker::savedSongProjects(QDir(dataFolder).filePath(QStringLiteral("My Karaoke Songs"))).isEmpty();
     // Settings > Song Maker is offered where songs can be made (the engine
     // is installed) or were made before (to play, change and export them).
     m_songMakerAvailable = !dataFolder.isEmpty() && (engine || songs);

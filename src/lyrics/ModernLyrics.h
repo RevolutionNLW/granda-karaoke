@@ -97,6 +97,10 @@ QString sidecarPathFor(const QString& mp3Path);
 // Loads the sidecar for an MP3 when it is valid and made for that MP3's
 // audio. False with *why (for the log) otherwise; no sidecar at all is
 // false with an empty *why.
+// Reads a sidecar file, at most kMaxFileBytes (false with *why if larger or
+// unreadable).
+bool readSidecar(const QString& path, QByteArray* bytes, QString* why);
+
 bool loadFor(const QString& mp3Path, ModernLyrics* out, QString* why);
 
 } // namespace lyrics

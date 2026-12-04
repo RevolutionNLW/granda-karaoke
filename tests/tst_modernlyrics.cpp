@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
@@ -93,6 +94,7 @@ private slots:
     void countInDotsFollowTheBeats();
     void goldNeverRunsAhead();
     void crispAtEverySize();
+    void longWordsStayOnScreen();
 };
 
 void TestModernLyrics::roundTrip()
@@ -156,6 +158,21 @@ void TestModernLyrics::doubtfulFilesAreRefused()
                         r[QStringLiteral("audio")] = a;
                     }),
                     "fractional time"));
+    // Numbers far outside any time (converting them would be undefined).
+    for (const char* huge : {"1e300", "-1e300", "9.3e18", "-9.3e18"}) {
+        QByteArray json = serialize(m);
+        json.replace("\"durationMs\":60000", QByteArray("\"durationMs\":") + huge);
+        QVERIFY(refused(json, huge));
+        json = serialize(m);
+        json.replace("\"startMs\":10000", QByteArray("\"startMs\":") + huge);
+        QVERIFY(refused(json, huge));
+    }
+    // Without lines (or with lines of the wrong kind) the CD+G is better.
+    QVERIFY(refused(mutated(m, [](QJsonObject& r) { r.remove(QStringLiteral("lines")); }), "no lines"));
+    QVERIFY(refused(mutated(m, [](QJsonObject& r) { r[QStringLiteral("lines")] = QJsonObject(); }), "lines not a list"));
+    QVERIFY(refused(mutated(m, [](QJsonObject& r) { r[QStringLiteral("lines")] = QJsonArray(); }), "empty lines"));
+    QVERIFY(refused(mutated(m, [](QJsonObject& r) { r[QStringLiteral("countIns")] = 3; }), "count-ins not a list"));
+    QVERIFY(refused(mutated(m, [](QJsonObject& r) { r[QStringLiteral("audio")] = QStringLiteral("x"); }), "audio"));
 }
 
 void TestModernLyrics::sidecarIsFoundBesideTheMp3()
@@ -174,6 +191,19 @@ void TestModernLyrics::sidecarIsFoundBesideTheMp3()
     ModernLyrics out;
     QVERIFY(!loadFor(mp3, &out, &why));  // empty: refused, with a reason for the log
     QVERIFY(!why.isEmpty());
+    // The name in another letter case (on disks that tell them apart).
+    QVERIFY(QFile::rename(upper.fileName(), dir.filePath(QStringLiteral("BAND - SONG.fkslyrics"))));
+    QCOMPARE(QFileInfo(sidecarPathFor(mp3)).fileName().toLower(), QStringLiteral("band - song.fkslyrics"));
+    // Never more than the limit is read.
+    QFile big(sidecarPathFor(mp3));
+    QVERIFY(big.open(QIODevice::WriteOnly));
+    QVERIFY(big.write(QByteArray(int(kMaxFileBytes) + 100, ' ')) > kMaxFileBytes);
+    big.close();
+    QByteArray bytes;
+    QVERIFY(!readSidecar(big.fileName(), &bytes, &why));
+    QVERIFY(bytes.size() <= kMaxFileBytes + 1);
+    QVERIFY(!loadFor(mp3, &out, &why));
+    QVERIFY(why.contains(QStringLiteral("too large")));
 }
 
 void TestModernLyrics::mp3AudioIgnoresTags()
@@ -248,6 +278,30 @@ void TestModernLyrics::crispAtEverySize()
     const int doubled = goldPixels(render(m, 11100, {800, 450}, 2.0));
     QVERIFY2(doubled > single * 3, qPrintable(QStringLiteral("%1 vs %2").arg(single).arg(doubled)));
     QVERIFY(goldPixels(render(m, 1000)) > 50);  // title page: the artist in gold
+}
+
+void TestModernLyrics::longWordsStayOnScreen()
+{
+    ModernLyrics m = song();
+    m.lines[0] = line(10000, {QString(60, QLatin1Char('W'))}, 1000);
+    m.lines[1] = line(12000, {QStringLiteral("and"), QString(40, QLatin1Char('M')), QStringLiteral("more")});
+    for (const double scale : {0.8, 1.0, 1.25, 1.5}) {
+        const QSize size(int(1366 / scale), int(768 / scale));
+        const QImage image = render(m, 10500, size);
+        // Letters are drawn, and none touch the sides of the screen.
+        int lit = 0, edge = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                if (c.red() + c.green() + c.blue() > 400) {
+                    ++lit;
+                    edge += x < image.width() / 50 || x >= image.width() - image.width() / 50;
+                }
+            }
+        }
+        QVERIFY2(lit > 200, qPrintable(QString::number(scale)));
+        QCOMPARE(edge, 0);
+    }
 }
 
 QTEST_MAIN(TestModernLyrics)

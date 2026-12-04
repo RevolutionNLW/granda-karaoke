@@ -163,23 +163,42 @@ void paintLyrics(QPainter& p, const QRectF& area, const ModernLyrics& l, qint64 
         return;
     }
 
-    const QFont font = lyricFont(unit);
-    const QFontMetricsF metrics(font);
+    // Rows of the lines shown (at most five rows). Letters get smaller, for
+    // these lines only, when a word is too wide for the screen or one line
+    // needs more than five rows.
     const double maxWidth = area.width() * 0.88;
-    const double rowHeight = metrics.height() * 1.25;
-    // Rows of the lines shown (at most about five rows).
     struct Placed {
         int line;
         Row row;
     };
+    QFont font;
     QList<Placed> placed;
-    for (int i = state.firstLine; i < state.firstLine + state.lineCount; ++i) {
-        const QList<Row> rows = wrap(l.lines[i], metrics, maxWidth);
-        if (!placed.isEmpty() && placed.size() + rows.size() > 5)
+    double scale = 1.0;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        font = lyricFont(unit * scale);
+        const QFontMetricsF m(font);
+        placed.clear();
+        bool tooManyRows = false;
+        double widest = 0;
+        for (int i = state.firstLine; i < state.firstLine + state.lineCount; ++i) {
+            const QList<Row> rows = wrap(l.lines[i], m, maxWidth);
+            if (!placed.isEmpty() && placed.size() + rows.size() > 5)
+                break;
+            tooManyRows = tooManyRows || rows.size() > 5;
+            for (const Row& r : rows) {
+                widest = std::max(widest, r.width);
+                placed.append({i, r});
+            }
+        }
+        if ((widest <= maxWidth && !tooManyRows) || scale < 0.05)
             break;
-        for (const Row& r : rows)
-            placed.append({i, r});
+        scale *= widest > maxWidth ? std::min(0.9, maxWidth / widest * 0.98) : 0.85;
     }
+    if (placed.size() > 5)
+        placed.resize(5);
+    const QFontMetricsF metrics(font);
+    const double rowHeight = metrics.height() * 1.25;
+    p.setClipRect(area);
     const double blockHeight = placed.size() * rowHeight;
     double y = area.top() + (area.height() - blockHeight) / 2 + metrics.ascent() + (rowHeight - metrics.height()) / 2;
     const double space = metrics.horizontalAdvance(QLatin1Char(' '));

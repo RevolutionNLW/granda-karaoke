@@ -3,6 +3,7 @@
 // them: paired by the player, scanned into a library, lyrics decoded.
 // Synthetic audio and invented lyrics only.
 #include "KaraokePlayer.h"
+#include "LyricsView.h"
 #include "SongPair.h"
 #include "TestMedia.h"
 #include "cdg/CdgDecoder.h"
@@ -115,6 +116,9 @@ private slots:
     void macPackageCarriesEveryAudioComponent();
     void modernLyricsAreShownOrTheCdgIsUsed();
     void mp3DelayIsCoveredByTheLyricsOffset();
+    void addingModernLyricsNeverEndangersThePair();
+    void lastWordsGetTheWholeOffset();
+    void aNewSongsLyricsStartFromItsBeginning();
 };
 
 namespace {
@@ -728,6 +732,127 @@ void TestSongMakerExport::mp3DelayIsCoveredByTheLyricsOffset()
     qInfo("MP3 start-up delay: %.2f ms (lyrics offset %lld ms)", delayMs, static_cast<long long>(kMp3LyricsOffsetMs));
     QVERIFY2(delayMs <= double(kMp3LyricsOffsetMs), "lyrics would run ahead of the music");
     QVERIFY2(delayMs > double(kMp3LyricsOffsetMs) - 10, "lyrics would lag needlessly");
+}
+
+namespace {
+
+// A saved song with modern lyrics, for the export tests.
+struct MadeSong {
+    SavedSong saved;
+    QString modern;
+    ExportSong withLyrics;
+    ExportSong pairOnly;
+};
+
+MadeSong makeModernSong(const QString& work, const QString& data)
+{
+    const auto song = makeSong(QDir(work).filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
+                               QStringLiteral("Test Singers"), 6);
+    KaraokeProject project;
+    project.lyrics.title = song.title;
+    project.lyrics.artist = song.artist;
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("a little tune\nfor testing"));
+    project.lyrics.lines[0].startMs = 1000;
+    project.lyrics.lines[0].endMs = 2500;
+    project.lyrics.lines[1].startMs = 3000;
+    project.lyrics.lines[1].endMs = 4500;
+    MadeSong made;
+    QString error;
+    if (!saveNewSong(project, song.mp3Path, QDir(data).filePath(QStringLiteral("songs")), &made.saved, &error))
+        qFatal("save failed: %s", qPrintable(error));
+    made.modern = QFileInfo(made.saved.mp3Path).dir().filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"));
+    made.withLyrics = ExportSong{made.saved.mp3Path, made.saved.cdgPath, song.title, song.artist, made.modern};
+    made.pairOnly = ExportSong{made.saved.mp3Path, made.saved.cdgPath, song.title, song.artist, QString()};
+    return made;
+}
+
+} // namespace
+
+void TestSongMakerExport::addingModernLyricsNeverEndangersThePair()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    QTemporaryDir drive;
+    const MadeSong made = makeModernSong(work.path(), data.path());
+    // Exported before songs had modern lyrics; then retagged on the drive.
+    const ExportOutcome before = exportSongs({made.pairOnly}, drive.path()).value(0);
+    QCOMPARE(before.status, ExportOutcome::Status::Written);
+    const QByteArray retagged = id3v2Tag(QStringLiteral("Morning Lane (live)"), QStringLiteral("The Test Singers"))
+                                + mp3Audio(readAll(before.mp3Path));
+    QVERIFY(testmedia::writeFile(before.mp3Path, retagged));
+    const QByteArray cdg = readAll(before.cdgPath);
+    // Exporting again with the modern lyrics adds only them: the pair (and
+    // its new tags) stays exactly as it was, under the same name.
+    const ExportOutcome after = exportSongs({made.withLyrics}, drive.path()).value(0);
+    QCOMPARE(after.status, ExportOutcome::Status::Written);
+    QCOMPARE(after.mp3Path, before.mp3Path);
+    QCOMPARE(readAll(before.mp3Path), retagged);
+    QCOMPARE(readAll(before.cdgPath), cdg);
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files | QDir::Hidden).size(), 3);
+    lyrics::ModernLyrics loaded;
+    QString why;
+    QVERIFY2(lyrics::loadFor(before.mp3Path, &loaded, &why), qPrintable(why));
+    QCOMPARE(exportSongs({made.withLyrics}, drive.path()).value(0).status, ExportOutcome::Status::AlreadyThere);
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files | QDir::Hidden).size(), 3);
+#ifndef Q_OS_WIN
+    // When the lyrics cannot be added, the pair is untouched.
+    QTemporaryDir locked;
+    QCOMPARE(exportSongs({made.pairOnly}, locked.path()).value(0).status, ExportOutcome::Status::Written);
+    const QString lockedMp3 = locked.filePath(QStringLiteral("Test Singers - Morning Lane.mp3"));
+    const QByteArray mp3Bytes = readAll(lockedMp3);
+    QFile::setPermissions(locked.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    QCOMPARE(exportSongs({made.withLyrics}, locked.path()).value(0).status, ExportOutcome::Status::Failed);
+    QFile::setPermissions(locked.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    QCOMPARE(readAll(lockedMp3), mp3Bytes);
+    QVERIFY(resolveSongPair(lockedMp3).pair.isValid());
+    QCOMPARE(QDir(locked.path()).entryList(QDir::Files | QDir::Hidden).size(), 2);
+#endif
+}
+
+void TestSongMakerExport::lastWordsGetTheWholeOffset()
+{
+    KaraokeProject project;
+    project.lyrics.title = QStringLiteral("Morning Lane");
+    project.lyrics.artist = QStringLiteral("Test Singers");
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("all the way\nto the end"));
+    project.lyrics.lines[0].startMs = 3000;
+    project.lyrics.lines[0].endMs = 4000;
+    project.lyrics.lines[1].startMs = 5990;  // the whole line within the last 26 ms
+    project.lyrics.lines[1].endMs = 6000;
+    QString error;
+    QVERIFY2(completeTimes(project.lyrics, &error), qPrintable(error));
+    const SongLyrics played = forPlayback(project.lyrics);
+    for (int i = 0; i < played.lines.size(); ++i) {
+        QCOMPARE(played.lines[i].startMs, project.lyrics.lines[i].startMs + kMp3LyricsOffsetMs);
+        QCOMPARE(played.lines[i].endMs, project.lyrics.lines[i].endMs + kMp3LyricsOffsetMs);
+        for (int w = 0; w < played.lines[i].words.size(); ++w)
+            QCOMPARE(played.lines[i].words[w].endMs, project.lyrics.lines[i].words[w].endMs + kMp3LyricsOffsetMs);
+    }
+    // Both kinds of lyrics are written from it, and are sound.
+    lyrics::ModernLyrics parsed;
+    QVERIFY2(lyrics::parse(lyrics::serialize(modernLyricsFor(project, QByteArray(32, '\x01'), QStringLiteral("a.mp3"))),
+                           &parsed, &error),
+             qPrintable(error));
+    QCOMPARE(parsed.lines.last().endMs, 6000 + kMp3LyricsOffsetMs);
+    const QByteArray cdg = cdgFor(project);
+    cdg::CdgDecoder decoder;
+    decoder.setData(std::vector<std::uint8_t>(cdg.begin(), cdg.end()));
+    QCOMPARE(decoder.trailingBytes(), 0);
+}
+
+void TestSongMakerExport::aNewSongsLyricsStartFromItsBeginning()
+{
+    auto first = std::make_shared<lyrics::ModernLyrics>();
+    auto second = std::make_shared<lyrics::ModernLyrics>();
+    LyricsView view;
+    view.setModernLyrics(first);
+    view.setPosition(120000);
+    view.setModernLyrics(second);  // the next song, before its audio has moved
+    QCOMPARE(view.positionMs(), qint64(0));
+    view.setModernLyrics(nullptr);
+    QCOMPARE(view.positionMs(), qint64(0));
 }
 
 QTEST_MAIN(TestSongMakerExport)

@@ -22,6 +22,7 @@ public:
     void setModernLyrics(std::shared_ptr<const lyrics::ModernLyrics> lyrics);
     void setPosition(qint64 positionMs);
     bool showsModernLyrics() const { return m_modern != nullptr; }
+    qint64 positionMs() const { return m_positionMs; }
 
 signals:
     void controlsRequested();

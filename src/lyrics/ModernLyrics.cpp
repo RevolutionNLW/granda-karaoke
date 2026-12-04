@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <cmath>
+
 namespace lyrics {
 
 namespace {
@@ -26,7 +28,8 @@ bool timeIn(const QJsonValue& v, qint64 low, qint64 high, qint64* out)
     if (!v.isDouble())
         return false;
     const double d = v.toDouble();
-    if (d != static_cast<double>(static_cast<qint64>(d)) || d < double(low) || d > double(high))
+    // Range first: converting a number outside qint64 is undefined.
+    if (!std::isfinite(d) || d < double(low) || d > double(high) || std::trunc(d) != d)
         return false;
     *out = static_cast<qint64>(d);
     return true;
@@ -71,7 +74,7 @@ QString sidecarPathFor(const QString& mp3Path)
     // Any letter case of the extension (and, on case-sensitive disks, of the name).
     for (const QString& name : dir.entryList({base + QStringLiteral(".*")}, QDir::Files)) {
         if (QFileInfo(name).suffix().compare(QStringLiteral("fkslyrics"), Qt::CaseInsensitive) == 0
-            && QFileInfo(name).completeBaseName() == base)
+            && QFileInfo(name).completeBaseName().compare(base, Qt::CaseInsensitive) == 0)
             return dir.filePath(name);
     }
     return {};
@@ -103,6 +106,18 @@ bool parse(const QByteArray& json, ModernLyrics* out, QString* error)
     l.title = root.value(QStringLiteral("title")).toString().left(300);
     l.artist = root.value(QStringLiteral("artist")).toString().left(300);
     l.style = root.value(QStringLiteral("display")).toObject().value(QStringLiteral("style")).toString(l.style).left(40);
+    // The parts every file must have, of the right kind (a file without
+    // lines would hide a good CD+G behind a blank screen).
+    if (!root.value(QStringLiteral("audio")).isObject() || !root.value(QStringLiteral("lines")).isArray()
+        || root.value(QStringLiteral("lines")).toArray().isEmpty())
+        return fail(QStringLiteral("incomplete"));
+    for (const char* optional : {"sections", "countIns"}) {
+        const QJsonValue v = root.value(QLatin1String(optional));
+        if (!v.isUndefined() && !v.isArray())
+            return fail(QStringLiteral("incomplete"));
+    }
+    if (!root.value(QStringLiteral("timing")).isUndefined() && !root.value(QStringLiteral("timing")).isObject())
+        return fail(QStringLiteral("incomplete"));
     const QJsonObject audio = root.value(QStringLiteral("audio")).toObject();
     l.audioFile = audio.value(QStringLiteral("file")).toString().left(500);
     if (!timeIn(audio.value(QStringLiteral("durationMs")), 1, kMaxDurationMs, &l.durationMs))
@@ -262,6 +277,29 @@ QByteArray serialize(const ModernLyrics& l)
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 
+bool readSidecar(const QString& path, QByteArray* bytes, QString* why)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (why)
+            *why = QStringLiteral("cannot be read");
+        return false;
+    }
+    // Never more than the limit, even if the file grows while it is read.
+    *bytes = file.read(kMaxFileBytes + 1);
+    if (file.error() != QFileDevice::NoError) {
+        if (why)
+            *why = QStringLiteral("cannot be read");
+        return false;
+    }
+    if (bytes->size() > kMaxFileBytes) {
+        if (why)
+            *why = QStringLiteral("too large");
+        return false;
+    }
+    return true;
+}
+
 bool loadFor(const QString& mp3Path, ModernLyrics* out, QString* why)
 {
     if (why)
@@ -274,14 +312,12 @@ bool loadFor(const QString& mp3Path, ModernLyrics* out, QString* why)
             *why = QStringLiteral("%1: %2").arg(QFileInfo(path).fileName(), reason);
         return false;
     };
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return fail(QStringLiteral("cannot be read"));
-    if (file.size() > kMaxFileBytes)
-        return fail(QStringLiteral("too large"));
-    ModernLyrics parsed;
+    QByteArray bytes;
     QString error;
-    if (!parse(file.readAll(), &parsed, &error))
+    if (!readSidecar(path, &bytes, &error))
+        return fail(error);
+    ModernLyrics parsed;
+    if (!parse(bytes, &parsed, &error))
         return fail(error);
     if (mp3AudioSha256(mp3Path) != parsed.audioSha256)
         return fail(QStringLiteral("made for different audio"));

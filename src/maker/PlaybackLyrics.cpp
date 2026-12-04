@@ -8,14 +8,13 @@ namespace maker {
 
 SongLyrics forPlayback(const SongLyrics& lyrics)
 {
+    // Every time moves by the whole offset, the last words too: the MP3's
+    // audio (and so its end) comes that much later as well.
     SongLyrics out = lyrics;
-    const qint64 end = std::max<qint64>(1, lyrics.durationMs);
-    const auto shift = [end](qint64 t) { return t < 0 ? t : std::min(end, t + kMp3LyricsOffsetMs); };
+    const auto shift = [](qint64 t) { return t < 0 ? t : t + kMp3LyricsOffsetMs; };
     for (LyricLine& line : out.lines) {
         line.startMs = shift(line.startMs);
         line.endMs = shift(line.endMs);
-        if (line.endMs <= line.startMs)
-            line.startMs = std::max<qint64>(0, line.endMs - 1);
         for (TimedWord& w : line.words) {
             w.startMs = std::clamp(shift(w.startMs), line.startMs, line.endMs);
             w.endMs = std::clamp(shift(w.endMs), w.startMs, line.endMs);

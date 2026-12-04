@@ -39,8 +39,11 @@ struct ExportOutcome {
     QString detail;   // plain words for Failed (and a note for renamed copies)
 };
 
-// Writes each song into `folder`. A pair with the same name and the same
-// content is left as it is (AlreadyThere); a different song with the same
+// Writes each song into `folder`. A song with the same name and the same
+// content (for the MP3: the same audio; tags changed since are kept) is left
+// as it is (AlreadyThere), and a part of it that is missing (such as modern
+// lyrics for a song exported before) is added without touching the rest:
+// an export never replaces or removes a file. A different song with the same
 // name gets " (2)", " (3)", ... Each song is written to temporary files,
 // checked (the MP3's tags read back, the CD+G decoded, the modern lyrics
 // matched to the MP3's audio), and only then given its name, so a failed or
