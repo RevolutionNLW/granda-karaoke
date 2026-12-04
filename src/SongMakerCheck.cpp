@@ -202,15 +202,23 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
 
     // Export, and check the pair as Frankie's laptop will meet it.
     QDir().mkpath(exportFolder);
-    const maker::ExportOutcome out = maker::exportSongs({maker::ExportSong{saved.mp3Path, saved.cdgPath,
-                                                                           loaded.lyrics.title, loaded.lyrics.artist}},
-                                                        exportFolder)
-                                         .value(0);
+    const QString savedModern = QFileInfo(saved.mp3Path).dir().filePath(
+        QFileInfo(saved.mp3Path).completeBaseName() + QStringLiteral(".fkslyrics"));
+    const maker::ExportOutcome out =
+        maker::exportSongs({maker::ExportSong{saved.mp3Path, saved.cdgPath, loaded.lyrics.title,
+                                              loaded.lyrics.artist, savedModern}},
+                           exportFolder)
+            .value(0);
     report.check(out.status != maker::ExportOutcome::Status::Failed, QStringLiteral("Exported for Frankie's laptop"),
                  out.status == maker::ExportOutcome::Status::Failed ? out.detail : out.mp3Path);
     if (out.status == maker::ExportOutcome::Status::Failed)
         return 1;
     const SongPairResult pair = resolveSongPair(out.mp3Path);
+    lyrics::ModernLyrics modern;
+    QString modernWhy;
+    report.check(lyrics::loadFor(out.mp3Path, &modern, &modernWhy) && modern.lines.size() == loaded.lyrics.lines.size(),
+                 QStringLiteral("Exported modern lyrics (.fkslyrics) match the MP3"),
+                 modernWhy.isEmpty() ? QStringLiteral("%1 lines").arg(modern.lines.size()) : modernWhy);
     report.check(pair.pair.isValid(), QStringLiteral("Exported MP3 and CD+G pair up"), pair.error);
     const Id3Tags tags = readId3Tags(out.mp3Path);
     report.check(tags.title == loaded.lyrics.title && tags.artist == loaded.lyrics.artist,
@@ -234,6 +242,7 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         player.setTempoPercent(90);
         player.play();
         const bool plays = loadedPair && waitFor([&player] { return player.positionMs() >= 3000; }, 15000);
+        report.check(player.modernLyrics() != nullptr, QStringLiteral("The player shows the modern lyrics"));
         report.check(plays && failure.isEmpty() && player.decoder().packetsApplied() > 0,
                      QStringLiteral("Exported song plays with Key +2 and Tempo 90% and its lyrics follow"),
                      failure.isEmpty() ? QStringLiteral("position %1 ms").arg(player.positionMs()) : failure);

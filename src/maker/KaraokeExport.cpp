@@ -1,8 +1,10 @@
 #include "maker/KaraokeExport.h"
 
 #include "cdg/CdgDecoder.h"
+#include "lyrics/ModernLyrics.h"
 #include "library/Id3Reader.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -32,12 +34,6 @@ void appendFrame(QByteArray& tag, const char id[4], const QString& text)
     tag.append(char(0));
     tag.append(char(0));
     tag.append(body);
-}
-
-quint32 syncsafe(const QByteArray& b, int at)
-{
-    return (quint32(uchar(b[at]) & 0x7F) << 21) | (quint32(uchar(b[at + 1]) & 0x7F) << 14)
-           | (quint32(uchar(b[at + 2]) & 0x7F) << 7) | quint32(uchar(b[at + 3]) & 0x7F);
 }
 
 bool sameContent(const QString& path, const QByteArray& bytes)
@@ -78,20 +74,7 @@ QByteArray id3v2Tag(const QString& title, const QString& artist)
 
 QByteArray mp3Audio(const QByteArray& file)
 {
-    qsizetype start = 0;
-    // Possibly several ID3v2 tags in a row.
-    while (file.size() - start >= 10 && file.mid(start, 3) == "ID3") {
-        const bool footer = uchar(file[start + 5]) & 0x10;
-        start += 10 + qsizetype(syncsafe(file, int(start + 6))) + (footer ? 10 : 0);
-    }
-    if (file.size() - start < 10 && file.mid(start, 3) == "ID3")
-        return {};  // a tag cut short: no audio
-    qsizetype end = file.size();
-    if (end - start >= 128 && file.mid(end - 128, 3) == "TAG")
-        end -= 128;
-    if (start >= end)
-        return {};
-    return file.mid(start, end - start);
+    return lyrics::mpegAudioPayload(file);
 }
 
 QString songFileBase(const QString& artist, const QString& title)
@@ -165,6 +148,22 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
             continue;
         }
         const QByteArray mp3 = id3v2Tag(song.title, song.artist) + audio;
+        // Modern lyrics go only with the audio they were made for.
+        QByteArray modern;
+        if (!song.lyricsPath.isEmpty()) {
+            QFile modernIn(song.lyricsPath);
+            lyrics::ModernLyrics parsed;
+            QString why;
+            if (!modernIn.open(QIODevice::ReadOnly) || modernIn.size() > lyrics::kMaxFileBytes
+                || !lyrics::parse(modern = modernIn.readAll(), &parsed, &why)) {
+                failed(QStringLiteral("the song's modern lyrics are damaged (%1)").arg(why));
+                continue;
+            }
+            if (parsed.audioSha256 != QCryptographicHash::hash(audio, QCryptographicHash::Sha256)) {
+                failed(QStringLiteral("the song's modern lyrics were made for other audio"));
+                continue;
+            }
+        }
 
         // A free name: the same song already there is left alone.
         const QString base = songFileBase(song.artist, song.title);
@@ -173,13 +172,17 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
             const QString name = n == 1 ? base : QStringLiteral("%1 (%2)").arg(base).arg(n);
             const QString mp3Path = dir.filePath(name + QStringLiteral(".mp3"));
             const QString cdgPath = dir.filePath(name + QStringLiteral(".cdg"));
+            const QString modernPath = dir.filePath(name + QStringLiteral(".fkslyrics"));
             if (takenThisRun.contains(name.toCaseFolded()))
                 continue;
             const bool mp3There = QFileInfo::exists(mp3Path);
             const bool cdgThere = QFileInfo::exists(cdgPath);
+            const bool modernThere = QFileInfo::exists(modernPath);
             const bool mp3Ours = mp3There && sameContent(mp3Path, mp3);
             const bool cdgOurs = cdgThere && sameContent(cdgPath, cdg);
-            if (mp3Ours && cdgOurs) {
+            // (A song exported without modern lyrics has none beside it.)
+            const bool modernOurs = modern.isEmpty() ? !modernThere : modernThere && sameContent(modernPath, modern);
+            if (mp3Ours && cdgOurs && modernOurs) {
                 out.status = ExportOutcome::Status::AlreadyThere;
                 out.mp3Path = mp3Path;
                 out.cdgPath = cdgPath;
@@ -188,7 +191,7 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
             }
             // Free, or half of this very song (an export stopped between its
             // two renames): the missing half is added.
-            if ((!mp3There || mp3Ours) && (!cdgThere || cdgOurs))
+            if ((!mp3There || mp3Ours) && (!cdgThere || cdgOurs) && (!modernThere || (modernOurs && !modern.isEmpty())))
                 chosen = name;
         }
         if (chosen.isEmpty()) {
@@ -202,20 +205,24 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
         }
         const QString mp3Path = dir.filePath(chosen + QStringLiteral(".mp3"));
         const QString cdgPath = dir.filePath(chosen + QStringLiteral(".cdg"));
+        const QString modernPath = dir.filePath(chosen + QStringLiteral(".fkslyrics"));
         const QString mp3Temp = dir.filePath(QStringLiteral(".%1.mp3.partial").arg(chosen));
         const QString cdgTemp = dir.filePath(QStringLiteral(".%1.cdg.partial").arg(chosen));
+        const QString modernTemp = dir.filePath(QStringLiteral(".%1.fkslyrics.partial").arg(chosen));
         const auto cleanUp = [&] {
             QFile::remove(mp3Temp);
             QFile::remove(cdgTemp);
+            QFile::remove(modernTemp);
         };
-        if (!writeFile(mp3Temp, mp3) || !writeFile(cdgTemp, cdg)) {
+        if (!writeFile(mp3Temp, mp3) || !writeFile(cdgTemp, cdg) || (!modern.isEmpty() && !writeFile(modernTemp, modern))) {
             cleanUp();
             failed(QStringLiteral("the song could not be written (is the drive full or read-only?)"));
             continue;
         }
         // Read back what was written before giving it its name.
         const Id3Tags tags = readId3Tags(mp3Temp);
-        if (!sameContent(mp3Temp, mp3) || !sameContent(cdgTemp, cdg) || tags.title != song.title
+        if (!sameContent(mp3Temp, mp3) || !sameContent(cdgTemp, cdg)
+            || (!modern.isEmpty() && !sameContent(modernTemp, modern)) || tags.title != song.title
             || tags.artist != song.artist) {
             cleanUp();
             failed(QStringLiteral("the copy on the drive did not match; nothing was kept"));
@@ -231,9 +238,20 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
             failed(QStringLiteral("the song could not be given its name"));
             continue;
         }
+        if (!modern.isEmpty()) {
+            QFile::remove(modernPath);
+            if (!QFile::rename(modernTemp, modernPath)) {
+                QFile::remove(cdgPath);
+                cleanUp();
+                failed(QStringLiteral("the song could not be given its name"));
+                continue;
+            }
+        }
         QFile::remove(mp3Path);
         if (!QFile::rename(mp3Temp, mp3Path)) {
             QFile::remove(cdgPath);
+            if (!modern.isEmpty())
+                QFile::remove(modernPath);
             cleanUp();
             failed(QStringLiteral("the song could not be given its name"));
             continue;

@@ -13,6 +13,8 @@
 #include "maker/KaraokeExport.h"
 #include "maker/SongLyrics.h"
 #include "maker/SongSaver.h"
+#include "maker/PlaybackLyrics.h"
+#include "lyrics/ModernLyrics.h"
 
 #include <QDir>
 #include <QSet>
@@ -111,6 +113,8 @@ private slots:
     void conversionCanBeStoppedAndFailsCleanly();
     void everyOfferedFormatIsRead();
     void macPackageCarriesEveryAudioComponent();
+    void modernLyricsAreShownOrTheCdgIsUsed();
+    void mp3DelayIsCoveredByTheLyricsOffset();
 };
 
 namespace {
@@ -600,6 +604,130 @@ void TestSongMakerExport::macPackageCarriesEveryAudioComponent()
             notCarried << QStringLiteral("plugin %1").arg(plugin);
     }
     QVERIFY2(notCarried.isEmpty(), qPrintable(notCarried.join(QStringLiteral(", "))));
+}
+
+void TestSongMakerExport::modernLyricsAreShownOrTheCdgIsUsed()
+{
+    // A made song saved and exported with its modern lyrics; the player
+    // uses them only when they are sound and made for this very MP3.
+    QTemporaryDir work;
+    QTemporaryDir data;
+    QTemporaryDir drive;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
+                               QStringLiteral("Test Singers"), 6);
+    KaraokeProject project;
+    project.lyrics.title = song.title;
+    project.lyrics.artist = song.artist;
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("a little tune\nfor testing"));
+    project.lyrics.lines[0].startMs = 1000;
+    project.lyrics.lines[0].endMs = 2500;
+    project.lyrics.lines[1].startMs = 3000;
+    project.lyrics.lines[1].endMs = 4500;
+    SavedSong saved;
+    QString error;
+    QVERIFY2(saveNewSong(project, song.mp3Path, data.filePath(QStringLiteral("songs")), &saved, &error), qPrintable(error));
+    const QString savedModern = QFileInfo(saved.mp3Path).dir().filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"));
+    QVERIFY(QFile::exists(savedModern));
+    const ExportOutcome out = exportSongs({ExportSong{saved.mp3Path, saved.cdgPath, song.title, song.artist, savedModern}},
+                                          drive.path()).value(0);
+    QCOMPARE(out.status, ExportOutcome::Status::Written);
+    const QString modernPath = drive.filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"));
+    QVERIFY(QFile::exists(modernPath));
+
+    const auto load = [](const QString& mp3) {
+        auto player = std::make_unique<KaraokePlayer>(nullptr, QStringLiteral("fakesink"));
+        if (!player->load(resolveSongPair(mp3).pair))
+            qFatal("song did not load");
+        return player;
+    };
+    {
+        auto player = load(out.mp3Path);
+        QVERIFY(player->modernLyrics());
+        QCOMPARE(player->modernLyrics()->lines.size(), 2);
+        // Times as the player meets them: moved later by the MP3's delay.
+        QCOMPARE(player->modernLyrics()->lines[0].startMs, 1000 + kMp3LyricsOffsetMs);
+        player->setKeySemitones(-1);
+        player->setTempoPercent(110);
+        player->play();
+        QTRY_VERIFY_WITH_TIMEOUT(player->positionMs() > 1500, 5000);
+        QVERIFY(player->decoder().packetsApplied() > 0);  // the CD+G keeps running underneath
+        player->stop();
+    }
+    const QByteArray good = readAll(modernPath);
+    const auto withSidecar = [&](const QByteArray& bytes) {
+        QFile f(modernPath);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size())
+            qFatal("cannot write sidecar");
+    };
+    // Damaged, newer, or made for other audio: the CD+G, exactly as before.
+    QByteArray newer = good;
+    newer.replace("\"version\":1", "\"version\":2");
+    QByteArray otherAudio = good;
+    lyrics::ModernLyrics parsed;
+    QVERIFY(lyrics::parse(good, &parsed, &error));
+    parsed.audioSha256 = QByteArray(32, '\x42');
+    otherAudio = lyrics::serialize(parsed);
+    for (const QByteArray& bad : {QByteArray("{broken"), newer, otherAudio}) {
+        withSidecar(bad);
+        auto player = load(out.mp3Path);
+        QVERIFY(!player->modernLyrics());
+        player->play();
+        QTRY_VERIFY_WITH_TIMEOUT(player->positionMs() > 500, 5000);
+        QVERIFY(player->decoder().packetsApplied() > 0);
+        player->stop();
+    }
+    // No sidecar at all: exactly as before.
+    QFile::remove(modernPath);
+    QVERIFY(!load(out.mp3Path)->modernLyrics());
+    // Retagging the MP3 (as the export does) keeps the audio fingerprint.
+    QCOMPARE(lyrics::mp3AudioSha256(out.mp3Path), lyrics::mp3AudioSha256(saved.mp3Path));
+}
+
+void TestSongMakerExport::mp3DelayIsCoveredByTheLyricsOffset()
+{
+    // A click at exactly 1.000 s, made into an MP3 the way the Song Maker
+    // does, then decoded the way the player does: the click arrives later;
+    // the lyrics offset must cover that, so lyrics never run ahead.
+    QTemporaryDir dir;
+    const QString wav = dir.filePath(QStringLiteral("click.wav"));
+    {
+        const int rate = 44100;
+        QByteArray pcm(4 * rate * 4, '\0');
+        for (int i = rate; i < rate + 200; ++i) {
+            qToLittleEndian<qint16>(26000, pcm.data() + i * 4);
+            qToLittleEndian<qint16>(26000, pcm.data() + i * 4 + 2);
+        }
+        QByteArray header("RIFF");
+        const auto le32 = [&header](quint32 v) { char b[4]; qToLittleEndian(v, b); header.append(b, 4); };
+        const auto le16 = [&header](quint16 v) { char b[2]; qToLittleEndian(v, b); header.append(b, 2); };
+        le32(quint32(36 + pcm.size()));
+        header.append("WAVEfmt ");
+        le32(16); le16(1); le16(2); le32(rate); le32(rate * 4); le16(4); le16(16);
+        header.append("data");
+        le32(quint32(pcm.size()));
+        QVERIFY(testmedia::writeFile(wav, header + pcm));
+    }
+    QString error;
+    const QString mp3 = dir.filePath(QStringLiteral("click.mp3"));
+    QVERIFY2(convertAudio(wav, mp3, AudioTarget::Mp3, &error), qPrintable(error));
+    const QString decoded = dir.filePath(QStringLiteral("decoded.wav"));
+    QVERIFY2(convertAudio(mp3, decoded, AudioTarget::Wav44kStereo, &error), qPrintable(error));
+    const QByteArray bytes = readAll(decoded);
+    const qsizetype data = bytes.indexOf("data") + 8;
+    QVERIFY(data > 8);
+    qint64 clickSample = -1;
+    for (qsizetype i = data; i + 4 <= bytes.size(); i += 4) {
+        if (qAbs(qFromLittleEndian<qint16>(bytes.constData() + i)) > 12000) {
+            clickSample = (i - data) / 4;
+            break;
+        }
+    }
+    QVERIFY(clickSample > 0);
+    const double delayMs = clickSample * 1000.0 / 44100 - 1000.0;
+    qInfo("MP3 start-up delay: %.2f ms (lyrics offset %lld ms)", delayMs, static_cast<long long>(kMp3LyricsOffsetMs));
+    QVERIFY2(delayMs <= double(kMp3LyricsOffsetMs), "lyrics would run ahead of the music");
+    QVERIFY2(delayMs > double(kMp3LyricsOffsetMs) - 10, "lyrics would lag needlessly");
 }
 
 QTEST_MAIN(TestSongMakerExport)

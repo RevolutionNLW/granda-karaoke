@@ -3,6 +3,7 @@
 #include "SongPair.h"
 #include "SongSettings.h"
 #include "cdg/CdgDecoder.h"
+#include "lyrics/ModernLyrics.h"
 
 #include <QElapsedTimer>
 #include <QImage>
@@ -10,6 +11,8 @@
 #include <QObject>
 #include <QString>
 #include <QTimer>
+
+#include <memory>
 
 typedef struct _GstElement GstElement;
 typedef struct _GstMessage GstMessage;
@@ -72,6 +75,9 @@ public:
     int volumePercent() const { return m_volumePercent; }
 
     State state() const { return m_state; }
+    // The loaded song's modern lyrics when its sidecar is valid and made for
+    // its MP3; null otherwise (the CD+G is used, exactly as before).
+    std::shared_ptr<const lyrics::ModernLyrics> modernLyrics() const { return m_modernLyrics; }
     bool hasSong() const { return m_song.isValid(); }
     const SongPair& song() const { return m_song; }
     qint64 positionMs() const { return m_positionMs; }
@@ -95,6 +101,8 @@ signals:
     // A user-facing description of a failure. Details are in the log.
     void errorOccurred(const QString& message);
     void settingsChanged(int keySemitones, int tempoPercent);
+    // The song's modern lyrics (its .fkslyrics), or null: the CD+G is shown.
+    void modernLyricsChanged(std::shared_ptr<const lyrics::ModernLyrics> lyrics);
 
 protected:
     // Borrowed pipeline for deterministic bus regression tests; never unref it.
@@ -139,6 +147,7 @@ private:
     QTimer m_timer;
     SongPair m_song;
     cdg::CdgDecoder m_decoder;
+    std::shared_ptr<const lyrics::ModernLyrics> m_modernLyrics;
     State m_state = State::Empty;
     qint64 m_positionMs = 0;
     qint64 m_durationMs = 0;

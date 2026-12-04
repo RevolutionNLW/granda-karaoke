@@ -6,6 +6,8 @@
 #include "maker/KaraokeExport.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
+#include "maker/PlaybackLyrics.h"
+#include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
 #include "ui/Theme.h"
 
@@ -405,8 +407,11 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
             continue;
         }
         const QDir dir = QFileInfo(path).dir();
+        const QString modern = dir.filePath(QFileInfo(project.instrumentalFile).completeBaseName()
+                                            + QStringLiteral(".fkslyrics"));
         songs.append(ExportSong{dir.filePath(project.instrumentalFile), dir.filePath(project.lyricsFile),
-                                project.lyrics.title, project.lyrics.artist});
+                                project.lyrics.title, project.lyrics.artist,
+                                QFileInfo::exists(modern) ? modern : QString()});
     }
     int written = 0;
     int already = 0;
@@ -839,11 +844,18 @@ void SongMakerDialog::previewCurrent()
                                ? QFileInfo(m_projectPath).dir().filePath(m_project.instrumentalFile)
                                : QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3"));
     QFile::remove(mp3);
-    const std::vector<std::uint8_t> cdg = writeCdgLyrics(lyrics);
-    QSaveFile cdgFile(QDir(folder).filePath(QStringLiteral("preview.cdg")));
-    if (!QFile::copy(source, mp3) || !cdgFile.open(QIODevice::WriteOnly)
-        || cdgFile.write(reinterpret_cast<const char*>(cdg.data()), qint64(cdg.size())) != qint64(cdg.size())
-        || !cdgFile.commit()) {
+    // Exactly what will be saved and exported: the CD+G and the modern
+    // lyrics, with the MP3's start-up delay allowed for.
+    KaraokeProject preview = m_project;
+    preview.lyrics = lyrics;
+    const QByteArray cdg = cdgFor(preview);
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QSaveFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+    };
+    if (!QFile::copy(source, mp3) || !write(QDir(folder).filePath(QStringLiteral("preview.cdg")), cdg)
+        || !write(QDir(folder).filePath(QStringLiteral("preview.fkslyrics")),
+                  lyrics::serialize(modernLyricsFor(preview, lyrics::mp3AudioSha256(mp3), QStringLiteral("preview.mp3"))))) {
         setStatus(QStringLiteral("The song could not be prepared for playing."), true);
         return;
     }

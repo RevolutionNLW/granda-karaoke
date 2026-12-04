@@ -28,6 +28,7 @@ struct ExportSong {
     QString cdgPath;  // its CD+G
     QString title;
     QString artist;
+    QString lyricsPath;  // its modern lyrics (.fkslyrics), if any: copied when made for this MP3
 };
 
 struct ExportOutcome {
@@ -40,11 +41,13 @@ struct ExportOutcome {
 
 // Writes each song into `folder`. A pair with the same name and the same
 // content is left as it is (AlreadyThere); a different song with the same
-// name gets " (2)", " (3)", ... Each pair is written to temporary files,
-// checked (the MP3's tags read back, the CD+G decoded), and only then given
-// its name, so a failed or
-// interrupted export never leaves a half-written song behind. Nothing else
-// in `folder` is touched.
+// name gets " (2)", " (3)", ... Each song is written to temporary files,
+// checked (the MP3's tags read back, the CD+G decoded, the modern lyrics
+// matched to the MP3's audio), and only then given its name, so a failed or
+// interrupted export never leaves a half-written song behind. The modern
+// lyrics ("Artist - Title.fkslyrics") go with the pair when the song has
+// them; the MP3 + CD+G still play on their own. Nothing else in `folder` is
+// touched.
 QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& folder);
 
 } // namespace maker

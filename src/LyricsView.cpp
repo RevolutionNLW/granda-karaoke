@@ -1,5 +1,7 @@
 #include "LyricsView.h"
 
+#include "lyrics/LyricsPainter.h"
+
 #include <QMouseEvent>
 #include <QPainter>
 
@@ -18,9 +20,29 @@ void LyricsView::setFrame(const QImage& frame)
         update();
 }
 
+void LyricsView::setModernLyrics(std::shared_ptr<const lyrics::ModernLyrics> lyrics)
+{
+    m_modern = std::move(lyrics);
+    if (isVisible())
+        update();
+}
+
+void LyricsView::setPosition(qint64 positionMs)
+{
+    if (positionMs == m_positionMs)
+        return;
+    m_positionMs = positionMs;
+    if (m_modern && isVisible())
+        update();
+}
+
 void LyricsView::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
+    if (m_modern) {
+        lyrics::paintLyrics(painter, QRectF(rect()), *m_modern, m_positionMs);
+        return;
+    }
     painter.fillRect(rect(), Qt::black);
     if (m_frame.isNull())
         return;

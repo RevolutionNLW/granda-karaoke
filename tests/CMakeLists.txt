@@ -23,6 +23,7 @@ endfunction()
 
 fks_add_test(tst_cdgdecoder LIBS fks_cdg)
 fks_add_test(tst_cdgencoder LIBS fks_cdg)
+fks_add_test(tst_modernlyrics LIBS fks_lyrics ENV "QT_QPA_PLATFORM=offscreen")
 fks_add_test(tst_songmaker LIBS fks_maker ENV "QT_QPA_PLATFORM=offscreen")
 target_compile_definitions(tst_songmaker PRIVATE FKS_MAKER_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/maker")
 fks_add_test(tst_songmakerexport LIBS fks_core fks_maker ENV "QT_QPA_PLATFORM=offscreen")

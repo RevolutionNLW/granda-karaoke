@@ -1,7 +1,12 @@
 #pragma once
 
 #include <QImage>
+#include "lyrics/ModernLyrics.h"
+
+#include <QImage>
 #include <QWidget>
+
+#include <memory>
 
 // Child page displaying CDG lyrics; page selection never affects playback.
 class LyricsView : public QWidget {
@@ -12,6 +17,11 @@ public:
 
     void setFrame(const QImage& frame);
     const QImage& frame() const { return m_frame; }
+    // Modern lyrics, painted at the window's own resolution from the audio
+    // position (the same clock as the CD+G); null: the CD+G frame is shown.
+    void setModernLyrics(std::shared_ptr<const lyrics::ModernLyrics> lyrics);
+    void setPosition(qint64 positionMs);
+    bool showsModernLyrics() const { return m_modern != nullptr; }
 
 signals:
     void controlsRequested();
@@ -22,4 +32,6 @@ protected:
 
 private:
     QImage m_frame;
+    std::shared_ptr<const lyrics::ModernLyrics> m_modern;
+    qint64 m_positionMs = 0;
 };

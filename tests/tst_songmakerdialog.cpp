@@ -8,6 +8,7 @@
 #include "SongPair.h"
 #include "TestMedia.h"
 #include "maker/KaraokeProject.h"
+#include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
 
 #include <QApplication>
@@ -219,6 +220,11 @@ void TestSongMakerDialog::playItUsesTheMainPlayer()
     QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);
     QCOMPARE(m_previews.size(), 1);
     QVERIFY2(resolveSongPair(m_previews.first()).pair.isValid(), qPrintable(m_previews.first()));
+    // The preview carries the modern lyrics, made for the previewed MP3.
+    lyrics::ModernLyrics modern;
+    QString why;
+    QVERIFY2(lyrics::loadFor(m_previews.first(), &modern, &why), qPrintable(why));
+    QCOMPARE(modern.lines.size(), 1);
     QVERIFY(m_dialog->statusLabel()->text().isEmpty());
 }
 
@@ -261,7 +267,9 @@ void TestSongMakerDialog::severalSongsAreExported()
     QVERIFY(QFile::exists(drive.filePath(QStringLiteral("Test Band - Second.cdg"))));
     summary = m_dialog->exportTo(projects, drive.path());
     QVERIFY2(summary.contains(QStringLiteral("already there")), qPrintable(summary));
-    QCOMPARE(QDir(drive.path()).entryList(QDir::Files).size(), 4);
+    // Three matching files per song: MP3, CD+G and the modern lyrics.
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files).size(), 6);
+    QVERIFY(QFile::exists(drive.filePath(QStringLiteral("Test Band - First.fkslyrics"))));
 }
 
 void TestSongMakerDialog::cancellingKeepsNothing()

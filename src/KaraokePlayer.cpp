@@ -355,6 +355,10 @@ bool KaraokePlayer::load(const SongPair& pair)
     }
     m_timer.stop();
     m_song = {};
+    if (m_modernLyrics) {
+        m_modernLyrics.reset();
+        emit modernLyricsChanged(nullptr);
+    }
     m_positionMs = 0;
     m_durationMs = 0;
     m_skippedWarningLogged = false;
@@ -389,6 +393,20 @@ bool KaraokePlayer::load(const SongPair& pair)
     g_object_set(m_pipeline, "uri", uri.constData(), nullptr);
 
     m_song = pair;
+    // Modern lyrics beside the MP3: used only when valid and made for this
+    // very audio; otherwise the CD+G, exactly as before.
+    {
+        lyrics::ModernLyrics modern;
+        QString why;
+        if (lyrics::loadFor(pair.mp3Path, &modern, &why)) {
+            m_modernLyrics = std::make_shared<const lyrics::ModernLyrics>(std::move(modern));
+            qCInfo(lcPlayer).noquote() << "Modern lyrics:" << m_modernLyrics->lines.size() << "lines,"
+                                       << m_modernLyrics->countIns.size() << "count-ins";
+            emit modernLyricsChanged(m_modernLyrics);
+        } else if (!why.isEmpty()) {
+            qCWarning(lcPlayer).noquote() << "Modern lyrics not used (CD+G shown):" << why;
+        }
+    }
     // Pre-roll so a damaged MP3 is reported now rather than when Play is pressed.
     // Errors arrive asynchronously on the bus and are handled by tick().
     if (gst_element_set_state(m_pipeline, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE) {

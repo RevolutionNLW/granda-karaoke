@@ -218,6 +218,9 @@ MainWindow::MainWindow(KaraokePlayer* player, ISongSettingsStore* settingsStore,
     });
     connect(m_player, &KaraokePlayer::settingsChanged, this, &MainWindow::updateControls);
     connect(m_player, &KaraokePlayer::frameChanged, m_lyrics, &LyricsView::setFrame);
+    connect(m_player, &KaraokePlayer::modernLyricsChanged, m_lyrics, &LyricsView::setModernLyrics);
+    connect(m_player, &KaraokePlayer::positionChanged, m_lyrics,
+            [this](qint64 positionMs) { m_lyrics->setPosition(positionMs); });
     // Next Up follows the playing item, the playlist's order and Autoplay
     // (never the selection), and the player's state (see onStateChanged).
     connect(m_playlistPlayback, &PlaylistPlayback::contextChanged, this, &MainWindow::updateNextUp);

@@ -2,6 +2,7 @@
 
 #include "cdg/CdgDecoder.h"
 #include "maker/CdgLyricsWriter.h"
+#include "maker/PlaybackLyrics.h"
 #include "maker/KaraokeExport.h"
 #include "library/Id3Reader.h"
 
@@ -16,12 +17,6 @@ namespace maker {
 
 namespace {
 
-QByteArray cdgBytes(const SongLyrics& lyrics)
-{
-    const std::vector<std::uint8_t> data = writeCdgLyrics(lyrics);
-    return QByteArray(reinterpret_cast<const char*>(data.data()), static_cast<qsizetype>(data.size()));
-}
-
 bool writeFile(const QString& path, const QByteArray& bytes)
 {
     QSaveFile file(path);
@@ -34,8 +29,9 @@ QByteArray readAll(const QString& path)
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
-// Writes the three files of a song into `folder` (empty, hidden staging) and
-// checks them. `audio` is the MPEG audio without tags.
+// Writes the files of a song into `folder` (empty, hidden staging) and checks
+// them: MP3, CD+G, modern lyrics and project. `audio` is the MPEG audio
+// without tags.
 bool writeSongFiles(KaraokeProject& project, const QByteArray& audio, const QString& folder, const QString& base,
                     QString* error)
 {
@@ -47,12 +43,20 @@ bool writeSongFiles(KaraokeProject& project, const QByteArray& audio, const QStr
     const QDir dir(folder);
     project.instrumentalFile = base + QStringLiteral(".mp3");
     project.lyricsFile = base + QStringLiteral(".cdg");
+    const QString modernFile = base + QStringLiteral(".fkslyrics");
     const QByteArray mp3 = id3v2Tag(project.lyrics.title, project.lyrics.artist) + audio;
-    const QByteArray cdg = cdgBytes(project.lyrics);
+    const QByteArray cdg = cdgFor(project);
+    const QByteArray modern = lyrics::serialize(modernLyricsFor(
+        project, QCryptographicHash::hash(audio, QCryptographicHash::Sha256), project.instrumentalFile));
     const QString projectPath = dir.filePath(base + QStringLiteral(".fksproj"));
     if (!writeFile(dir.filePath(project.instrumentalFile), mp3) || !writeFile(dir.filePath(project.lyricsFile), cdg)
-        || !saveProject(project, projectPath, nullptr))
+        || !writeFile(dir.filePath(modernFile), modern) || !saveProject(project, projectPath, nullptr))
         return fail(QStringLiteral("the song could not be written (is the disk full?)"));
+    // The modern lyrics are what the player will accept for this MP3.
+    lyrics::ModernLyrics loaded;
+    QString why;
+    if (!lyrics::loadFor(dir.filePath(project.instrumentalFile), &loaded, &why))
+        return fail(QStringLiteral("the modern lyrics did not check out (%1); nothing was kept").arg(why));
     // Read back before it is given its name.
     const Id3Tags tags = readId3Tags(dir.filePath(project.instrumentalFile));
     cdg::CdgDecoder decoder;

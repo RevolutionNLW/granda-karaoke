@@ -32,6 +32,17 @@ add_library(fks_cdg STATIC
 )
 target_include_directories(fks_cdg PUBLIC src)
 
+# Modern timed lyrics (.fkslyrics) and their painting: used by the player
+# everywhere and by the Song Maker.
+add_library(fks_lyrics STATIC
+    src/lyrics/LyricsPainter.cpp
+    src/lyrics/LyricsPainter.h
+    src/lyrics/ModernLyrics.cpp
+    src/lyrics/ModernLyrics.h
+)
+target_include_directories(fks_lyrics PUBLIC src)
+target_link_libraries(fks_lyrics PUBLIC Qt6::Core Qt6::Gui)
+
 # Karaoke Song Maker: timed lyrics and their CD+G (Qt Gui for text).
 add_library(fks_maker STATIC
     src/maker/AudioConvert.cpp
@@ -46,13 +57,15 @@ add_library(fks_maker STATIC
     src/maker/LyricsAlignment.h
     src/maker/MakerEngine.cpp
     src/maker/MakerEngine.h
+    src/maker/PlaybackLyrics.cpp
+    src/maker/PlaybackLyrics.h
     src/maker/SongSaver.cpp
     src/maker/SongSaver.h
     src/maker/SongLyrics.cpp
     src/maker/SongLyrics.h
 )
 target_include_directories(fks_maker PUBLIC src)
-target_link_libraries(fks_maker PUBLIC fks_cdg fks_library Qt6::Core Qt6::Gui GStreamer::GStreamer)
+target_link_libraries(fks_maker PUBLIC fks_cdg fks_lyrics fks_library Qt6::Core Qt6::Gui GStreamer::GStreamer)
 
 add_executable(fks-make-song tools/fks-make-song.cpp)
 target_link_libraries(fks-make-song PRIVATE fks_maker)
@@ -250,7 +263,7 @@ endif()
 
 # CI turns warnings into errors: the build must stay free of warnings.
 option(FKS_WARNINGS_AS_ERRORS "Treat compiler warnings in the program's own code as errors" OFF)
-foreach(_target fks_cdg fks_music fks_library fks_ocr fks_playlist fks_maker fks-catalogue fks-make-song fks_core fks-song-keys FrankiesKaraokeStudio)
+foreach(_target fks_cdg fks_lyrics fks_music fks_library fks_ocr fks_playlist fks_maker fks-catalogue fks-make-song fks_core fks-song-keys FrankiesKaraokeStudio)
     if(MSVC)
         # C++ only: the icon's resource script is compiled by rc.exe.
         target_compile_options(${_target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive->")
