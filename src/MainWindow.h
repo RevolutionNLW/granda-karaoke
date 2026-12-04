@@ -63,7 +63,7 @@ public:
     bool displaySleepBlocked() const { return m_displaySleepBlocker.isActive(); }
     QPushButton* lyricsButton() const { return m_lyricsButton; }
     QToolButton* settingsButton() const { return m_settingsButton; }
-    QPushButton* songMakerButton() const { return m_songMakerButton; }
+    bool songMakerAvailable() const { return m_songMakerAvailable; }
     QPushButton* playButton() const { return m_playButton; }
     QPushButton* pauseButton() const { return m_pauseButton; }
     QPushButton* stopButton() const { return m_stopButton; }
@@ -252,7 +252,7 @@ private:
     QString m_fittedInputs;  // what fitNowPlayingLine last fitted
     QPushButton* m_lyricsButton;
     QToolButton* m_settingsButton;
-    QPushButton* m_songMakerButton = nullptr;
+    bool m_songMakerAvailable = false;
     QString m_songMakerFolder;
     QPointer<SongMakerDialog> m_songMaker;
     QPushButton* m_playButton;

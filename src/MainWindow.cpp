@@ -180,7 +180,6 @@ MainWindow::MainWindow(KaraokePlayer* player, ISongSettingsStore* settingsStore,
             showLyrics();
     });
     connect(m_settingsButton, &QToolButton::clicked, this, [this] { openSettings(); });
-    connect(m_songMakerButton, &QPushButton::clicked, this, [this] { openSongMaker(); });
     connect(m_playButton, &QPushButton::clicked, this, &MainWindow::onPlay);
     connect(m_pauseButton, &QPushButton::clicked, this, &MainWindow::onPause);
     connect(m_stopButton, &QPushButton::clicked, this, &MainWindow::onStop);
@@ -421,9 +420,6 @@ QWidget* MainWindow::buildPlayerBar()
     theme::setIconSize(m_settingsButton, 18);
     m_settingsButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
     m_settingsButton->setToolTip(QStringLiteral("Settings"));
-    m_songMakerButton = makeButton(QStringLiteral("Make Karaoke Song"), bar, QStringLiteral("ghostButton"));
-    m_songMakerButton->setToolTip(QStringLiteral("Make a karaoke song from a music file"));
-    m_songMakerButton->setVisible(false);  // only where the Song Maker engine is installed
 
     const auto separator = [bar](QHBoxLayout* row) {
         theme::addSpacing(row, 10);
@@ -451,7 +447,6 @@ QWidget* MainWindow::buildPlayerBar()
     // no Exit button: the window's close button, the Exit shortcut and
     // Settings > General > Quit Application close the program.
     topRow->addWidget(m_lyricsButton);
-    topRow->addWidget(m_songMakerButton);
     topRow->addWidget(m_settingsButton);
 
     auto* layout = new QVBoxLayout(bar);
@@ -671,7 +666,9 @@ void MainWindow::setSongMakerFolder(const QString& dataFolder)
     const bool engine = maker::EngineSetup::load(maker::EngineSetup::defaultFolder(dataFolder), nullptr).has_value();
     const bool songs = !QDir(QDir(dataFolder).filePath(QStringLiteral("My Karaoke Songs")))
                             .entryList({QStringLiteral("*.fksproj")}, QDir::Files).isEmpty();
-    m_songMakerButton->setVisible(!dataFolder.isEmpty() && (engine || songs));
+    // Settings > Song Maker is offered where songs can be made (the engine
+    // is installed) or were made before (to play, change and export them).
+    m_songMakerAvailable = !dataFolder.isEmpty() && (engine || songs);
     qCInfo(lcUi) << "Song Maker:" << (engine ? "engine installed" : "no engine") << "| made songs:" << songs;
 }
 
@@ -722,6 +719,16 @@ SettingsDialog* MainWindow::openSettings()
         context.updater = m_updater;
         context.installUpdate = [this] { installUpdate(); };
         context.songActive = [this] { return songActive(); };
+        if (m_songMakerAvailable) {
+            // Settings is modal: it closes first, then the Song Maker opens.
+            context.openSongMaker = [this] {
+                QTimer::singleShot(0, this, [this] {
+                    if (m_settings)
+                        m_settings->close();
+                    openSongMaker();
+                });
+            };
+        }
         context.songSettingsForgotten = [this] {
             m_remembered->invalidate();
             // A song loaded but not being sung starts from the defaults too.

@@ -1,6 +1,10 @@
 // The Karaoke Song Maker window, driven as the owner would, with a stand-in
 // engine (fks-fake-engine). Synthetic audio and invented words only.
+#include "BusTestPlayer.h"
+#include "MainWindow.h"
+#include "SettingsDialog.h"
 #include "SongMakerDialog.h"
+#include "SongSettings.h"
 #include "SongPair.h"
 #include "TestMedia.h"
 #include "maker/KaraokeProject.h"
@@ -73,6 +77,7 @@ private slots:
     void anUnfinishedSongIsKeptAndFinishedLater();
     void unfinishedWorkCanBeDeleted();
     void changesToASavedSongAreNotLostByClosing();
+    void openedFromSettingsOnlyWhereSongsAreMade();
 
 private:
     void makeSong(const QString& title, const QString& words);
@@ -356,6 +361,39 @@ void TestSongMakerDialog::aProblemIsExplained()
     QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("out of memory")),
              qPrintable(m_dialog->statusLabel()->text()));
     QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+}
+
+void TestSongMakerDialog::openedFromSettingsOnlyWhereSongsAreMade()
+{
+    m_dialog.reset();
+    QTemporaryDir temporary;
+    BusTestPlayer player;
+    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+    MainWindow window(&player, &settings);
+    // Where songs are made (the engine is installed): Settings > Song Maker,
+    // between Metadata and Advanced; no button on the player's screen.
+    window.setSongMakerFolder(m_data->path());
+    QVERIFY(window.songMakerAvailable());
+    for (QPushButton* button : window.findChildren<QPushButton*>())
+        QVERIFY(!button->text().contains(QStringLiteral("Karaoke Song")));
+    SettingsDialog* settingsDialog = window.openSettings();
+    const QStringList pages = settingsDialog->pageNames();
+    QCOMPARE(pages.indexOf(QStringLiteral("Song Maker")), pages.indexOf(QStringLiteral("Metadata")) + 1);
+    QCOMPARE(pages.indexOf(QStringLiteral("Advanced")), pages.indexOf(QStringLiteral("Song Maker")) + 1);
+    settingsDialog->showPage(QStringLiteral("Song Maker"));
+    auto* open = settingsDialog->findChild<QPushButton*>(QStringLiteral("openSongMaker"));
+    QVERIFY(open);
+    QTest::mouseClick(open, Qt::LeftButton);
+    QTRY_VERIFY(window.findChild<SongMakerDialog*>() && window.findChild<SongMakerDialog*>()->isVisible());
+    QTRY_VERIFY(!window.findChild<SettingsDialog*>() || !window.findChild<SettingsDialog*>()->isVisible());
+    window.findChild<SongMakerDialog*>()->close();
+
+    // Where songs are only played (no engine, none made): no Song Maker page.
+    QTemporaryDir playOnly;
+    MainWindow laptop(&player, &settings);
+    laptop.setSongMakerFolder(playOnly.path());
+    QVERIFY(!laptop.songMakerAvailable());
+    QVERIFY(!laptop.openSettings()->pageNames().contains(QStringLiteral("Song Maker")));
 }
 
 QTEST_MAIN(TestSongMakerDialog)

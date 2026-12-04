@@ -51,6 +51,9 @@ public:
         Updater* updater = nullptr;
         std::function<void()> installUpdate;
         std::function<bool()> songActive;
+        // Opens the Karaoke Song Maker; none: no Song Maker page (a computer
+        // where songs are only played, such as Frankie's laptop).
+        std::function<void()> openSongMaker;
     };
     // Asked before a shortcut is moved from one action to another; returns
     // true to move it (tests replace the question).
@@ -106,6 +109,7 @@ private:
     QWidget* buildPlaylists();
     QWidget* buildShortcuts();
     QWidget* buildMetadata();
+    QWidget* buildSongMaker();
     QWidget* buildAdvanced();
     QWidget* buildAbout();
     void refreshMetadataCounts();

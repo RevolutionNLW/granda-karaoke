@@ -156,6 +156,10 @@ SettingsDialog::SettingsDialog(Context context, QWidget* parent)
         {QStringLiteral("Advanced"), &SettingsDialog::buildAdvanced},
         {QStringLiteral("About"), &SettingsDialog::buildAbout},
     };
+    if (m_context.openSongMaker) {
+        // Between Metadata and Advanced.
+        m_builders.insert(m_builders.size() - 2, {QStringLiteral("Song Maker"), &SettingsDialog::buildSongMaker});
+    }
     for (const auto& [name, builder] : std::as_const(m_builders)) {
         m_nav->addItem(name);
         m_pages->addWidget(new QWidget(m_pages));  // a stand-in until made
@@ -1479,6 +1483,27 @@ void SettingsDialog::refreshMetadataStatus()
 }
 
 // ---- Advanced ------------------------------------------------------------
+
+QWidget* SettingsDialog::buildSongMaker()
+{
+    const Timed timed("build Song Maker");
+    QVBoxLayout* layout = nullptr;
+    QWidget* page = addPage(QStringLiteral("Song Maker"), &layout);
+    addSection(layout, QStringLiteral("Karaoke Song Maker"), page);
+    addHint(layout, QStringLiteral("Make karaoke songs from your own music: the voice is taken out, the words "
+                                   "are timed to the music, and you can check and correct everything before "
+                                   "exporting the songs for Frankie's laptop."),
+            page);
+    auto* open = makeButton(QStringLiteral("Open Song Maker"), page);
+    open->setObjectName(QStringLiteral("openSongMaker"));
+    connect(open, &QPushButton::clicked, this, [this] {
+        if (m_context.openSongMaker)
+            m_context.openSongMaker();
+    });
+    layout->addWidget(open, 0, Qt::AlignLeft);
+    layout->addStretch();
+    return page;
+}
 
 QWidget* SettingsDialog::buildAdvanced()
 {
