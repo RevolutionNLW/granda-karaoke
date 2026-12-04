@@ -19,6 +19,7 @@ struct LyricLine {
     QList<TimedWord> words;
     qint64 startMs = -1;  // when singing of this line begins
     qint64 endMs = -1;    // when it ends
+    bool manual = false;  // words or times set by hand: kept when timed automatically again
 
     QString text() const;
 };

@@ -365,9 +365,11 @@ void MakeJob::analyse()
     const QString instrumental = QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav"));
     const QString vocals = vocalsWav();
     const QString output = analysisJson();
-    QThread* thread = QThread::create([self, instrumental, vocals, output] {
+    const auto cancelled = m_cancelled;
+    QThread* thread = QThread::create([self, cancelled, instrumental, vocals, output] {
         QString error;
-        const bool ok = analyseSongFiles(instrumental, QFileInfo::exists(vocals) ? vocals : QString(), output, &error);
+        const bool ok = analyseSongFiles(instrumental, QFileInfo::exists(vocals) ? vocals : QString(), output, &error,
+                                         [cancelled] { return cancelled->load(); });
         QMetaObject::invokeMethod(qApp, [self, ok, error] {
             if (!self)
                 return;

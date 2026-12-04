@@ -667,13 +667,7 @@ void SongMakerDialog::onJobFinished()
     }
     // The beat (and where the voice is), found after the music was saved:
     // count-ins and instrumental breaks follow from it and the lyrics.
-    QFile analysisFile(job->analysisJson());
-    BeatAnalysis analysis;
-    QList<TimeSpan> voice;
-    if (analysisFile.open(QIODevice::ReadOnly) && analysisFromJson(analysisFile.readAll(), &analysis, &voice)) {
-        m_project.timing = timingFromBeats(analysis);
-        m_project.voiceHeard = voice;
-    }
+    readAnalysisFile(job->analysisJson(), &m_project.timing, &m_project.voiceHeard);
     updateAutomaticTiming(m_project);
     job->deleteLater();
     m_projectPath.clear();

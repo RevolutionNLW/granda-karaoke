@@ -2,7 +2,9 @@
 // tracks with known beats), the beat grid and what can be set by hand, and
 // the count-ins and instrumental sections made from it.
 #include "maker/BeatTracker.h"
+#include "maker/KaraokeProject.h"
 #include "maker/MusicalTiming.h"
+#include "maker/PlaybackLyrics.h"
 
 #include <QTemporaryDir>
 #include <QTest>
@@ -185,6 +187,8 @@ private slots:
     void wavFilesAreRead();
     void voiceIsHeardWhereItSings();
     void analysisIsKept();
+    void damagedWavHeadersAreRefusedCheaply();
+    void analysisCanBeStopped();
     // The grid and what is set by hand.
     void metersAndTheirBeats();
     void gridMapsBeatsAndTimes();
@@ -192,10 +196,14 @@ private slots:
     void tapToAlign();
     void beatsSetByHand();
     void findingTheBeatAgainKeepsWhatWasSetByHand();
+    void handSetBeatsWinOverAFoundTempoTheyContradict();
+    void damagedGridSetByHandIsFoundAgain();
+    void hostileTimingInAProjectIsLeftOut();
     // Count-ins and sections.
     void countInDotsAreOnTheBeat();
     void countInsWhereSingingComesIn();
     void countInsSetByHandAreKept();
+    void countInDotsNeverShowOverSinging();
     void instrumentalSections();
 };
 
@@ -600,6 +608,177 @@ void TestMusicalTiming::instrumentalSections()
     sections = automaticSections(s, {chorus, SongSection{QStringLiteral("instrumental"), QString(), 1, 2, false}});
     QCOMPARE(sections.size(), 1);
     QCOMPARE(sections[0].label, QStringLiteral("Chorus"));
+}
+
+namespace {
+
+QByteArray projectJson(const QString& timing, const QString& extra = {}, const QString& lineTimes = QStringLiteral("1000, \"end\": 2000"))
+{
+    return QStringLiteral(R"({"product": "FrankiesKaraokeStudio.SongMakerProject", "format": 2, "durationMs": 60000,
+        "lines": [{"start": %1, "words": [{"text": "la", "start": null, "end": null}]}],
+        "timing": %2 %3})")
+        .arg(lineTimes, timing, extra)
+        .toUtf8();
+}
+
+} // namespace
+
+void TestMusicalTiming::damagedWavHeadersAreRefusedCheaply()
+{
+    QTemporaryDir dir;
+    // A format chunk claiming four gigabytes: refused before anything is read.
+    QByteArray forged("RIFF\x24\0\0\0WAVEfmt ", 16);
+    forged += QByteArray("\xff\xff\xff\xff", 4);
+    forged += QByteArray(16, '\0');
+    QFile file(dir.filePath(QStringLiteral("forged.wav")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(forged);
+    file.close();
+    AudioSamples a;
+    QString error;
+    QVERIFY(!readWavMono(file.fileName(), 11025, &a, &error));
+    QCOMPARE(error, QStringLiteral("damaged WAV header"));
+    // Only as much as asked for is read.
+    std::vector<float> tone(44100 * 2, 0.25f);
+    const QString path = dir.filePath(QStringLiteral("two.wav"));
+    QVERIFY(writeWav(path, tone, tone, 44100));
+    QVERIFY2(readWavMono(path, 11025, &a, &error, 500), qPrintable(error));
+    QVERIFY(a.truncated);
+    QCOMPARE(int(a.mono.size()), 11025 / 2);
+    QVERIFY(readWavMono(path, 11025, &a, &error));
+    QVERIFY(!a.truncated);
+}
+
+void TestMusicalTiming::analysisCanBeStopped()
+{
+    QList<qint64> truth;
+    const AudioSamples audio = synthesize(Synth{}, &truth);
+    QVERIFY(analyseBeats(audio, [] { return true; }).beatsMs.isEmpty());
+    int asked = 0;
+    QVERIFY(analyseBeats(audio, [&asked] { return ++asked > 3; }).beatsMs.isEmpty());
+    QVERIFY(!analyseBeats(audio, [] { return false; }).beatsMs.isEmpty());
+    QTemporaryDir dir;
+    const QString wav = dir.filePath(QStringLiteral("music.wav"));
+    QVERIFY(writeWav(wav, audio.mono, audio.mono, kRate));
+    const QString json = dir.filePath(QStringLiteral("analysis.json"));
+    QString error;
+    QVERIFY(!analyseSongFiles(wav, {}, json, &error, [] { return true; }));
+    QCOMPARE(error, QStringLiteral("cancelled"));
+    QVERIFY(!QFile::exists(json));
+    QVERIFY2(analyseSongFiles(wav, {}, json, &error), qPrintable(error));
+    TimingMap timing;
+    QList<TimeSpan> voice;
+    QVERIFY(readAnalysisFile(json, &timing, &voice));
+    QVERIFY(timing.hasGrid());
+}
+
+void TestMusicalTiming::handSetBeatsWinOverAFoundTempoTheyContradict()
+{
+    // Two beats placed by hand half a second apart (120 a minute); the beat
+    // found again at 40 a minute would put both on one beat.
+    TimingMap current = grid(120, 0);
+    QVERIFY(setBeatTime(current, 20, 10000, nullptr));
+    QVERIFY(setBeatTime(current, 21, 10500, nullptr));
+    const TimingMap found = grid(40, 0);
+    const TimingMap merged = mergedTiming(found, current);
+    int manual = 0;
+    for (const BeatAnchor& a : merged.anchors) {
+        if (a.manual) {
+            ++manual;
+            QVERIFY(a.ms == 10000 || a.ms == 10500);
+        }
+    }
+    QCOMPARE(manual, 2);
+    QCOMPARE(qRound(merged.bpmAt(10200)), 120);
+    // In a 3:1 agreement (the found beat three times as fast) both fit, each
+    // on its own beat, and the found grid is used.
+    TimingMap slow = grid(40, 0);
+    QVERIFY(setBeatTime(slow, 6, 9000, nullptr));
+    QVERIFY(setBeatTime(slow, 7, 10500, nullptr));
+    const TimingMap fast = mergedTiming(grid(120, 0), slow);
+    QCOMPARE(fast.msAt(std::round(fast.beatAt(9000))), qint64(9000));
+    QCOMPARE(fast.msAt(std::round(fast.beatAt(10500))), qint64(10500));
+    QCOMPARE(qRound(fast.bpmAt(9700)), 120);
+}
+
+void TestMusicalTiming::damagedGridSetByHandIsFoundAgain()
+{
+    KaraokeProject p;
+    QString error;
+    QVERIFY2(projectFromJson(projectJson(QStringLiteral(R"({"tempoManual": true, "anchors": [{"beat": 4, "ms": 5000}, {"beat": 2, "ms": 6000}]})")),
+                             &p, &error),
+             qPrintable(error));
+    QVERIFY(!p.timing.hasGrid());
+    QVERIFY(!p.timing.tempoManual);
+    QVERIFY(mergedTiming(grid(120, 0), p.timing).hasGrid());
+    // A grid that says it was set by hand but has none is found again too.
+    TimingMap empty;
+    empty.tempoManual = true;
+    QVERIFY(mergedTiming(grid(120, 0), empty).hasGrid());
+}
+
+void TestMusicalTiming::hostileTimingInAProjectIsLeftOut()
+{
+    KaraokeProject p;
+    QString error;
+    // Beats a thousand million years away (a plausible tempo between them),
+    // a count-in at an ordinary time: the grid is dropped, nothing breaks.
+    QVERIFY(projectFromJson(projectJson(QStringLiteral(R"({"downbeat": 2000000000, "anchors": [{"beat": 0, "ms": 1000000000000000}, {"beat": 1, "ms": 1000000000000500}]})"),
+                                        QStringLiteral(R"(, "countIns": [{"entranceMs": 5000, "dots": 4, "manual": true, "enabled": true}, {"entranceMs": 99000000000}])")),
+                            &p, &error));
+    QVERIFY(!p.timing.hasGrid());
+    QCOMPARE(p.timing.downbeat, 0);
+    QCOMPARE(p.countIns.size(), 1);
+    QVERIFY(countInDotTimes(p.countIns[0], p.timing).isEmpty());
+    // Beat numbers no song has: dropped.
+    QVERIFY(projectFromJson(projectJson(QStringLiteral(R"({"anchors": [{"beat": 2000000000, "ms": 1000}, {"beat": 2000000001, "ms": 1500}]})")),
+                            &p, &error));
+    QVERIFY(!p.timing.hasGrid());
+    // Even with a grid that is far off, a count-in never asks for a beat
+    // number that cannot be.
+    TimingMap far;
+    far.anchors = {BeatAnchor{0, 0}, BeatAnchor{1, 3}};  // 20000 a minute (not plausible: not loaded)
+    QVERIFY(countInDotTimes(CountIn{std::numeric_limits<qint64>::max() / 4, 4}, far).isEmpty());
+    // Lyrics times far past the end: the file is damaged.
+    QVERIFY(!projectFromJson(projectJson(QStringLiteral("{}"), {}, QStringLiteral("1000, \"end\": 99000000000")), &p, &error));
+    // Many count-ins, sections and voice spans: only as many as a song can
+    // have are kept.
+    QString many;
+    for (int i = 0; i < 2000; ++i)
+        many += QStringLiteral("{\"entranceMs\": %1, \"manual\": true},").arg(i * 10);
+    many.chop(1);
+    QVERIFY(projectFromJson(projectJson(QStringLiteral("{}"), QStringLiteral(", \"countIns\": [%1]").arg(many)), &p, &error));
+    QCOMPARE(p.countIns.size(), kMaxProjectCountIns);
+    // A file larger than any project is not read.
+    QTemporaryDir dir;
+    QFile big(dir.filePath(QStringLiteral("big.fksproj")));
+    QVERIFY(big.open(QIODevice::WriteOnly));
+    QVERIFY(big.resize(kMaxProjectBytes + 10));
+    big.close();
+    QVERIFY(!loadProject(big.fileName(), &p, &error));
+    QVERIFY(error.contains(QStringLiteral("too large")));
+}
+
+void TestMusicalTiming::countInDotsNeverShowOverSinging()
+{
+    KaraokeProject p;
+    p.timing = grid(120, 0);
+    p.lyrics = lyricsWith({{0, 5000}, {8000, 10000}});
+    // Set by hand: one leading into the middle of the first line (dots over
+    // its words), and eight dots before the second (the first ones over the
+    // end of the first line).
+    p.countIns = {CountIn{4000, 4, true, true}, CountIn{8000, 8, true, true}};
+    QVERIFY(clearCountInDotTimes(p.countIns[0], p.timing, p.lyrics).isEmpty());
+    const QList<qint64> second = clearCountInDotTimes(p.countIns[1], p.timing, p.lyrics);
+    QCOMPARE(second, (QList<qint64>{6000, 6500, 7000, 7500, 8000}));
+    QVERIFY(countInShownFromMs(second) >= 5000 + kCountInClearMs);
+    // What the song is written with; the count-ins themselves are unchanged.
+    const QList<PlaybackCountIn> played = countInsForPlayback(p);
+    QCOMPARE(played.size(), 1);
+    QCOMPARE(played[0].dotsMs.size(), 5);
+    QCOMPARE(played[0].dotsMs.first(), 6000 + kMp3LyricsOffsetMs);
+    QCOMPARE(p.countIns[1].dots, 8);
+    QVERIFY(countInOverlapsSinging(p.countIns[1], p.timing, p.lyrics));
 }
 
 QTEST_MAIN(TestMusicalTiming)

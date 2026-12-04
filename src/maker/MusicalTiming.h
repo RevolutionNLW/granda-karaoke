@@ -120,12 +120,24 @@ qint64 countInShownFromMs(const QList<qint64>& dotTimes);
 inline constexpr qint64 kCountInGapMs = 4000;
 // Dots never appear until this long after the last words before them.
 inline constexpr qint64 kCountInClearMs = 150;
+// Words this much before an entrance still belong to it (not to the singing
+// before the count-in).
+inline constexpr qint64 kCountInEntranceSlackMs = 100;
+// The highest beat number a song can have (two hours at 400 a minute, and
+// room to spare).
+inline constexpr int kMaxBeatNumber = 100000;
 
 // The count-ins for the lyrics on the beat grid: the hand-made and switched-
 // off ones in `current` are kept; the others are made again (the first line,
 // and lines after a gap of kCountInGapMs; fewer dots when there is less
 // room, none below two). Sorted by entrance.
 QList<CountIn> automaticCountIns(const SongLyrics& lyrics, const TimingMap& map, const QList<CountIn>& current);
+
+// The dots as written into the song: those that would show while the
+// words before are still being sung (or within kCountInClearMs of them) are
+// left out, and none if fewer than two remain. The count-in itself is not
+// changed: one set by hand stays as it was (and is flagged for review).
+QList<qint64> clearCountInDotTimes(const CountIn& countIn, const TimingMap& map, const SongLyrics& lyrics);
 
 // True if the dots show while words are still being sung.
 bool countInOverlapsSinging(const CountIn& countIn, const TimingMap& map, const SongLyrics& lyrics,

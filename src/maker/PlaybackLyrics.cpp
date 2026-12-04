@@ -27,7 +27,7 @@ QList<PlaybackCountIn> countInsForPlayback(const KaraokeProject& project)
 {
     QList<PlaybackCountIn> out;
     for (const CountIn& c : project.countIns) {
-        const QList<qint64> dots = countInDotTimes(c, project.timing);
+        const QList<qint64> dots = clearCountInDotTimes(c, project.timing, project.lyrics);
         if (dots.isEmpty() || out.size() >= lyrics::kMaxCountIns)
             continue;
         PlaybackCountIn p;

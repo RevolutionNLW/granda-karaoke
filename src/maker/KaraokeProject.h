@@ -43,6 +43,19 @@ struct KaraokeProject {
 // lyrics as they are now (what was set by hand is kept).
 void updateAutomaticTiming(KaraokeProject& project);
 
+// What a project may hold (more is a damaged or hostile file): it is read
+// whole, so its size is limited before it is read.
+inline constexpr qint64 kMaxProjectBytes = 16 * 1024 * 1024;
+inline constexpr qint64 kMaxProjectSongMs = 2LL * 60 * 60 * 1000;
+inline constexpr qint64 kProjectTimeSlackMs = 60 * 1000;  // times this far past the end are allowed
+inline constexpr int kMaxProjectLines = 5000;
+inline constexpr int kMaxProjectWordsPerLine = 500;
+inline constexpr int kMaxProjectWordLength = 1000;
+inline constexpr int kMaxProjectAnchors = 20000;
+inline constexpr int kMaxProjectCountIns = 500;
+inline constexpr int kMaxProjectSections = 1000;
+inline constexpr int kMaxProjectVoiceSpans = 50000;
+
 QByteArray projectToJson(const KaraokeProject& project);
 // False with *error (plain words) for unreadable or newer-format projects.
 bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* error);

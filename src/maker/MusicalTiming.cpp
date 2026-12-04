@@ -3,6 +3,8 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <optional>
+#include <limits>
 #include <cmath>
 
 namespace maker {
@@ -74,6 +76,14 @@ bool plausible(const QList<BeatAnchor>& a, QString* why)
     return true;
 }
 
+// A (fractional) beat number as a whole one, if it is one a song can have.
+std::optional<int> beatNumber(double beat)
+{
+    if (!std::isfinite(beat) || std::abs(beat) > double(kMaxBeatNumber))
+        return std::nullopt;
+    return int(beat);
+}
+
 // No beat before the start of the song, no negative beat numbers.
 void normalise(TimingMap& m)
 {
@@ -82,10 +92,10 @@ void normalise(TimingMap& m)
     while (m.anchors.size() > 2 && m.anchors[1].ms <= 0)
         m.anchors.removeFirst();
     if (m.anchors[0].ms < 0) {
-        const int first = int(std::ceil(m.beatAt(0) - 1e-9));
-        const qint64 at = m.msAt(first);
-        if (first < m.anchors[1].beat && at < m.anchors[1].ms)
-            m.anchors[0] = BeatAnchor{first, std::max<qint64>(0, at), m.anchors[0].manual};
+        const std::optional<int> first = beatNumber(std::ceil(m.beatAt(0) - 1e-9));
+        const qint64 at = first ? m.msAt(*first) : 0;
+        if (first && *first < m.anchors[1].beat && at < m.anchors[1].ms)
+            m.anchors[0] = BeatAnchor{*first, std::max<qint64>(0, at), m.anchors[0].manual};
     }
     if (m.anchors[0].beat < 0) {
         const int shift = -m.anchors[0].beat;
@@ -306,30 +316,44 @@ bool releaseBeat(TimingMap& map, int beat)
 
 TimingMap mergedTiming(const TimingMap& found, const TimingMap& current)
 {
-    const auto keepMeter = [&current](TimingMap& m) {
-        if (!current.meterManual)
-            return;
-        m.meter = current.meter;
-        m.meterManual = true;
-        m.meterConfidence = 1.0;
-        if (current.hasGrid() && m.hasGrid())
-            m.downbeat = int(std::lround(m.beatAt(current.msAt(current.downbeat))));
-    };
-    if (current.tempoManual || !found.hasGrid()) {
+    // The current grid, with the found time signature unless one was set.
+    const auto keptCurrent = [&] {
         TimingMap m = current;
         if (!current.meterManual && found.hasGrid() && m.hasGrid()) {
             m.meter = found.meter;
             m.meterConfidence = found.meterConfidence;
-            m.downbeat = int(std::lround(m.beatAt(found.msAt(found.downbeat))));
+            if (const auto d = beatNumber(std::round(m.beatAt(found.msAt(found.downbeat)))))
+                m.downbeat = *d;
         }
         return m;
-    }
+    };
+    if ((current.tempoManual && current.hasGrid()) || !found.hasGrid())
+        return keptCurrent();
+    // Every beat placed by hand goes on the found grid, in order, each on
+    // its own beat. If they cannot all be kept (the found tempo is far from
+    // the one they show), what was set by hand wins: the grid stays as it is.
     TimingMap m = found;
+    int previous = std::numeric_limits<int>::min();
     for (const BeatAnchor& a : current.anchors) {
-        if (a.manual)
-            setBeatTime(m, int(std::lround(m.beatAt(a.ms))), a.ms, nullptr);
+        if (!a.manual)
+            continue;
+        const std::optional<int> beat = beatNumber(std::round(m.beatAt(a.ms)));
+        if (!beat || *beat <= previous || !setBeatTime(m, *beat, a.ms, nullptr))
+            return keptCurrent();
+        previous = *beat;
     }
-    keepMeter(m);
+    for (const BeatAnchor& a : current.anchors) {
+        if (a.manual && m.msAt(std::round(m.beatAt(a.ms))) != a.ms)
+            return keptCurrent();
+    }
+    if (current.meterManual) {
+        m.meter = current.meter;
+        m.meterManual = true;
+        m.meterConfidence = 1.0;
+        if (current.hasGrid())
+            if (const auto d = beatNumber(std::round(m.beatAt(current.msAt(current.downbeat)))))
+                m.downbeat = *d;
+    }
     return m;
 }
 
@@ -348,9 +372,11 @@ QList<qint64> countInDotTimes(const CountIn& countIn, const TimingMap& map)
         return dots;
     const int n = std::clamp(countIn.dots > 0 ? countIn.dots : defaultCountInDots(map.meter), 1, kMaxCountInDots);
     // Words a little before the beat (a fifth of one) still come in on it.
-    const int go = int(std::floor(map.beatAt(countIn.entranceMs) + 0.2));
+    const std::optional<int> go = beatNumber(std::floor(map.beatAt(countIn.entranceMs) + 0.2));
+    if (!go)
+        return dots;
     for (int k = n - 1; k >= 0; --k) {
-        const qint64 t = std::min(map.msAt(go - k), countIn.entranceMs);
+        const qint64 t = std::min(map.msAt(*go - k), countIn.entranceMs);
         if (t >= 0 && (dots.isEmpty() || t > dots.last()))
             dots.append(t);
     }
@@ -404,6 +430,29 @@ QList<CountIn> automaticCountIns(const SongLyrics& lyrics, const TimingMap& map,
     std::stable_sort(out.begin(), out.end(),
                      [](const CountIn& a, const CountIn& b) { return a.entranceMs < b.entranceMs; });
     return out;
+}
+
+QList<qint64> clearCountInDotTimes(const CountIn& countIn, const TimingMap& map, const SongLyrics& lyrics)
+{
+    QList<qint64> dots = countInDotTimes(countIn, map);
+    if (dots.isEmpty())
+        return dots;
+    // The singing before this entrance (the line it leads into excluded).
+    qint64 floor = 0;
+    bool before = false;
+    for (const LyricLine& line : lyrics.lines) {
+        if (line.startMs >= 0 && line.endMs >= 0 && line.startMs < countIn.entranceMs - kCountInEntranceSlackMs) {
+            floor = std::max(floor, line.endMs + kCountInClearMs);
+            before = true;
+        }
+    }
+    if (!before)
+        floor = 0;
+    while (dots.size() >= 2 && countInShownFromMs(dots) < floor)
+        dots.removeFirst();
+    if (dots.size() < 2)
+        dots.clear();
+    return dots;
 }
 
 bool countInOverlapsSinging(const CountIn& countIn, const TimingMap& map, const SongLyrics& lyrics, qint64 toleranceMs)

@@ -20,6 +20,10 @@ namespace {
 
 Q_LOGGING_CATEGORY(lcBeats, "fks.maker.beats", QtInfoMsg)
 
+namespace {
+constexpr qint64 kMaxAnalysisBytes = 16 * 1024 * 1024;
+}
+
 constexpr int kFramesPerSecond = 100;  // onset envelope: one value every 10 ms
 constexpr int kBands = 24;
 constexpr double kPreferredBpm = 120;
@@ -70,7 +74,7 @@ struct Envelope {
     double frameCentreMs = 0; // the time of frame 0's centre
 };
 
-Envelope onsetEnvelope(const AudioSamples& audio)
+Envelope onsetEnvelope(const AudioSamples& audio, const ShouldStop& stop)
 {
     Envelope env;
     const int rate = audio.rate;
@@ -107,6 +111,8 @@ Envelope onsetEnvelope(const AudioSamples& audio)
     std::vector<std::complex<float>> buffer(size);
     double loudest = 0;
     for (std::size_t f = 0; f < frames; ++f) {
+        if (stop && f % 1024 == 0 && stop())
+            return {};
         const std::size_t start = std::size_t(std::llround(double(f) * rate / kFramesPerSecond));
         for (std::size_t i = 0; i < size; ++i)
             buffer[i] = {start + i < total ? audio.mono[start + i] * window[i] : 0.0f, 0.0f};
@@ -185,7 +191,7 @@ double stdOf(const std::vector<double>& v)
 // Autocorrelation of the envelope in 8-second windows (so a drifting tempo
 // stays sharp), averaged over the song, each window normalised: 1 at lag 0.
 // Index = lag in frames.
-std::vector<double> tempogram(const std::vector<double>& onset, int maxLag)
+std::vector<double> tempogram(const std::vector<double>& onset, int maxLag, const ShouldStop& stop)
 {
     const std::size_t window = std::size_t(8 * kFramesPerSecond);
     const std::size_t hop = std::size_t(2 * kFramesPerSecond);
@@ -194,7 +200,7 @@ std::vector<double> tempogram(const std::vector<double>& onset, int maxLag)
     const std::size_t n = onset.size();
     for (std::size_t from = 0; from == 0 || from + window <= n; from += hop) {
         const std::size_t len = std::min(window, n - from);
-        if (len <= std::size_t(maxLag) + 2)
+        if (len <= std::size_t(maxLag) + 2 || (stop && stop()))
             break;
         double mean = 0;
         for (std::size_t i = 0; i < len; ++i)
@@ -246,7 +252,7 @@ double tempoPrior(double lagFrames)
 }
 
 // The best path of beats through the envelope at about `period` frames apart.
-std::vector<int> trackBeats(const std::vector<double>& onset, double period)
+std::vector<int> trackBeats(const std::vector<double>& onset, double period, const ShouldStop& stop)
 {
     const std::size_t n = onset.size();
     // Smoothed a little (librosa's local score).
@@ -270,6 +276,8 @@ std::vector<int> trackBeats(const std::vector<double>& onset, double period)
     const double threshold = 0.01 * *std::max_element(local.begin(), local.end());
     bool started = false;
     for (std::size_t t = 0; t < n; ++t) {
+        if (stop && t % 4096 == 0 && stop())
+            return {};
         started = started || local[t] > threshold;
         double best = -1e300;
         int from = -1;
@@ -414,7 +422,8 @@ void guessMeter(const Envelope& env, const std::vector<int>& beats, BeatAnalysis
 
 } // namespace
 
-bool readWavMono(const QString& path, int targetRate, AudioSamples* out, QString* error)
+bool readWavMono(const QString& path, int targetRate, AudioSamples* out, QString* error, qint64 maxMs,
+                 const ShouldStop& stop)
 {
     const auto fail = [error](const QString& why) {
         if (error)
@@ -435,8 +444,12 @@ bool readWavMono(const QString& path, int targetRate, AudioSamples* out, QString
             break;
         const quint32 size = u32(chunk.constData() + 4);
         if (chunk.startsWith("fmt ")) {
-            const QByteArray fmt = file.read(qint64(size) + (size & 1));
-            if (fmt.size() < 16)
+            // 16, 18 or 40 bytes; anything else is not a WAV this reads (the
+            // size is checked before anything is read: it may be damaged).
+            if (size < 16 || size > 1024 || qint64(size) > file.size() - file.pos())
+                return fail(QStringLiteral("damaged WAV header"));
+            const QByteArray fmt = file.read(qint64(size));
+            if (fmt.size() != qint64(size) || ((size & 1) && !file.seek(file.pos() + 1)))
                 return fail(QStringLiteral("damaged WAV header"));
             format = u16(fmt.constData());
             channels = u16(fmt.constData() + 2);
@@ -458,8 +471,9 @@ bool readWavMono(const QString& path, int targetRate, AudioSamples* out, QString
     const int bytes = bits / 8;
     const qint64 frameBytes = qint64(bytes) * channels;
     qint64 frames = std::min(dataSize, file.size() - file.pos()) / frameBytes;
-    if (frames > qint64(rate) * 2 * 60 * 60)
-        return fail(QStringLiteral("longer than two hours"));
+    const qint64 most = qint64(rate) * std::max<qint64>(0, maxMs) / 1000;
+    out->truncated = frames > most;
+    frames = std::min(frames, most);
     const int step = std::max(1, rate / std::max(1, targetRate));
     out->rate = rate / step;
     out->mono.clear();
@@ -468,6 +482,8 @@ bool readWavMono(const QString& path, int targetRate, AudioSamples* out, QString
     int counted = 0;
     const qint64 blockFrames = 65536;
     while (frames > 0) {
+        if (stop && stop())
+            return fail(QStringLiteral("cancelled"));
         const qint64 want = std::min(frames, blockFrames);
         const QByteArray block = file.read(want * frameBytes);
         const qint64 got = block.size() / frameBytes;
@@ -502,10 +518,10 @@ bool readWavMono(const QString& path, int targetRate, AudioSamples* out, QString
     return true;
 }
 
-BeatAnalysis analyseBeats(const AudioSamples& audio)
+BeatAnalysis analyseBeats(const AudioSamples& audio, const ShouldStop& stop)
 {
     BeatAnalysis out;
-    const Envelope env = onsetEnvelope(audio);
+    const Envelope env = onsetEnvelope(audio, stop);
     if (env.all.size() < std::size_t(kFramesPerSecond) * 4)
         return out;
     const double spread = stdOf(env.all);
@@ -526,7 +542,9 @@ BeatAnalysis analyseBeats(const AudioSamples& audio)
     const int maxLag = int(std::ceil(kFramesPerSecond * 60.0 / 40));
     if (onset.size() <= std::size_t(maxLag) * 4)
         return out;
-    const std::vector<double> gram = tempogram(onset, maxLag);
+    const std::vector<double> gram = tempogram(onset, maxLag, stop);
+    if (stop && stop())
+        return out;
     int bestLag = minLag;
     for (int lag = minLag; lag <= maxLag; ++lag) {
         if (std::max(0.0, gram[std::size_t(lag)]) * tempoPrior(lag)
@@ -543,7 +561,9 @@ BeatAnalysis analyseBeats(const AudioSamples& audio)
         const double candidate = factor == 1.0 ? found : refinedLag(gram, found * factor);
         if (candidate < minPeriod || candidate > maxPeriod)
             continue;
-        const std::vector<int> path = trackBeats(onset, candidate);
+        if (stop && stop())
+            return {};
+        const std::vector<int> path = trackBeats(onset, candidate, stop);
         if (path.size() < 8)
             continue;
         double strength = 0;
@@ -730,23 +750,52 @@ bool analysisFromJson(const QByteArray& json, BeatAnalysis* analysis, QList<Time
     return true;
 }
 
-bool analyseSongFiles(const QString& instrumentalWav, const QString& vocalsWav, const QString& outputJson,
-                      QString* error)
+bool readAnalysisFile(const QString& path, TimingMap* timing, QList<TimeSpan>* voice)
 {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray json = file.read(kMaxAnalysisBytes + 1);
+    BeatAnalysis analysis;
+    QList<TimeSpan> spans;
+    if (json.size() > kMaxAnalysisBytes || !analysisFromJson(json, &analysis, &spans))
+        return false;
+    *timing = timingFromBeats(analysis);
+    *voice = spans;
+    return true;
+}
+
+bool analyseSongFiles(const QString& instrumentalWav, const QString& vocalsWav, const QString& outputJson,
+                      QString* error, const ShouldStop& stop)
+{
+    const auto stopped = [&] {
+        if (!stop || !stop())
+            return false;
+        if (error)
+            *error = QStringLiteral("cancelled");
+        return true;
+    };
     BeatAnalysis analysis;
     QList<TimeSpan> voice;
-    AudioSamples audio;
     if (!instrumentalWav.isEmpty()) {
-        if (!readWavMono(instrumentalWav, 11025, &audio, error))
+        AudioSamples audio;
+        if (!readWavMono(instrumentalWav, 11025, &audio, error, kMaxAnalysedMs, stop))
             return false;
-        analysis = analyseBeats(audio);
+        if (audio.truncated)
+            qCInfo(lcBeats) << "longer than" << kMaxAnalysedMs / 60000 << "minutes: the beat is left to be tapped";
+        else
+            analysis = analyseBeats(audio, stop);
     }
+    if (stopped())
+        return false;
     if (!vocalsWav.isEmpty()) {
         AudioSamples vocals;
-        if (!readWavMono(vocalsWav, 11025, &vocals, error))
+        if (!readWavMono(vocalsWav, 11025, &vocals, error, kMaxAnalysedMs, stop))
             return false;
         voice = voiceActivity(vocals);
     }
+    if (stopped())
+        return false;
     QSaveFile file(outputJson);
     const QByteArray json = analysisToJson(analysis, voice);
     if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size() || !file.commit()) {

@@ -166,6 +166,16 @@ int main(int argc, char** argv)
         out << QStringLiteral("Draft lyrics: %1 lines from %2 heard words").arg(project.lyrics.lines.size()).arg(heard.size())
             << Qt::endl;
     }
+    // The beat and where the voice is, as the program does (optional).
+    if (!readAnalysisFile(job.analysisJson(), &project.timing, &project.voiceHeard))
+        out << "The beat was not found: no count-ins (it can be tapped in the program)." << Qt::endl;
+    else
+        out << QStringLiteral("Beat: %1 a minute, %2 (confidence %3)")
+                   .arg(project.timing.averageBpm(), 0, 'f', 1)
+                   .arg(project.timing.meter.text())
+                   .arg(project.timing.confidence, 0, 'f', 2)
+            << Qt::endl;
+    updateAutomaticTiming(project);
     SavedSong saved;
     if (!saveNewSong(project, job.instrumentalMp3(), parser.value(QStringLiteral("out")), &saved, &why)) {
         out << "Not saved: " << why << Qt::endl;
