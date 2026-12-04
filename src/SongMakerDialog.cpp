@@ -1,9 +1,12 @@
 #include "SongMakerDialog.h"
 
+#include "SongEditor.h"
+
 #include "Logging.h"
 #include "maker/AudioConvert.h"
 #include "maker/CdgLyricsWriter.h"
 #include "maker/KaraokeExport.h"
+#include "maker/LyricsEditing.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
 #include "maker/PlaybackLyrics.h"
@@ -14,6 +17,7 @@
 
 #include <QButtonGroup>
 #include <QCloseEvent>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -31,8 +35,11 @@
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScrollArea>
 #include <QStackedWidget>
 #include <QTableWidget>
+#include <QTimer>
+#include <QUndoStack>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -116,7 +123,7 @@ SongMakerDialog::SongMakerDialog(Context context, QWidget* parent)
     m_status = label(QString(), this, QStringLiteral("settingsHint"));
     layout->addWidget(m_status);
     theme::setMinimumWidth(this, 720);
-    theme::setMinimumHeight(this, 520);
+    theme::setMinimumHeight(this, 440);  // 660 at 150%: fits a 1366x768 laptop (the review scrolls)
     theme::rescale(this);
 
     // What an interrupted save left is put right. Work that never reached the
@@ -138,6 +145,15 @@ SongMakerDialog::~SongMakerDialog()
 {
     if (m_job)
         m_job->cancel();
+    // The editor's history goes with the window: that is not "undone back to
+    // what was saved" (the kept copy of unsaved changes stays).
+    if (m_editor) {
+        m_editor->undoStack()->disconnect(this);
+        m_editor->disconnect(this);
+        // The editor points at this window's project, which goes before the
+        // window's children do: it lets go of it now.
+        m_editor->close();
+    }
 }
 
 QString SongMakerDialog::songsFolder() const
@@ -157,6 +173,10 @@ SongMakerDialog::Page SongMakerDialog::page() const
 
 void SongMakerDialog::showPage(Page page)
 {
+    if (page != Page::Review && m_editor && m_editor->isOpen()) {
+        m_autosave->stop();
+        m_editor->close();  // the music stops; what can be undone is forgotten
+    }
     m_pages->setCurrentIndex(int(page));
     if (page == Page::Songs)
         refreshSongs();
@@ -367,11 +387,13 @@ bool SongMakerDialog::editSong(const QString& projectPath)
     }
     m_project = project;
     m_dirty = false;
+    m_recovered = false;
     if (QFileInfo(projectPath).fileName() == QLatin1String("draft.fksproj")) {
         // An unfinished song: carried on where it was left.
         m_jobFolder = QFileInfo(projectPath).absolutePath();
         m_projectPath.clear();
         m_reviewHint->setText(QStringLiteral("An unfinished song: check the words and times, then save."));
+        openEditor();
         fillLines();
         setStatus({});
         showPage(Page::Review);
@@ -379,6 +401,24 @@ bool SongMakerDialog::editSong(const QString& projectPath)
     }
     m_projectPath = projectPath;
     m_jobFolder.clear();
+    // Changes not saved when the program last closed (it stopped before
+    // they could be) are offered back.
+    const QString autosave = autosavePath(projectPath);
+    if (QFileInfo::exists(autosave)) {
+        KaraokeProject recovered;
+        const bool newer = QFileInfo(autosave).lastModified() >= QFileInfo(projectPath).lastModified();
+        if (newer && loadProject(autosave, &recovered, nullptr)
+            && ask(QStringLiteral("This song has changes that were not saved (the program closed before they "
+                                  "could be). Get them back?"),
+                   QMessageBox::Yes | QMessageBox::No)
+                   == QMessageBox::Yes) {
+            m_project = recovered;
+            m_recovered = true;
+            m_dirty = true;
+        } else {
+            QFile::remove(autosave);
+        }
+    }
     showReview();
     return true;
 }
@@ -690,19 +730,32 @@ void SongMakerDialog::discardWork()
 
 QWidget* SongMakerDialog::buildReviewPage()
 {
-    auto* page = new QWidget(this);
+    // Scrolls when the screen is too small for all of it.
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto* page = new QWidget(scroll);
+    scroll->setWidget(page);
     auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(label(QStringLiteral("Words and Timing"), page, QStringLiteral("settingsSection")));
     m_reviewHint = label(QString(), page, QStringLiteral("settingsHint"));
     layout->addWidget(m_reviewHint);
-    m_lines = new QTableWidget(0, 2, page);
-    m_lines->setObjectName(QStringLiteral("lyricLines"));
-    m_lines->setHorizontalHeaderLabels({QStringLiteral("Starts at"), QStringLiteral("Words")});
-    m_lines->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_lines->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    m_lines->verticalHeader()->setVisible(false);
-    m_lines->setSelectionBehavior(QAbstractItemView::SelectRows);
-    layout->addWidget(m_lines, 1);
+    m_editor = new SongEditor(page);
+    theme::setMinimumHeight(m_editor, 330);
+    m_lines = m_editor->lineTable();
+    layout->addWidget(m_editor, 1);
+    m_autosave = new QTimer(this);
+    m_autosave->setSingleShot(true);
+    m_autosave->setInterval(2000);
+    connect(m_autosave, &QTimer::timeout, this, &SongMakerDialog::autosaveNow);
+    connect(m_editor, &SongEditor::edited, this, [this] {
+        fillLines();
+        changed();
+    });
+    // After the undo history has moved (an edit, undo or redo).
+    connect(m_editor->undoStack(), &QUndoStack::indexChanged, this, &SongMakerDialog::savedSongChanged);
+    connect(m_editor, &SongEditor::message, this, [this](const QString& text, bool problem) { setStatus(text, problem); });
     auto* row = new QHBoxLayout;
     m_reviewBack = button(QStringLiteral("Back"), page);
     auto* back = m_reviewBack;
@@ -727,13 +780,48 @@ QWidget* SongMakerDialog::buildReviewPage()
         if (leaveReview())
             showPage(Page::Songs);
     });
-    return page;
+    return scroll;
+}
+
+void SongMakerDialog::openEditor()
+{
+    const QString instrumental = m_jobFolder.isEmpty()
+                                     ? QFileInfo(m_projectPath).dir().filePath(m_project.instrumentalFile)
+                                     : QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3"));
+    m_editor->open(&m_project, instrumental, m_project.sourcePath);
+}
+
+QString SongMakerDialog::autosavePath(const QString& projectPath) const
+{
+    const QByteArray key = QCryptographicHash::hash(QFileInfo(projectPath).absoluteFilePath().toUtf8(),
+                                                    QCryptographicHash::Sha1)
+                               .toHex();
+    return QDir(workFolder()).filePath(QStringLiteral("autosave/%1.fksproj").arg(QString::fromLatin1(key)));
+}
+
+void SongMakerDialog::autosaveNow()
+{
+    m_autosave->stop();
+    if (m_projectPath.isEmpty() || !m_dirty)
+        return;
+    const QString path = autosavePath(m_projectPath);
+    QString error;
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !saveProject(m_project, path, &error))
+        qCWarning(lcUi).noquote() << "Song Maker: unsaved changes could not be kept:" << error;
+}
+
+void SongMakerDialog::removeAutosave()
+{
+    m_autosave->stop();
+    if (!m_projectPath.isEmpty())
+        QFile::remove(autosavePath(m_projectPath));
 }
 
 void SongMakerDialog::showReview()
 {
     if (!m_projectPath.isEmpty())
         m_reviewHint->setText(QStringLiteral("Change the words or times, play the song to check, then save."));
+    openEditor();
     fillLines();
     setStatus({});
     showPage(Page::Review);
@@ -755,82 +843,65 @@ void SongMakerDialog::fillLines()
         m_lines->setItem(i, 1, words);
     }
     m_filling = false;
+    if (m_editor->currentLine() >= 0)
+        m_editor->setCurrentLine(m_editor->currentLine());
 }
 
 void SongMakerDialog::onLineEdited(int row, int column)
 {
     if (m_filling || row < 0 || row >= m_project.lyrics.lines.size())
         return;
-    LyricLine& line = m_project.lyrics.lines[row];
     const QString text = m_lines->item(row, column)->text();
     if (column == 1) {
-        const QList<LyricLine> parsed = linesFromText(text);
-        if (parsed.isEmpty()) {
+        if (!m_editor->edit(QStringLiteral("Change the words"),
+                            [&](KaraokeProject& p) { return setLineText(p.lyrics, row, text); }))
             fillLines();
-            return;
-        }
-        line.words = parsed.first().words;  // retimed across the line when saved
-    } else {
-        const qint64 start = parseClock(text);
-        if (start < 0 || start >= m_project.lyrics.durationMs) {
-            setStatus(QStringLiteral("Please type a time like 1:23.4"), true);
-            fillLines();
-            return;
-        }
-        if (line.startMs >= 0 && line.endMs > line.startMs) {
-            const qint64 delta = start - line.startMs;
-            line.startMs += delta;
-            line.endMs += delta;
-            for (TimedWord& w : line.words) {
-                if (w.startMs >= 0)
-                    w.startMs += delta;
-                if (w.endMs >= 0)
-                    w.endMs += delta;
-            }
-        } else {
-            // A line that had no time: it lasts until the next timed line
-            // (at most a moment per word).
-            line.startMs = start;
-            qint64 next = m_project.lyrics.durationMs;
-            for (int k = row + 1; k < m_project.lyrics.lines.size(); ++k) {
-                if (m_project.lyrics.lines[k].startMs >= 0) {
-                    next = m_project.lyrics.lines[k].startMs;
-                    break;
-                }
-            }
-            line.endMs = std::min(next - 100, start + 600 * qint64(line.words.size()));
-            for (TimedWord& w : line.words)
-                w.startMs = w.endMs = -1;
-        }
-        m_project.uncertainLines.removeAll(line.text());
+        return;
+    }
+    const qint64 start = parseClock(text);
+    if (start < 0 || start >= m_project.lyrics.durationMs) {
+        setStatus(QStringLiteral("Please type a time like 1:23.4"), true);
+        fillLines();
+        return;
+    }
+    const bool changed = m_editor->edit(QStringLiteral("Change when a line starts"), [&](KaraokeProject& p) {
+        const QString words = p.lyrics.lines[row].text();
+        const bool timed = p.lyrics.lines[row].startMs >= 0;
+        if (!(timed ? moveLine(p.lyrics, row, start) : placeLine(p.lyrics, row, start)))
+            return false;
+        p.uncertainLines.removeAll(words);
+        return true;
+    });
+    if (!changed) {
+        setStatus(QStringLiteral("There is no room for the line there: move the lines around it first."), true);
+        fillLines();
+        return;
     }
     setStatus({});
-    fillLines();
-    changed();
 }
 
 void SongMakerDialog::shiftSelected(qint64 deltaMs)
 {
-    const auto rows = m_lines->selectionModel()->selectedRows();
-    for (const QModelIndex& index : rows) {
-        LyricLine& line = m_project.lyrics.lines[index.row()];
-        if (line.startMs < 0)
-            continue;
-        const qint64 delta = std::max(-line.startMs, deltaMs);
-        line.startMs += delta;
-        line.endMs += delta;
-        for (TimedWord& w : line.words) {
-            if (w.startMs >= 0)
-                w.startMs += delta;
-            if (w.endMs >= 0)
-                w.endMs += delta;
-        }
-    }
-    fillLines();
-    for (const QModelIndex& index : rows)
-        m_lines->selectRow(index.row());
-    if (!rows.isEmpty())
-        changed();
+    QList<int> rows;
+    for (const QModelIndex& index : m_lines->selectionModel()->selectedRows())
+        rows.append(index.row());
+    std::sort(rows.begin(), rows.end());
+    if (deltaMs > 0)
+        std::reverse(rows.begin(), rows.end());  // the last first, so they do not block each other
+    m_editor->edit(deltaMs < 0 ? QStringLiteral("Lines earlier") : QStringLiteral("Lines later"),
+                   [&](KaraokeProject& p) {
+                       bool moved = false;
+                       for (const int row : rows) {
+                           const qint64 start = p.lyrics.lines[row].startMs;
+                           if (start >= 0)
+                               moved = moveLine(p.lyrics, row, std::max<qint64>(0, start + deltaMs)) || moved;
+                       }
+                       return moved;
+                   },
+                   900);
+    for (const int row : rows)
+        m_lines->selectionModel()->select(m_lines->model()->index(row, 0),
+                                          QItemSelectionModel::Select | QItemSelectionModel::Rows);
 }
 
 void SongMakerDialog::previewCurrent()
@@ -895,7 +966,9 @@ void SongMakerDialog::saveCurrent()
             setStatus(QStringLiteral("The song could not be saved: %1").arg(error), true);
             return;
         }
+        removeAutosave();
         m_dirty = false;
+        m_recovered = false;
         showPage(Page::Songs);
         setStatus(QStringLiteral("Saved."));
     }
@@ -910,8 +983,19 @@ void SongMakerDialog::changed()
 {
     if (m_projectPath.isEmpty())
         checkpoint();
+    // A saved song: see the undo history (savedSongChanged).
+}
+
+void SongMakerDialog::savedSongChanged()
+{
+    if (m_projectPath.isEmpty() || !m_editor->isOpen())
+        return;
+    // Undone back to what was saved: nothing to save.
+    m_dirty = m_recovered || !m_editor->undoStack()->isClean();
+    if (m_dirty)
+        m_autosave->start();
     else
-        m_dirty = true;
+        removeAutosave();
 }
 
 bool SongMakerDialog::checkpoint()
@@ -957,7 +1041,9 @@ bool SongMakerDialog::leaveReview()
         saveCurrent();
         return !m_dirty;  // stays if saving failed
     }
+    removeAutosave();
     m_dirty = false;
+    m_recovered = false;
     return true;
 }
 

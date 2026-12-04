@@ -3,6 +3,7 @@
 #include "BusTestPlayer.h"
 #include "MainWindow.h"
 #include "SettingsDialog.h"
+#include "SongEditor.h"
 #include "SongMakerDialog.h"
 #include "SongSettings.h"
 #include "SongPair.h"
@@ -10,6 +11,9 @@
 #include "maker/KaraokeProject.h"
 #include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
+#include "SongPreview.h"
+#include "SongTimeline.h"
+#include "ui/Theme.h"
 
 #include <QApplication>
 #include <QDir>
@@ -23,6 +27,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUndoStack>
 
 using namespace maker;
 
@@ -78,6 +83,8 @@ private slots:
     void anUnfinishedSongIsKeptAndFinishedLater();
     void unfinishedWorkCanBeDeleted();
     void changesToASavedSongAreNotLostByClosing();
+    void unsavedChangesComeBackAfterACrash();
+    void theEditorFitsALaptopScreen();
     void openedFromSettingsOnlyWhereSongsAreMade();
 
 private:
@@ -86,6 +93,7 @@ private:
     QTemporaryDir m_media;
     std::unique_ptr<QTemporaryDir> m_data;
     std::unique_ptr<SongMakerDialog> m_dialog;
+    SongMakerDialog::Context m_context;
     QStringList m_previews;
     QStringList m_questions;
     QMessageBox::StandardButton m_answer = QMessageBox::Yes;
@@ -116,6 +124,7 @@ void TestSongMakerDialog::init()
     };
     m_questions.clear();
     m_answer = QMessageBox::Yes;
+    m_context = context;
     m_dialog = std::make_unique<SongMakerDialog>(context);
     m_dialog->show();
 }
@@ -415,6 +424,90 @@ void TestSongMakerDialog::openedFromSettingsOnlyWhereSongsAreMade()
     studio.setSongMakerFolder(madeBefore.path());
     QVERIFY(studio.songMakerAvailable());
     QVERIFY(studio.openSettings()->pageNames().contains(QStringLiteral("Song Maker")));
+}
+
+void TestSongMakerDialog::unsavedChangesComeBackAfterACrash()
+{
+    makeSong(QStringLiteral("Crash"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    const QString projectPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+    const QString autosave = m_dialog->autosavePath(projectPath);
+    QVERIFY(m_dialog->editSong(projectPath));
+    m_dialog->lineTable()->selectRow(0);
+    QTest::mouseClick(m_dialog->laterButton(), Qt::LeftButton);
+    m_dialog->autosaveNow();
+    QVERIFY(QFile::exists(autosave));
+    // Undone back to what was saved: nothing to keep.
+    m_dialog->editor()->undoStack()->undo();
+    QVERIFY(!QFile::exists(autosave));
+    m_dialog->editor()->undoStack()->redo();
+    m_dialog->autosaveNow();
+    QVERIFY(QFile::exists(autosave));
+    // The program stops without asking anything (a crash or power cut).
+    m_dialog.reset();
+    m_dialog = std::make_unique<SongMakerDialog>(m_context);
+    m_questions.clear();
+    m_answer = QMessageBox::Yes;
+    QVERIFY(m_dialog->editSong(projectPath));
+    QCOMPARE(m_questions.size(), 1);
+    QVERIFY(m_questions.first().contains(QStringLiteral("not saved")));
+    QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, qint64(1200));
+    // Leaving asks to save; dropping them removes the kept copy.
+    m_answer = QMessageBox::Discard;
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QVERIFY(!QFile::exists(autosave));
+    KaraokeProject saved;
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    QCOMPARE(saved.lyrics.lines[0].startMs, qint64(1000));
+    // Not wanted back: the kept copy goes, the song is as saved.
+    QVERIFY(m_dialog->editSong(projectPath));
+    QTest::mouseClick(m_dialog->laterButton(), Qt::LeftButton);  // nothing chosen: nothing moves
+    m_dialog->lineTable()->selectRow(0);
+    QTest::mouseClick(m_dialog->laterButton(), Qt::LeftButton);
+    m_dialog->autosaveNow();
+    m_dialog.reset();
+    m_dialog = std::make_unique<SongMakerDialog>(m_context);
+    m_answer = QMessageBox::No;
+    QVERIFY(m_dialog->editSong(projectPath));
+    QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, qint64(1000));
+    QVERIFY(!QFile::exists(autosave));
+}
+
+void TestSongMakerDialog::theEditorFitsALaptopScreen()
+{
+    makeSong(QStringLiteral("Small Screen"), QStringLiteral("a little tune\nanother line of it\nand one more"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    const QString snapshots = qEnvironmentVariable("FKS_SNAPSHOT_DIR");
+    SongEditor* editor = m_dialog->editor();
+    for (const int percent : {80, 100, 125, 150}) {
+        theme::setScalePercent(percent);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::ApplicationFontChange);
+        QCoreApplication::processEvents();
+        const QString at = QStringLiteral("at %1%").arg(percent);
+        // A 1366x768 laptop, with room for the taskbar and title bar.
+        const QSize least = m_dialog->minimumSizeHint().expandedTo(m_dialog->minimumSize());
+        QVERIFY2(least.width() <= 1366 && least.height() <= 705,
+                 qPrintable(at + QStringLiteral(" %1x%2").arg(least.width()).arg(least.height())));
+        m_dialog->resize(1366, 705);
+        QCoreApplication::processEvents();
+        // Everything is there without scrolling.
+        QWidget* page = editor->parentWidget();
+        QVERIFY2(page->height() <= page->parentWidget()->height(),
+                 qPrintable(at + QStringLiteral(" page %1, room %2").arg(page->height()).arg(page->parentWidget()->height())));
+        for (QWidget* w : std::initializer_list<QWidget*>{editor->playButton(), editor->timeline(), editor->lineTable(),
+                                                          editor->preview(), m_dialog->saveButton()}) {
+            QVERIFY2(w->isVisible() && w->width() > 0 && w->height() > 0, qPrintable(at + QLatin1Char(' ') + w->objectName()));
+        }
+        QVERIFY2(editor->timeline()->height() >= editor->timeline()->sizeHint().height(), qPrintable(at));
+        QVERIFY2(editor->lineTable()->height() >= theme::px(60), qPrintable(at));
+        if (!snapshots.isEmpty())
+            m_dialog->grab().save(QDir(snapshots).filePath(QStringLiteral("review-1366x705-%1.png").arg(percent)));
+    }
+    theme::setScalePercent(100);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::ApplicationFontChange);
+    QCoreApplication::processEvents();
 }
 
 QTEST_MAIN(TestSongMakerDialog)

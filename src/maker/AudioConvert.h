@@ -16,7 +16,7 @@ namespace maker {
 enum class AudioTarget {
     Wav44kStereo,  // 16-bit PCM, 44.1 kHz, stereo: input to separation
     Wav16kMono,    // 16-bit PCM, 16 kHz, mono: input to transcription
-    Mp3,           // LAME VBR (about 190 kbit/s), 44.1 kHz stereo, no tags
+    Mp3,           // LAME VBR (about 190 kbit/s), 44.1 kHz stereo, Xing header, no tags
 };
 
 struct ConvertControl {

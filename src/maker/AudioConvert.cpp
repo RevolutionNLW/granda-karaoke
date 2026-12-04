@@ -137,7 +137,9 @@ bool convertAudio(const QString& input, const QString& output, AudioTarget targe
         break;
     case AudioTarget::Mp3:
         caps = QStringLiteral("audio/x-raw,rate=44100,channels=2");
-        encoder = QStringLiteral("lamemp3enc target=quality quality=2");
+        // A Xing header: players know the exact length and can seek
+        // exactly (VBR frames differ in size).
+        encoder = QStringLiteral("lamemp3enc target=quality quality=2 ! xingmux");
         break;
     }
     const QString partial = output + QStringLiteral(".partial");
@@ -172,6 +174,7 @@ QList<AudioComponent> requiredAudioComponents()
         {"fakesink", "measuring the song's length"},
         {"wavenc", "writing WAV for separating and listening"},
         {"lamemp3enc", "writing the MP3"},
+        {"xingmux", "writing the MP3's length and seek table"},
         {"flacparse", "reading FLAC"},
         {"flacdec", "reading FLAC"},
         {"id3demux", "reading MP3 (and ID3 tags in other files)"},

@@ -51,7 +51,7 @@ if [[ -d "$LINK" ]]; then
 else
     bad "MacOS/lib/gstreamer-1.0 missing (program would not see itself as packaged)"
 fi
-expected="aiff apetag audioconvert audiofx audioparsers audioresample audiotestsrc autodetect coreelements flac id3demux isomp4 lame mpg123 ogg opus opusparse osxaudio pbtypes playback soundtouch typefindfunctions volume vorbis wavenc wavparse"
+expected="aiff apetag audioconvert audiofx audioparsers audioresample audiotestsrc autodetect coreelements flac id3demux isomp4 lame mpg123 ogg opus opusparse osxaudio pbtypes playback soundtouch typefindfunctions volume vorbis wavenc wavparse xingmux"
 actual=$(ls "$LINK" 2>/dev/null | sed -n 's/^libgst\(.*\)\.dylib$/\1/p' | sort | xargs)
 [[ "$actual" == "$expected" ]] && pass "plugins: $actual" || bad "plugins differ: '$actual'"
 for f in QtCore QtGui QtWidgets QtSql; do

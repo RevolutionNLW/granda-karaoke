@@ -19,6 +19,8 @@ class QPushButton;
 class QRadioButton;
 class QStackedWidget;
 class QTableWidget;
+class QTimer;
+class SongEditor;
 
 // The Karaoke Song Maker (see docs/design/v0.2.0-karaoke-maker.md): make a
 // karaoke song from a music file on this computer, check and correct its
@@ -62,6 +64,12 @@ public:
     QLineEdit* artistEdit() const { return m_artist; }
     QPlainTextEdit* lyricsEdit() const { return m_lyricsText; }
     QRadioButton* listenChoice() const { return m_listen; }
+    SongEditor* editor() const { return m_editor; }
+    // Where unsaved changes to a saved song are kept until it is saved (a
+    // copy of its project, written a moment after each change).
+    QString autosavePath(const QString& projectPath) const;
+    // For tests: write the pending autosave now.
+    void autosaveNow();
     maker::MakeJob* job() const { return m_job; }
     const maker::KaraokeProject& project() const { return m_project; }
     // Instead of the file chooser (tests and drag-and-drop).
@@ -106,11 +114,14 @@ private:
     bool anyUnfinishedSelected() const;
     void deleteSelected();
     void changed();         // the lyrics or times were changed
+    void savedSongChanged();
     bool checkpoint();      // an unfinished song's draft is kept on disk
     // Leaving the review: false if the user chose to stay.
     bool leaveReview();
     QMessageBox::StandardButton ask(const QString& text, QMessageBox::StandardButtons buttons);
     QString draftPath() const;
+    void openEditor();
+    void removeAutosave();
 
     Context m_context;
     QStackedWidget* m_pages = nullptr;
@@ -136,7 +147,9 @@ private:
     QLabel* m_timeLeft = nullptr;
     QPushButton* m_cancel = nullptr;
     // Review
-    QTableWidget* m_lines = nullptr;
+    SongEditor* m_editor = nullptr;
+    QTableWidget* m_lines = nullptr;  // the editor's
+    QTimer* m_autosave = nullptr;
     QLabel* m_reviewHint = nullptr;
     QPushButton* m_earlier = nullptr;
     QPushButton* m_later = nullptr;
@@ -152,6 +165,7 @@ private:
     QString m_projectPath;  // the saved song being edited (empty for a new one)
     bool m_filling = false;
     bool m_dirty = false;            // unsaved changes to a saved song
+    bool m_recovered = false;        // its unsaved changes were brought back after a crash
     bool m_closeAfterCancel = false;
     bool m_asking = false;           // a question is open (no second one)
 };

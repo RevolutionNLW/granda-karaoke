@@ -137,7 +137,7 @@ PLUGINS=(
     osxaudio
     soundtouch audiofx
     mpg123 audioparsers id3demux apetag
-    flac wavparse wavenc lame aiff ogg vorbis opus opusparse isomp4
+    flac wavparse wavenc lame xingmux aiff ogg vorbis opus opusparse isomp4
 )
 PLUGIN_DIR="$CONTENTS/PlugIns/gstreamer/plugins"
 mkdir -p "$PLUGIN_DIR" "$MACOS/lib"

@@ -57,16 +57,22 @@ add_library(fks_maker STATIC
     src/maker/KaraokeProject.h
     src/maker/LyricsAlignment.cpp
     src/maker/LyricsAlignment.h
+    src/maker/LyricsEditing.cpp
+    src/maker/LyricsEditing.h
     src/maker/MakerEngine.cpp
     src/maker/MakerEngine.h
     src/maker/MusicalTiming.cpp
     src/maker/MusicalTiming.h
     src/maker/PlaybackLyrics.cpp
     src/maker/PlaybackLyrics.h
+    src/maker/PreviewAudio.cpp
+    src/maker/PreviewAudio.h
     src/maker/SongSaver.cpp
     src/maker/SongSaver.h
     src/maker/SongLyrics.cpp
     src/maker/SongLyrics.h
+    src/maker/Waveform.cpp
+    src/maker/Waveform.h
 )
 target_include_directories(fks_maker PUBLIC src)
 target_link_libraries(fks_maker PUBLIC fks_cdg fks_lyrics fks_library Qt6::Core Qt6::Gui GStreamer::GStreamer)
@@ -205,6 +211,12 @@ add_library(fks_core STATIC
     src/SongMakerCheck.h
     src/SongMakerDialog.cpp
     src/SongMakerDialog.h
+    src/SongEditor.cpp
+    src/SongEditor.h
+    src/SongPreview.cpp
+    src/SongPreview.h
+    src/SongTimeline.cpp
+    src/SongTimeline.h
     src/SettingsDialog.h
     src/update/UpdateKeys.h
     src/update/UpdateManifest.cpp

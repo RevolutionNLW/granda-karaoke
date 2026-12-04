@@ -1,0 +1,480 @@
+// The Song Maker's editor: changes made by hand to lines and words, the
+// preview player (seek, loop), the timeline and the editor window (undo,
+// autosave and recovery). Invented lyrics and synthetic audio only.
+#include "SongEditor.h"
+#include "SongPreview.h"
+#include "SongTimeline.h"
+#include "TestMedia.h"
+#include "maker/AudioConvert.h"
+#include "maker/KaraokeProject.h"
+#include "maker/LyricsEditing.h"
+#include "maker/PlaybackLyrics.h"
+#include "maker/PreviewAudio.h"
+
+#include <QCheckBox>
+#include <QDoubleSpinBox>
+#include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QSpinBox>
+#include <QSignalSpy>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QUndoStack>
+
+using namespace maker;
+
+namespace {
+
+LyricLine timedLine(qint64 start, const QStringList& words, qint64 wordMs = 500)
+{
+    LyricLine l;
+    qint64 t = start;
+    for (const QString& w : words) {
+        l.words.append(TimedWord{w, t, t + wordMs});
+        t += wordMs;
+    }
+    l.startMs = start;
+    l.endMs = t;
+    return l;
+}
+
+// Three lines: 2.0-3.5, 5.0-6.0, 9.0-10.5 s in a 20 s song.
+SongLyrics song()
+{
+    SongLyrics s;
+    s.durationMs = 20000;
+    s.lines = {timedLine(2000, {QStringLiteral("the"), QStringLiteral("kettle"), QStringLiteral("sings")}),
+               timedLine(5000, {QStringLiteral("a"), QStringLiteral("tune")}),
+               timedLine(9000, {QStringLiteral("down"), QStringLiteral("the"), QStringLiteral("lane")})};
+    return s;
+}
+
+// Lines in order, not overlapping, words inside their lines and in order.
+bool consistent(const SongLyrics& s)
+{
+    qint64 previous = 0;
+    for (const LyricLine& l : s.lines) {
+        if (l.startMs < 0)
+            continue;
+        if (l.startMs < previous || l.endMs <= l.startMs || l.endMs > s.durationMs)
+            return false;
+        qint64 floor = l.startMs;
+        for (const TimedWord& w : l.words) {
+            if (w.startMs < floor || w.endMs < w.startMs || w.endMs > l.endMs)
+                return false;
+            floor = w.startMs;
+        }
+        previous = l.endMs;
+    }
+    return true;
+}
+
+} // namespace
+
+class TestSongEditor : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void linesMoveWithinTheirNeighbours();
+    void lineEdgesAndWordsAreDragged();
+    void linesAreSplitMergedDuplicatedAndPlaced();
+    void wordsAreRetyped();
+    void thePlayerSeeksAndRepeats();
+    void timelineDragsAskForChanges();
+    void changesAreUndoneAndRedone();
+    void countInsSetByHandFollowTheirLine();
+    void tappingSetsTheTempo();
+    void previewShowsBothKindsOfLyrics();
+
+private:
+    QTemporaryDir m_media;
+    QString m_mp3;
+};
+
+namespace {
+
+KaraokeProject projectOf(const SongLyrics& lyrics)
+{
+    KaraokeProject p;
+    p.lyrics = lyrics;
+    p.timing = steadyGrid(120, 0, lyrics.durationMs, Meter{4, 4});
+    p.timing.tempoManual = false;
+    updateAutomaticTiming(p);
+    return p;
+}
+
+void press(QWidget* w, QEvent::Type type, const QPointF& at, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods = {})
+{
+    QMouseEvent event(type, at, w->mapToGlobal(at), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      buttons, mods);
+    QApplication::sendEvent(w, &event);
+}
+
+void drag(QWidget* w, const QPointF& from, const QPointF& to, Qt::KeyboardModifiers mods = {})
+{
+    press(w, QEvent::MouseButtonPress, from, Qt::LeftButton, mods);
+    press(w, QEvent::MouseMove, (from + to) / 2, Qt::LeftButton, mods);
+    press(w, QEvent::MouseMove, to, Qt::LeftButton, mods);
+    press(w, QEvent::MouseButtonRelease, to, Qt::NoButton, mods);
+}
+
+} // namespace
+
+void TestSongEditor::initTestCase()
+{
+    gst_init(nullptr, nullptr);
+    // A tone, written as the Song Maker writes its MP3s (with a Xing header).
+    const QString tone = m_media.filePath(QStringLiteral("tone-plain.mp3"));
+    QVERIFY(testmedia::writeMp3(tone, 6000));
+    m_mp3 = m_media.filePath(QStringLiteral("tone.mp3"));
+    QString error;
+    QVERIFY2(convertAudio(tone, m_mp3, AudioTarget::Mp3, &error), qPrintable(error));
+}
+
+void TestSongEditor::linesMoveWithinTheirNeighbours()
+{
+    SongLyrics s = song();
+    QVERIFY(moveLine(s, 1, 5500));
+    QCOMPARE(s.lines[1].startMs, qint64(5500));
+    QCOMPARE(s.lines[1].words[1].startMs, qint64(6000));
+    QVERIFY(s.lines[1].manual);
+    QVERIFY(!s.lines[0].manual);
+    // As far as the neighbours allow, no further.
+    QVERIFY(moveLine(s, 1, 1000));
+    QCOMPARE(s.lines[1].startMs, qint64(3500));
+    QVERIFY(moveLine(s, 1, 20000));
+    QCOMPARE(s.lines[1].endMs, qint64(9000));
+    QVERIFY(consistent(s));
+    // No room at all: unchanged.
+    SongLyrics tight = song();
+    tight.lines[1] = timedLine(3500, {QStringLiteral("a"), QStringLiteral("tune")}, 2750);
+    const SongLyrics before = tight;
+    QVERIFY(!moveLine(tight, 1, 9000) || tight.lines[1].startMs == before.lines[1].startMs);
+    QVERIFY(!moveLine(s, 7, 100));
+}
+
+void TestSongEditor::lineEdgesAndWordsAreDragged()
+{
+    SongLyrics s = song();
+    QVERIFY(setLineStart(s, 0, 1500));
+    QCOMPARE(s.lines[0].startMs, qint64(1500));
+    QCOMPARE(s.lines[0].words[0].startMs, qint64(1500));
+    QCOMPARE(s.lines[0].words[1].startMs, qint64(2500));  // others keep their times
+    // Squeezing: the start dragged past the second word pushes it along.
+    QVERIFY(setLineStart(s, 0, 2900));
+    QVERIFY(s.lines[0].words[1].startMs >= 2900 + kMinWordMs);
+    QVERIFY(consistent(s));
+    // Not before the line above, not shorter than the least a line lasts.
+    QVERIFY(setLineStart(s, 1, 0));
+    QCOMPARE(s.lines[1].startMs, s.lines[0].endMs);
+    QVERIFY(setLineEnd(s, 1, 100));
+    QCOMPARE(s.lines[1].endMs, s.lines[1].startMs + kMinLineMs);
+    QVERIFY(setLineEnd(s, 1, 99999));
+    QCOMPARE(s.lines[1].endMs, s.lines[2].startMs);
+    QVERIFY(consistent(s));
+    // A word boundary: the word before ends where the word starts.
+    s = song();
+    QVERIFY(setWordStart(s, 2, 1, 9800));
+    QCOMPARE(s.lines[2].words[1].startMs, qint64(9800));
+    QCOMPARE(s.lines[2].words[0].endMs, qint64(9800));
+    QVERIFY(setWordStart(s, 2, 1, 9200));
+    QCOMPARE(s.lines[2].words[0].endMs, qint64(9200));
+    QVERIFY(setWordStart(s, 2, 2, 99999));  // not past the line's end
+    QCOMPARE(s.lines[2].words[2].startMs, s.lines[2].endMs - kMinWordMs);
+    QVERIFY(consistent(s));
+    QVERIFY(!setWordStart(s, 2, 5, 9000));
+    // Untimed lines cannot be dragged (they are placed).
+    s.lines[1].startMs = s.lines[1].endMs = -1;
+    QVERIFY(!setLineStart(s, 1, 5000));
+}
+
+void TestSongEditor::linesAreSplitMergedDuplicatedAndPlaced()
+{
+    SongLyrics s = song();
+    QVERIFY(splitLine(s, 0, 1));
+    QCOMPARE(s.lines.size(), 4);
+    QCOMPARE(s.lines[0].text(), QStringLiteral("the"));
+    QCOMPARE(s.lines[1].text(), QStringLiteral("kettle sings"));
+    QCOMPARE(s.lines[0].endMs, qint64(2500));
+    QCOMPARE(s.lines[1].startMs, qint64(2500));
+    QCOMPARE(s.lines[1].endMs, qint64(3500));
+    QVERIFY(consistent(s));
+    QVERIFY(!splitLine(s, 0, 0));
+    QVERIFY(!splitLine(s, 0, 1));  // one word: nothing to split
+    QVERIFY(mergeWithNext(s, 0));
+    QCOMPARE(s.lines.size(), 3);
+    QCOMPARE(s.lines[0].text(), QStringLiteral("the kettle sings"));
+    QCOMPARE(s.lines[0].startMs, qint64(2000));
+    QCOMPARE(s.lines[0].endMs, qint64(3500));
+    QCOMPARE(s.lines[0].words[1].startMs, qint64(2500));
+    QVERIFY(!mergeWithNext(s, 2));
+    // A copy waits to be placed; placing it finds room after the line above.
+    const int copy = duplicateLine(s, 1);
+    QCOMPARE(copy, 2);
+    QCOMPARE(s.lines[2].text(), QStringLiteral("a tune"));
+    QCOMPARE(s.lines[2].startMs, qint64(-1));
+    QVERIFY(placeLine(s, 2, 7000));
+    QCOMPARE(s.lines[2].startMs, qint64(7000));
+    QVERIFY(s.lines[2].endMs <= s.lines[3].startMs);
+    QVERIFY(consistent(s));
+    QVERIFY(!placeLine(s, 2, 8990));  // no room before the next line
+    QVERIFY(deleteLine(s, 2));
+    QCOMPARE(s.lines.size(), 3);
+    QCOMPARE(insertLine(s, 3, QStringLiteral("  and   home  ")), 3);
+    QCOMPARE(s.lines[3].text(), QStringLiteral("and home"));
+    QCOMPARE(insertLine(s, 0, QStringLiteral("   ")), -1);
+    QCOMPARE(insertLine(s, 9, QStringLiteral("x")), -1);
+    QVERIFY(placeLine(s, 3, 15000));
+    QString error;
+    QVERIFY2(completeTimes(s, &error), qPrintable(error));
+}
+
+void TestSongEditor::wordsAreRetyped()
+{
+    SongLyrics s = song();
+    // The same number of words: times kept.
+    QVERIFY(setLineText(s, 0, QStringLiteral("the kettle sang")));
+    QCOMPARE(s.lines[0].words[2].text, QStringLiteral("sang"));
+    QCOMPARE(s.lines[0].words[2].startMs, qint64(3000));
+    // Another number: shared over the line again.
+    QVERIFY(setLineText(s, 0, QStringLiteral("the old kettle sang")));
+    QCOMPARE(s.lines[0].words.size(), 4);
+    QCOMPARE(s.lines[0].startMs, qint64(2000));
+    QCOMPARE(s.lines[0].endMs, qint64(3500));
+    QVERIFY(consistent(s));
+    QVERIFY(!setLineText(s, 0, QStringLiteral("  ")));
+    QVERIFY(s.lines[0].manual);
+}
+
+void TestSongEditor::thePlayerSeeksAndRepeats()
+{
+    PreviewAudio audio(nullptr, QStringLiteral("fakesink"));
+    QSignalSpy problems(&audio, &PreviewAudio::problem);
+    QVERIFY(audio.load(m_mp3, kMp3LyricsOffsetMs, 0));
+    QTRY_VERIFY_WITH_TIMEOUT(audio.durationMs() > 0, 5000);
+    QVERIFY2(std::abs(audio.durationMs() - (6000 - kMp3LyricsOffsetMs)) < 150, qPrintable(QString::number(audio.durationMs())));
+    // A seek is shown at once, and stays until the music is there.
+    audio.seek(2000);
+    QCOMPARE(audio.positionMs(), qint64(2000));
+    QTest::qWait(200);
+    QVERIFY(std::abs(audio.positionMs() - 2000) <= 30);
+    audio.play();
+    QTest::qWait(400);
+    QVERIFY2(audio.positionMs() > 2150 && audio.positionMs() < 2800, qPrintable(QString::number(audio.positionMs())));
+    // Repeating: it goes to the start of the part and never past its end.
+    audio.setLoop(1000, 1500);
+    QVERIFY(audio.positionMs() <= 1100);
+    qint64 latest = 0;
+    bool wrapped = false;
+    qint64 previous = audio.positionMs();
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < 1400) {
+        QTest::qWait(20);
+        latest = std::max(latest, audio.positionMs());
+        wrapped = wrapped || audio.positionMs() < previous - 200;
+        previous = audio.positionMs();
+    }
+    QVERIFY2(latest <= 1500 + 60, qPrintable(QString::number(latest)));
+    QVERIFY(wrapped);
+    audio.clearLoop();
+    audio.pause();
+    QVERIFY(!audio.isPlaying());
+    // At the end it stops there.
+    audio.seek(audio.durationMs() - 200);
+    audio.play();
+    QTRY_VERIFY_WITH_TIMEOUT(!audio.isPlaying(), 3000);
+    QCOMPARE(problems.count(), 0);
+}
+
+void TestSongEditor::timelineDragsAskForChanges()
+{
+    KaraokeProject p = projectOf(song());
+    SongTimeline timeline;
+    timeline.resize(1000, timeline.sizeHint().height());
+    timeline.setProject(&p);
+    timeline.setMsPerPixel(10, 0);
+    timeline.setViewStartMs(0);
+    QCOMPARE(timeline.timeAt(timeline.xAt(4321)), qint64(4321));
+    const double lines = timeline.laneRect(SongTimeline::Lane::Lines).center().y();
+    const double words = timeline.laneRect(SongTimeline::Lane::Words).center().y();
+    // The body of line 2 (5.0-6.0 s) dragged 50 px later: 0.5 s.
+    QSignalSpy moved(&timeline, &SongTimeline::lineMoved);
+    drag(&timeline, {timeline.xAt(5500), lines}, {timeline.xAt(5500) + 50, lines});
+    QCOMPARE(moved.count(), 1);
+    QCOMPARE(moved[0][0].toInt(), 1);
+    QCOMPARE(moved[0][1].toLongLong(), qint64(5500));
+    // Its end edge.
+    QSignalSpy ended(&timeline, &SongTimeline::lineEndDragged);
+    drag(&timeline, {timeline.xAt(6000) - 1, lines}, {timeline.xAt(6000) + 29, lines});
+    QCOMPARE(ended.count(), 1);
+    QCOMPARE(ended[0][1].toLongLong(), qint64(6300));
+    // The start of "kettle" (2.5 s) in the words lane.
+    QSignalSpy word(&timeline, &SongTimeline::wordStartDragged);
+    drag(&timeline, {timeline.xAt(2500) + 2, words}, {timeline.xAt(2500) - 18, words});
+    QCOMPARE(word.count(), 1);
+    QCOMPARE(word[0][1].toInt(), 1);
+    QCOMPARE(word[0][2].toLongLong(), qint64(2300));
+    // A click goes there; a click on a line chooses it and goes to its start.
+    QSignalSpy seek(&timeline, &SongTimeline::seekRequested);
+    QSignalSpy chosen(&timeline, &SongTimeline::lineSelected);
+    drag(&timeline, {timeline.xAt(7000), lines}, {timeline.xAt(7000), lines});
+    QCOMPARE(seek.last()[0].toLongLong(), qint64(7000));
+    drag(&timeline, {timeline.xAt(9500), lines}, {timeline.xAt(9500), lines});
+    QCOMPARE(chosen.last()[0].toInt(), 2);
+    QCOMPARE(seek.last()[0].toLongLong(), qint64(9000));
+    // Shift-drag chooses a part to repeat.
+    QSignalSpy loop(&timeline, &SongTimeline::loopChosen);
+    const double wave = timeline.laneRect(SongTimeline::Lane::Wave).center().y();
+    drag(&timeline, {timeline.xAt(3000), wave}, {timeline.xAt(4500), wave}, Qt::ShiftModifier);
+    QCOMPARE(loop.count(), 1);
+    QCOMPARE(loop[0][0].toLongLong(), qint64(3000));
+    QCOMPARE(loop[0][1].toLongLong(), qint64(4500));
+    // Zooming keeps the moment under the pointer.
+    timeline.setMsPerPixel(20, 9000);
+    QVERIFY(std::abs(timeline.timeAt(timeline.xAt(9000)) - 9000) <= 20);
+    QVERIFY(qFuzzyCompare(timeline.msPerPixel(), 20.0));
+    QImage picture(timeline.size(), QImage::Format_ARGB32);
+    timeline.render(&picture);  // paints without trouble
+}
+
+void TestSongEditor::changesAreUndoneAndRedone()
+{
+    KaraokeProject p = projectOf(song());
+    SongEditor editor;
+    editor.open(&p, m_media.filePath(QStringLiteral("none.mp3")), {});
+    QSignalSpy edited(&editor, &SongEditor::edited);
+    const qint64 before = p.lyrics.lines[1].startMs;
+    QVERIFY(editor.edit(QStringLiteral("Move"), [](KaraokeProject& x) { return moveLine(x.lyrics, 1, 5500); }));
+    QCOMPARE(p.lyrics.lines[1].startMs, qint64(5500));
+    QVERIFY(p.lyrics.lines[1].manual);
+    QCOMPARE(edited.count(), 1);
+    // Nothing changed, or not possible: nothing to undo.
+    QVERIFY(!editor.edit(QStringLiteral("Nothing"), [](KaraokeProject&) { return true; }));
+    QVERIFY(!editor.edit(QStringLiteral("Impossible"), [](KaraokeProject& x) { return moveLine(x.lyrics, 7, 1); }));
+    QCOMPARE(editor.undoStack()->count(), 1);
+    editor.undoStack()->undo();
+    QCOMPARE(p.lyrics.lines[1].startMs, before);
+    QVERIFY(!p.lyrics.lines[1].manual);
+    editor.undoStack()->redo();
+    QCOMPARE(p.lyrics.lines[1].startMs, qint64(5500));
+    // Steps with the same merge id are undone together.
+    for (int i = 0; i < 3; ++i)
+        QVERIFY(editor.edit(QStringLiteral("Later"), [i](KaraokeProject& x) { return moveLine(x.lyrics, 0, 2100 + 100 * i); }, 77));
+    QCOMPARE(editor.undoStack()->count(), 2);
+    editor.undoStack()->undo();
+    QCOMPARE(p.lyrics.lines[0].startMs, qint64(2000));
+    // Line tools on the chosen line: split, then undo.
+    editor.setCurrentLine(0);
+    const int lines = int(p.lyrics.lines.size());
+    QVERIFY(editor.edit(QStringLiteral("Split"), [](KaraokeProject& x) { return splitLine(x.lyrics, 0, 1); }));
+    QCOMPARE(int(p.lyrics.lines.size()), lines + 1);
+    editor.undoStack()->undo();
+    QCOMPARE(int(p.lyrics.lines.size()), lines);
+    editor.close();
+    QVERIFY(!editor.isOpen());
+    QCOMPARE(editor.undoStack()->count(), 0);
+}
+
+void TestSongEditor::countInsSetByHandFollowTheirLine()
+{
+    KaraokeProject p = projectOf(song());
+    SongEditor editor;
+    editor.open(&p, {}, {});
+    // Six dots before line 3 (9.0 s), set by hand.
+    editor.setCurrentLine(2);
+    editor.countInDots()->setValue(6);
+    int i = -1;
+    for (int k = 0; k < p.countIns.size(); ++k)
+        if (p.countIns[k].entranceMs == 9000)
+            i = k;
+    QVERIFY(i >= 0);
+    QCOMPARE(p.countIns[i].dots, 6);
+    QVERIFY(p.countIns[i].manual);
+    // The line moves to 10.0 s: its count-in goes with it.
+    QVERIFY(editor.edit(QStringLiteral("Move"), [](KaraokeProject& x) { return moveLine(x.lyrics, 2, 10000); }));
+    bool followed = false;
+    for (const CountIn& c : p.countIns)
+        followed = followed || (c.manual && c.entranceMs == 10000 && c.dots == 6);
+    QVERIFY(followed);
+    // Switched off by hand: kept off (and not made again).
+    editor.setCurrentLine(2);
+    editor.countInChoice()->click();
+    bool off = false;
+    for (const CountIn& c : p.countIns)
+        off = off || (c.entranceMs == 10000 && !c.enabled);
+    QVERIFY(off);
+    QVERIFY(countInsForPlayback(p).size() < p.countIns.size());
+}
+
+void TestSongEditor::tappingSetsTheTempo()
+{
+    KaraokeProject p = projectOf(song());
+    p.timing = {};
+    SongEditor editor;
+    editor.open(&p, {}, {});
+    QVERIFY(!p.timing.hasGrid());
+    // Taps at 100 a minute from 1.2 s (wall clock as tapped).
+    for (int k = 0; k < 8; ++k)
+        editor.tapTempo(1200 + 600 * k + (k % 2 ? 8 : -8), 1000 + 600 * k);
+    QVERIFY(p.timing.hasGrid());
+    QVERIFY(p.timing.tempoManual);
+    QVERIFY(std::abs(p.timing.averageBpm() - 100) < 1);
+    QVERIFY(p.timing.isDownbeat(int(std::lround(p.timing.beatAt(1200)))));  // the first tap begins a bar
+    QVERIFY(std::abs(p.timing.msAt(std::round(p.timing.beatAt(1200))) - 1200) <= 15);
+    QCOMPARE(editor.undoStack()->count(), 1);  // one tapping, one step
+    QVERIFY(!p.countIns.isEmpty());            // count-ins follow from the beat
+    QVERIFY(std::abs(editor.tempoBox()->value() - 100) < 1);
+    // A pause, then tapping again starts afresh (a new step).
+    for (int k = 0; k < 6; ++k)
+        editor.tapTempo(4000 + 500 * k, 10000 + 500 * k);
+    QVERIFY(std::abs(p.timing.averageBpm() - 120) < 1);
+    QCOMPARE(editor.undoStack()->count(), 2);
+    // Tap Along moves the beats to the taps, the tempo stays.
+    editor.tapAlong(4100, 20000);
+    editor.tapAlong(4600, 20500);
+    QVERIFY(std::abs(p.timing.averageBpm() - 120) < 1);
+    QVERIFY(std::abs(p.timing.msAt(std::round(p.timing.beatAt(4600))) - 4600) <= 2);
+    // A tempo typed in, and the time signature.
+    editor.setTempo(90);
+    QVERIFY(std::abs(p.timing.averageBpm() - 90) < 0.5);
+    editor.setMeter(Meter{3, 4});
+    QCOMPARE(p.timing.meter, (Meter{3, 4}));
+    QVERIFY(p.timing.meterManual);
+    editor.undoStack()->undo();
+    QCOMPARE(p.timing.meter, (Meter{4, 4}));
+}
+
+void TestSongEditor::previewShowsBothKindsOfLyrics()
+{
+    KaraokeProject p = projectOf(song());
+    SongPreview preview;
+    preview.resize(480, 270);
+    preview.setProject(p);
+    const auto lit = [](const QImage& image) {
+        int count = 0;
+        for (int y = 0; y < image.height(); y += 2)
+            for (int x = 0; x < image.width(); x += 2)
+                count += qGray(image.pixel(x, y)) > 90;
+        return count;
+    };
+    preview.setPosition(2600);  // "kettle" being sung
+    const QImage modern = preview.grabbed();
+    QVERIFY(lit(modern) > 50);
+    preview.setMode(SongPreview::Mode::Cdg);
+    const QImage cdg = preview.grabbed();
+    QVERIFY(lit(cdg) > 50);
+    QVERIFY(modern != cdg);
+    // Untimed lines: it says what is needed instead.
+    p.lyrics.lines[1].startMs = p.lyrics.lines[1].endMs = -1;
+    for (TimedWord& w : p.lyrics.lines[1].words)
+        w.startMs = w.endMs = -1;
+    p.lyrics.lines[2].startMs = 1000;  // out of order: cannot be completed
+    preview.setProject(p);
+    QVERIFY(lit(preview.grabbed()) > 0);
+}
+
+QTEST_MAIN(TestSongEditor)
+#include "tst_songeditor.moc"
