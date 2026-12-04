@@ -676,6 +676,7 @@ void SongMakerDialog::onJobFinished()
     m_project.sourceSha256 = fileSha256(m_musicFile);
     m_project.separationModel = QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
     m_project.created = QDateTime::currentDateTimeUtc();
+    m_project.heard = heard.mid(0, kMaxProjectHeardWords);
     if (m_listen->isChecked()) {
         m_project.lyrics.lines = draftLinesFromHeard(heard);
         tidyTimes(m_project.lyrics.lines, m_project.lyrics.durationMs);
@@ -835,13 +836,10 @@ void SongMakerDialog::fillLines()
     for (int i = 0; i < lines.size(); ++i) {
         auto* time = new QTableWidgetItem(clock(lines[i].startMs));
         auto* words = new QTableWidgetItem(lines[i].text());
-        if (lines[i].startMs < 0) {
-            time->setBackground(QColor(0xF0, 0xC8, 0x40, 90));
-            time->setToolTip(QStringLiteral("Not heard clearly: type when this line starts"));
-        }
         m_lines->setItem(i, 0, time);
         m_lines->setItem(i, 1, words);
     }
+    m_editor->markLines();  // what to check
     m_filling = false;
     if (m_editor->currentLine() >= 0)
         m_editor->setCurrentLine(m_editor->currentLine());

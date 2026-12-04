@@ -1,5 +1,6 @@
 #pragma once
 
+#include "maker/LyricsAlignment.h"
 #include "maker/MusicalTiming.h"
 #include "maker/SongLyrics.h"
 
@@ -35,12 +36,20 @@ struct KaraokeProject {
     // Where a voice was heard in the separated vocal (found when the song
     // was made; the vocal itself is not kept).
     QList<std::pair<qint64, qint64>> voiceHeard;
+    // The words heard in the vocal, with their times (to time the words
+    // again without listening again).
+    QList<HeardWord> heard;
+    // Things to check that the user said are right (ReviewFlag::key), so
+    // they are not shown again.
+    QStringList checked;
     QDateTime created;
     QDateTime modified;
 };
 
 // The automatic count-ins and instrumental sections made again for the
-// lyrics as they are now (what was set by hand is kept).
+// lyrics as they are now (what was set by hand is kept), and the parts of
+// the song named by typed labels ("Verse", "Chorus": from each labelled
+// line to the end of the line before the next label).
 void updateAutomaticTiming(KaraokeProject& project);
 
 // What a project may hold (more is a damaged or hostile file): it is read
@@ -55,6 +64,8 @@ inline constexpr int kMaxProjectAnchors = 20000;
 inline constexpr int kMaxProjectCountIns = 500;
 inline constexpr int kMaxProjectSections = 1000;
 inline constexpr int kMaxProjectVoiceSpans = 50000;
+inline constexpr int kMaxProjectHeardWords = 50000;
+inline constexpr int kMaxProjectChecked = 5000;
 
 QByteArray projectToJson(const KaraokeProject& project);
 // False with *error (plain words) for unreadable or newer-format projects.

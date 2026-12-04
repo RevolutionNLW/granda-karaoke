@@ -74,6 +74,7 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
             qint64 from;  // offsets (ms)
             qint64 to;
             qint64 dtw;   // DTW time (ms), or -1
+            double p;     // probability, or -1
         };
         QList<Token> tokens;
         for (const QJsonValue tokValue : seg.value(QStringLiteral("tokens")).toArray()) {
@@ -84,7 +85,9 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
             const QJsonObject offsets = tok.value(QStringLiteral("offsets")).toObject();
             const qint64 dtw = tok.value(QStringLiteral("t_dtw")).toInteger(-1);
             const qint64 from = offsets.value(QStringLiteral("from")).toInteger(0);
-            tokens.append(Token{t, from, offsets.value(QStringLiteral("to")).toInteger(from), dtw >= 0 ? dtw * 10 : -1});
+            const double p = tok.value(QStringLiteral("p")).toDouble(-1);
+            tokens.append(Token{t, from, offsets.value(QStringLiteral("to")).toInteger(from), dtw >= 0 ? dtw * 10 : -1,
+                                p >= 0 && p <= 1 ? p : -1});
         }
         if (tokens.isEmpty())
             continue;
@@ -109,17 +112,22 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
         struct Raw {
             QString text;
             qint64 start;
+            double probability;
         };
         QList<Raw> raw;
         QString text;
         qint64 start = -1;
+        double pSum = 0;
+        int pCount = 0;
         int depth = 0;  // inside [..] or (..): sound descriptions, not lyrics
         const auto flush = [&] {
             const QString trimmed = text.trimmed();
             if (!trimmed.isEmpty() && !normaliseWord(trimmed).isEmpty() && start >= 0)
-                raw.append(Raw{trimmed, start});
+                raw.append(Raw{trimmed, start, pCount > 0 ? pSum / pCount : -1});
             text.clear();
             start = -1;
+            pSum = 0;
+            pCount = 0;
         };
         for (const Token& tok : tokens) {
             const QString& t = tok.text;
@@ -141,13 +149,17 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
             if (start < 0)
                 start = tok.dtw >= 0 ? tok.dtw : tok.from;
             text += t;
+            if (tok.p >= 0) {
+                pSum += tok.p;
+                ++pCount;
+            }
         }
         flush();
         for (int k = 0; k < raw.size(); ++k) {
             const qint64 s0 = std::max(raw[k].start, lastStart);
             qint64 e = k + 1 < raw.size() ? raw[k + 1].start : (segTo > s0 ? segTo : s0 + 400);
             e = std::max(e, s0 + 50);
-            words.append(HeardWord{raw[k].text, s0, e});
+            words.append(HeardWord{raw[k].text, s0, e, raw[k].probability});
             lastStart = s0;
         }
     }
@@ -172,7 +184,7 @@ QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs
         QString text = w.text;
         while (!text.isEmpty() && QStringLiteral(",.;:").contains(text.back()))
             text.chop(1);
-        current.words.append(TimedWord{text, w.startMs, w.endMs});
+        current.words.append(TimedWord{text, w.startMs, w.endMs, w.probability >= 0 ? w.probability : 1.0});
     }
     if (!current.words.isEmpty())
         lines.append(current);
@@ -198,6 +210,7 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
         for (int w = 0; w < lines[l].words.size(); ++w) {
             lines[l].words[w].startMs = -1;
             lines[l].words[w].endMs = -1;
+            lines[l].words[w].confidence = -1;
             typed.push_back({l, w, normaliseWord(lines[l].words[w].text)});
         }
         lines[l].startMs = lines[l].endMs = -1;
@@ -249,6 +262,10 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
         TimedWord& w = lines[typed[k].line].words[typed[k].word];
         w.startMs = heard[matchOf[k]].startMs;
         w.endMs = heard[matchOf[k]].endMs;
+        const double heardP = heard[matchOf[k]].probability >= 0 ? heard[matchOf[k]].probability : 1.0;
+        // A word only like the one heard is less sure (a different word
+        // may have been matched).
+        w.confidence = exact[k] ? heardP : heardP * 0.6;
     }
 
     // Single-word lines need the word itself, not just something like it.
@@ -256,6 +273,7 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
         if (matchOf[k] >= 0 && !exact[k] && lines[typed[k].line].words.size() == 1) {
             lines[typed[k].line].words[typed[k].word].startMs = -1;
             lines[typed[k].line].words[typed[k].word].endMs = -1;
+            lines[typed[k].line].words[typed[k].word].confidence = -1;
             --report.matched;
         }
     }
@@ -286,11 +304,18 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
             trusted = span >= 60 * between && span <= std::max<qint64>(8000, 2500 * between);
         }
         if (!trusted) {
-            for (TimedWord& w : line.words)
+            for (TimedWord& w : line.words) {
                 w.startMs = w.endMs = -1;
+                w.confidence = -1;
+            }
             report.matched -= matched;
             report.uncertainLines.append(l);
             continue;
+        }
+        // Words not heard: their times are shared out (not sure at all).
+        for (TimedWord& w : line.words) {
+            if (w.startMs < 0)
+                w.confidence = 0;
         }
         // Unmatched words before the first (after the last) matched word get
         // time at the line's own pace.
@@ -331,6 +356,63 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
         previous = l;
     }
     return report;
+}
+
+int retimeUnmarkedLines(QList<LyricLine>& lines, const QList<HeardWord>& heard, qint64 durationMs)
+{
+    if (heard.isEmpty())
+        return 0;
+    // The whole song is matched again (the hand-set lines' words help keep
+    // the others in their places); only the other lines take the result.
+    QList<LyricLine> found = lines;
+    alignLyrics(found, heard);
+    tidyTimes(found, durationMs);
+    const QList<LyricLine> before = lines;
+    QList<bool> taken(lines.size(), false);
+    for (int l = 0; l < lines.size(); ++l) {
+        if (lines[l].manual || found[l].startMs < 0 || found[l].endMs <= found[l].startMs)
+            continue;
+        LyricLine line = found[l];
+        line.manual = false;
+        line.section = lines[l].section;
+        lines[l] = line;
+        taken[l] = true;
+    }
+    // A new timing that runs into its neighbour (or out of order) gives way:
+    // the old one comes back, until every line fits (old timings fitted).
+    for (int pass = 0; pass <= lines.size(); ++pass) {
+        bool reverted = false;
+        int previous = -1;
+        for (int l = 0; l < lines.size(); ++l) {
+            if (lines[l].startMs < 0)
+                continue;
+            if (previous >= 0 && lines[previous].endMs > lines[l].startMs) {
+                const int giveWay = taken[l] ? l : previous;
+                if (!taken[giveWay])
+                    break;  // two old timings: as they were
+                lines[giveWay] = before[giveWay];
+                taken[giveWay] = false;
+                reverted = true;
+                break;
+            }
+            previous = l;
+        }
+        if (!reverted)
+            break;
+    }
+    int changed = 0;
+    for (int l = 0; l < lines.size(); ++l) {
+        if (!taken[l])
+            continue;
+        bool same = lines[l].startMs == before[l].startMs && lines[l].endMs == before[l].endMs
+                    && lines[l].words.size() == before[l].words.size();
+        for (int w = 0; same && w < lines[l].words.size(); ++w)
+            same = lines[l].words[w].startMs == before[l].words[w].startMs
+                   && lines[l].words[w].endMs == before[l].words[w].endMs;
+        if (!same)
+            ++changed;
+    }
+    return changed;
 }
 
 } // namespace maker

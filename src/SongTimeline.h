@@ -1,6 +1,7 @@
 #pragma once
 
 #include "maker/KaraokeProject.h"
+#include "maker/ReviewFlags.h"
 #include "maker/Waveform.h"
 
 #include <QWidget>
@@ -27,6 +28,9 @@ public:
     void setProject(const maker::KaraokeProject* project);
     void projectChanged();
     void setWaveform(std::shared_ptr<const maker::Waveform> waveform);
+    // What to check (stage E): a mark on each flagged line, singing without
+    // words shaded.
+    void setFlags(const QList<maker::ReviewFlag>& flags);
 
     // The playhead; `follow`: keep it in view (while playing).
     void setPosition(qint64 ms, bool follow = false);
@@ -99,6 +103,7 @@ private:
 
     const maker::KaraokeProject* m_project = nullptr;
     std::shared_ptr<const maker::Waveform> m_waveform;
+    QList<maker::ReviewFlag> m_flags;
     qint64 m_positionMs = 0;
     qint64 m_loopFrom = 0;
     qint64 m_loopTo = 0;

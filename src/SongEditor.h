@@ -1,6 +1,7 @@
 #pragma once
 
 #include "maker/KaraokeProject.h"
+#include "maker/ReviewFlags.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -37,7 +38,9 @@ struct Waveform;
 // them (modern or CD+G), the beat (tempo, time signature, Tap Tempo, Tap
 // Along, Beat Here, Bar Starts Here, Find the Beat Again), the count-in
 // before the chosen line and the line tools (start here, split, join, copy,
-// new, delete, instrumental). Every change is undoable and only changes the
+// new, delete, instrumental) and what to check (stage E: the next thing to
+// check, "It Is Right", time the words again). Every change is undoable and
+// only changes the
 // project: the music is never separated again. The lines' table is the
 // dialog's (it fills it); the editor keeps the chosen line in step with it.
 class SongEditor : public QWidget {
@@ -82,6 +85,23 @@ public:
     void setMeter(const maker::Meter& meter);
     void findTheBeatAgain();
 
+    // What to check (worked out again after every change).
+    const QList<maker::ReviewFlag>& flags() const { return m_flags; }
+    int currentFlag() const { return m_flag; }  // index into flags(), or -1
+    // N: goes to the next thing to check after the chosen one (round again
+    // after the last): chooses its line, moves the music there and says what
+    // to check.
+    void nextFlag();
+    // "It Is Right": the chosen thing to check is not flagged again.
+    bool looksRight();
+    // The lines not changed or checked by hand timed again from what was
+    // heard (the music is not listened to again). False if nothing changed.
+    bool timeWordsAgain();
+    // Names the part of the song that begins with a line ("Chorus").
+    bool nameSection(int line, const QString& label);
+    // Marks the lines to check in the lines' table (after it is filled).
+    void markLines();
+
     // Its least size: it takes whatever room the window gives it (a page
     // that scrolls would otherwise be made as tall as everything would like).
     QSize sizeHint() const override;
@@ -101,6 +121,10 @@ public:
     QLabel* beatLabel() const { return m_beatNote; }
     QTabWidget* sideTabs() const { return m_side; }
     bool findingTheBeat() const { return m_finding; }
+    QLabel* checkLabel() const { return m_checkLabel; }
+    QPushButton* nextCheckButton() const { return m_nextCheck; }
+    QPushButton* looksRightButton() const { return m_looksRight; }
+    QPushButton* againButton() const { return m_again; }
 
 signals:
     void edited();              // the project changed (an edit, undo or redo)
@@ -113,6 +137,8 @@ private:
     void showProject();
     void showBeat();
     void showCountIn();
+    void showFlags();
+    void chooseFlag(int index);
     void updateButtons();
     void onPosition(qint64 songMs);
     void loadRecording();
@@ -169,6 +195,12 @@ private:
     QPushButton* m_newLine = nullptr;
     QPushButton* m_deleteLine = nullptr;
     QPushButton* m_instrumentalSection = nullptr;
+    QLabel* m_checkLabel = nullptr;
+    QPushButton* m_nextCheck = nullptr;
+    QPushButton* m_looksRight = nullptr;
+    QPushButton* m_again = nullptr;
+    QList<maker::ReviewFlag> m_flags;
+    int m_flag = -1;
     QHash<QString, std::shared_ptr<const maker::Waveform>> m_waveforms;  // by recording
 
     QList<qint64> m_taps;

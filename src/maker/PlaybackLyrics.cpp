@@ -74,7 +74,11 @@ lyrics::ModernLyrics modernLyricsFor(const KaraokeProject& project, const QByteA
         if (c.entranceMs <= last)
             m.countIns.append(lyrics::CountIn{c.dotsMs, c.entranceMs});
     }
+    // Only the instrumental breaks are shown to the singer (a typed label
+    // such as "Chorus" is for the editor).
     for (const SongSection& s : project.sections) {
+        if (s.kind != QLatin1String("instrumental"))
+            continue;
         const qint64 start = s.startMs + kMp3LyricsOffsetMs;
         const qint64 end = std::min(last, s.endMs + kMp3LyricsOffsetMs);
         if (end > start && m.sections.size() < lyrics::kMaxSections)

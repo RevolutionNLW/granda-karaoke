@@ -10,10 +10,13 @@
 #include "maker/LyricsEditing.h"
 #include "maker/PlaybackLyrics.h"
 #include "maker/PreviewAudio.h"
+#include "maker/ReviewFlags.h"
 
 #include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QLabel>
+#include <QPushButton>
 #include <QMouseEvent>
 #include <QSpinBox>
 #include <QSignalSpy>
@@ -87,6 +90,7 @@ private slots:
     void countInsSetByHandFollowTheirLine();
     void tappingSetsTheTempo();
     void previewShowsBothKindsOfLyrics();
+    void problemsAreVisitedAndChecked();
 
 private:
     QTemporaryDir m_media;
@@ -474,6 +478,107 @@ void TestSongEditor::previewShowsBothKindsOfLyrics()
     p.lyrics.lines[2].startMs = 1000;  // out of order: cannot be completed
     preview.setProject(p);
     QVERIFY(lit(preview.grabbed()) > 0);
+}
+
+void TestSongEditor::problemsAreVisitedAndChecked()
+{
+    KaraokeProject p = projectOf(song());
+    p.timing.confidence = p.timing.meterConfidence = 0.9;
+    p.lyrics.lines[1].words[1].confidence = 0.2;  // may be misheard
+    p.voiceHeard = {{2000, 3500}, {5000, 6000}, {9000, 10500}, {13000, 16000}};  // singing with no words at 13 s
+    // What was heard: every word 0.2 s later than it is now.
+    for (const LyricLine& l : std::as_const(p.lyrics.lines)) {
+        for (const TimedWord& w : l.words)
+            p.heard.append(HeardWord{w.text, w.startMs + 200, w.endMs + 200, 0.9});
+    }
+    SongEditor editor;
+    QTableWidget* table = editor.lineTable();
+    table->setRowCount(int(p.lyrics.lines.size()));
+    for (int row = 0; row < table->rowCount(); ++row) {
+        table->setItem(row, 0, new QTableWidgetItem(QStringLiteral("time")));
+        table->setItem(row, 1, new QTableWidgetItem(p.lyrics.lines[row].text()));
+    }
+    editor.open(&p, m_media.filePath(QStringLiteral("none.mp3")), {});
+    QCOMPARE(editor.flags().size(), 2);
+    QCOMPARE(editor.flags()[0].kind, FlagKind::NotSure);
+    QCOMPARE(editor.flags()[1].kind, FlagKind::MissingWords);
+    QCOMPARE(editor.checkLabel()->text(), QStringLiteral("2 things to check"));
+    // The line to check is marked in the table.
+    QVERIFY(table->item(1, 0)->background().style() != Qt::NoBrush);
+    QVERIFY(table->item(1, 1)->toolTip().contains(QStringLiteral("misheard")));
+    QCOMPARE(table->item(0, 0)->background().style(), Qt::NoBrush);
+
+    // Next Check: to the line, a moment before the word, saying what to check.
+    QSignalSpy messages(&editor, &SongEditor::message);
+    QSignalSpy chosen(&editor, &SongEditor::lineChosen);
+    editor.nextFlag();
+    QCOMPARE(editor.currentFlag(), 0);
+    QCOMPARE(editor.currentLine(), 1);
+    QCOMPARE(chosen.count(), 1);
+    QCOMPARE(editor.timeline()->position(), qint64(5500 - 1000));
+    QVERIFY(messages.last().at(0).toString().contains(QStringLiteral("1 of 2")));
+    QVERIFY(editor.looksRightButton()->isEnabled());
+    editor.nextFlag();
+    QCOMPARE(editor.currentFlag(), 1);
+    QCOMPARE(editor.timeline()->position(), qint64(12000));
+    editor.nextFlag();
+    QCOMPARE(editor.currentFlag(), 0);  // round again
+    // Choosing a line chooses its first thing to check.
+    editor.setCurrentLine(0);
+    QCOMPARE(editor.currentFlag(), -1);  // nothing to check on it
+    QVERIFY(!editor.looksRightButton()->isEnabled());
+    editor.setCurrentLine(1);
+    QCOMPARE(editor.currentFlag(), 0);
+
+    // It Is Right: the line counts as checked, the next one is chosen; undoable.
+    QVERIFY(editor.looksRight());
+    QVERIFY(p.lyrics.lines[1].manual);
+    QCOMPARE(editor.flags().size(), 1);
+    QCOMPARE(editor.currentFlag(), 0);
+    QCOMPARE(editor.flags()[0].kind, FlagKind::MissingWords);
+    QCOMPARE(table->item(1, 0)->background().style(), Qt::NoBrush);
+    QVERIFY(editor.looksRight());
+    QVERIFY(editor.flags().isEmpty());
+    QCOMPARE(p.checked.size(), 1);
+    QCOMPARE(editor.checkLabel()->text(), QStringLiteral("Nothing to check"));
+    QVERIFY(!editor.looksRightButton()->isEnabled());
+    QVERIFY(!editor.nextCheckButton()->isEnabled());
+    QVERIFY(!editor.looksRight());
+    editor.undoStack()->undo();
+    editor.undoStack()->undo();
+    QCOMPARE(editor.flags().size(), 2);
+    QVERIFY(!p.lyrics.lines[1].manual);
+    QVERIFY(p.checked.isEmpty());
+
+    // Time the Words Again: from what was heard, lines set by hand kept.
+    QVERIFY(editor.edit(QStringLiteral("Move"), [](KaraokeProject& x) { return moveLine(x.lyrics, 2, 9500); }));
+    QVERIFY(editor.timeWordsAgain());
+    QCOMPARE(p.lyrics.lines[0].startMs, qint64(2200));
+    QCOMPARE(p.lyrics.lines[1].startMs, qint64(5200));
+    QCOMPARE(p.lyrics.lines[2].startMs, qint64(9500));
+    QVERIFY(consistent(p.lyrics));
+    QVERIFY(!editor.timeWordsAgain());  // nothing more to change
+    editor.undoStack()->undo();
+    QCOMPARE(p.lyrics.lines[0].startMs, qint64(2000));
+    // A song made before what was heard was kept: explained, nothing done.
+    const QList<HeardWord> heard = p.heard;
+    QVERIFY(editor.edit(QStringLiteral("Forget"), [](KaraokeProject& x) {
+        x.heard.clear();
+        return true;
+    }));
+    QVERIFY(!editor.timeWordsAgain());
+    QVERIFY(messages.last().at(1).toBool());
+
+    // Parts named by hand show in the song's sections, and are undone.
+    QVERIFY(editor.nameSection(0, QStringLiteral("Verse")));
+    QVERIFY(std::any_of(p.sections.begin(), p.sections.end(),
+                        [](const SongSection& s) { return s.label == QLatin1String("Verse") && s.startMs == 2000; }));
+    QVERIFY(table->item(0, 1)->toolTip().contains(QStringLiteral("Verse")));
+    editor.undoStack()->undo();
+    QVERIFY(std::none_of(p.sections.begin(), p.sections.end(),
+                         [](const SongSection& s) { return s.label == QLatin1String("Verse"); }));
+    editor.close();
+    QVERIFY(editor.flags().isEmpty());
 }
 
 QTEST_MAIN(TestSongEditor)

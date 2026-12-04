@@ -20,6 +20,7 @@ struct HeardWord {
     QString text;
     qint64 startMs = 0;
     qint64 endMs = 0;
+    double probability = -1;  // how sure whisper was of it (its tokens' mean), 0..1; -1: not known
 };
 
 // The words (with times) of a whisper.cpp full JSON result (-ojf), using the
@@ -47,6 +48,15 @@ struct AlignmentReport {
 // Times `lines` (words are kept as typed) from `heard`. Lines that could be
 // timed get start/end and word times; uncertain ones keep -1. Lines never
 // overlap and always keep their order.
+// Each word's confidence: the heard word's probability (less for a word only
+// like the one heard), 0 for a word that was not heard.
 AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& heard);
+
+// "Time the words again": the lines not changed or checked by hand
+// (LyricLine::manual) are timed again from what was heard, as alignLyrics
+// would; the hand-set lines stay exactly as they are and nothing is moved
+// over them. A line keeps its old timing if the new one could not be found
+// or would not fit. Returns how many lines changed.
+int retimeUnmarkedLines(QList<LyricLine>& lines, const QList<HeardWord>& heard, qint64 durationMs);
 
 } // namespace maker

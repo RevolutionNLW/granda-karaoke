@@ -13,13 +13,20 @@ struct TimedWord {
     QString text;
     qint64 startMs = -1;
     qint64 endMs = -1;
+    // How sure the computer is of the word and its time, 0..1: from how
+    // clearly it was heard; 0 for a word that was not heard (its time is
+    // shared out from its neighbours); -1 when not found by listening.
+    double confidence = -1;
 };
 
 struct LyricLine {
     QList<TimedWord> words;
     qint64 startMs = -1;  // when singing of this line begins
     qint64 endMs = -1;    // when it ends
-    bool manual = false;  // words or times set by hand: kept when timed automatically again
+    bool manual = false;  // words or times set by hand (or checked): kept when timed automatically again
+    // The part of the song that begins with this line, from a typed label
+    // such as "[Chorus]" (shown in the editor; never sung). Empty: none.
+    QString section;
 
     QString text() const;
 };
@@ -32,8 +39,12 @@ struct SongLyrics {
 };
 
 // Splits plain text (one lyric line per text line; blank lines ignored) into
-// untimed lines of words.
+// untimed lines of words. A line that is only a label in brackets
+// ("[Verse 2]", "(Chorus)") is not sung: it names the part of the song that
+// the next line begins (LyricLine::section).
 QList<LyricLine> linesFromText(const QString& text);
+// The label of such a line ("Verse 2"), or empty if the line is sung.
+QString sectionLabel(const QString& text);
 
 // Makes automatically found times consistent: timed lines keep their order
 // and never overlap, each lasts at least minLineMs, none runs past the song's

@@ -49,4 +49,8 @@ int insertLine(SongLyrics& lyrics, int before, const QString& text);
 // otherwise they are shared out over the line again.
 bool setLineText(SongLyrics& lyrics, int line, const QString& text);
 
+// Names the part of the song that begins with a line ("Chorus"); empty
+// takes the name away. False if nothing changed.
+bool setLineSection(SongLyrics& lyrics, int index, const QString& label);
+
 } // namespace maker

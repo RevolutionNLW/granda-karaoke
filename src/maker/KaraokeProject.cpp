@@ -7,6 +7,7 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace maker {
@@ -97,7 +98,29 @@ TimingMap timingFromJson(const QJsonObject& o, qint64 latestMs)
 void updateAutomaticTiming(KaraokeProject& project)
 {
     project.countIns = automaticCountIns(project.lyrics, project.timing, project.countIns);
-    project.sections = automaticSections(project.lyrics, project.sections);
+    // Typed labels' parts are made again from the lines every time.
+    QList<SongSection> current;
+    for (const SongSection& s : std::as_const(project.sections)) {
+        if (s.manual || s.kind == QLatin1String("instrumental"))
+            current.append(s);
+    }
+    QList<SongSection> sections = automaticSections(project.lyrics, current);
+    const auto& lines = project.lyrics.lines;
+    for (int i = 0; i < lines.size(); ++i) {
+        if (lines[i].section.isEmpty() || lines[i].startMs < 0)
+            continue;
+        qint64 end = lines[i].endMs;
+        for (int k = i + 1; k < lines.size() && lines[k].section.isEmpty(); ++k)
+            end = std::max(end, lines[k].endMs);
+        if (end <= lines[i].startMs)
+            continue;
+        QString kind = lines[i].section.toLower();
+        kind = kind.section(QLatin1Char(' '), 0, 0).section(QLatin1Char(':'), 0, 0);
+        sections.append(SongSection{kind.left(40), lines[i].section.left(100), lines[i].startMs, end, false});
+    }
+    std::stable_sort(sections.begin(), sections.end(),
+                     [](const SongSection& a, const SongSection& b) { return a.startMs < b.startMs; });
+    project.sections = sections;
 }
 
 QByteArray projectToJson(const KaraokeProject& project)
@@ -105,15 +128,21 @@ QByteArray projectToJson(const KaraokeProject& project)
     QJsonArray lines;
     for (const LyricLine& line : project.lyrics.lines) {
         QJsonArray words;
-        for (const TimedWord& word : line.words)
-            words.append(QJsonObject{{QStringLiteral("text"), word.text},
-                                     {QStringLiteral("start"), time(word.startMs)},
-                                     {QStringLiteral("end"), time(word.endMs)}});
+        for (const TimedWord& word : line.words) {
+            QJsonObject w{{QStringLiteral("text"), word.text},
+                          {QStringLiteral("start"), time(word.startMs)},
+                          {QStringLiteral("end"), time(word.endMs)}};
+            if (word.confidence >= 0)
+                w.insert(QStringLiteral("confidence"), std::round(word.confidence * 100) / 100);
+            words.append(w);
+        }
         QJsonObject o{{QStringLiteral("start"), time(line.startMs)},
                       {QStringLiteral("end"), time(line.endMs)},
                       {QStringLiteral("words"), words}};
         if (line.manual)
             o.insert(QStringLiteral("manual"), true);
+        if (!line.section.isEmpty())
+            o.insert(QStringLiteral("section"), line.section);
         lines.append(o);
     }
     QJsonArray countIns;
@@ -132,6 +161,9 @@ QByteArray projectToJson(const KaraokeProject& project)
     QJsonArray voice;
     for (const auto& [from, to] : project.voiceHeard)
         voice.append(QJsonArray{from, to});
+    QJsonArray heard;
+    for (const HeardWord& h : project.heard)
+        heard.append(QJsonArray{h.text, h.startMs, h.endMs, h.probability >= 0 ? std::round(h.probability * 100) / 100 : -1.0});
     const QJsonObject root{
         {QStringLiteral("product"), QLatin1String(kProduct)},
         {QStringLiteral("format"), KaraokeProject::kFormat},
@@ -153,6 +185,8 @@ QByteArray projectToJson(const KaraokeProject& project)
         {QStringLiteral("countIns"), countIns},
         {QStringLiteral("sections"), sections},
         {QStringLiteral("voiceHeard"), voice},
+        {QStringLiteral("heard"), heard},
+        {QStringLiteral("checked"), QJsonArray::fromStringList(project.checked)},
     };
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
@@ -206,14 +240,17 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
         line.startMs = timeFrom(lineObject.value(QStringLiteral("start")));
         line.endMs = timeFrom(lineObject.value(QStringLiteral("end")));
         line.manual = lineObject.value(QStringLiteral("manual")).toBool(false);
+        line.section = lineObject.value(QStringLiteral("section")).toString().simplified().left(100);
         const QJsonArray wordArray = lineObject.value(QStringLiteral("words")).toArray();
         if (wordArray.isEmpty() || wordArray.size() > kMaxProjectWordsPerLine || !timeAllowed(line.startMs, latest)
             || !timeAllowed(line.endMs, latest))
             return fail(QStringLiteral("the song's project file is damaged"));
         for (const QJsonValue wordValue : wordArray) {
             const QJsonObject w = wordValue.toObject();
+            const double confidence = w.value(QStringLiteral("confidence")).toDouble(-1);
             const TimedWord word{w.value(QStringLiteral("text")).toString(), timeFrom(w.value(QStringLiteral("start"))),
-                                 timeFrom(w.value(QStringLiteral("end")))};
+                                 timeFrom(w.value(QStringLiteral("end"))),
+                                 confidence >= 0 && confidence <= 1 ? confidence : -1};
             if (word.text.size() > kMaxProjectWordLength || !timeAllowed(word.startMs, latest)
                 || !timeAllowed(word.endMs, latest))
                 return fail(QStringLiteral("the song's project file is damaged"));
@@ -254,6 +291,26 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
         const qint64 from = timeFrom(span.at(0)), to = timeFrom(span.at(1));
         if (from >= 0 && to > from && to <= latest)
             p.voiceHeard.append({from, to});
+    }
+    for (const QJsonValue v : root.value(QStringLiteral("heard")).toArray()) {
+        if (p.heard.size() >= kMaxProjectHeardWords)
+            break;
+        const QJsonArray h = v.toArray();
+        const QString text = h.at(0).toString();
+        const qint64 from = timeFrom(h.at(1)), to = timeFrom(h.at(2));
+        const double probability = h.at(3).toDouble(-1);
+        if (text.isEmpty() || text.size() > kMaxProjectWordLength || from < 0 || to < from || to > latest)
+            continue;
+        if (!p.heard.isEmpty() && from < p.heard.last().startMs)
+            continue;  // out of order: not trusted
+        p.heard.append(HeardWord{text, from, to, probability >= 0 && probability <= 1 ? probability : -1});
+    }
+    for (const QJsonValue v : root.value(QStringLiteral("checked")).toArray()) {
+        if (p.checked.size() >= kMaxProjectChecked)
+            break;
+        const QString key = v.toString();
+        if (!key.isEmpty() && key.size() <= 200)
+            p.checked.append(key);
     }
     *project = p;
     return true;

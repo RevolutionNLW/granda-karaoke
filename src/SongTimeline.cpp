@@ -85,6 +85,12 @@ void SongTimeline::setLoop(qint64 fromMs, qint64 toMs)
     update();
 }
 
+void SongTimeline::setFlags(const QList<maker::ReviewFlag>& flags)
+{
+    m_flags = flags;
+    update();
+}
+
 void SongTimeline::setSelectedLine(int line)
 {
     if (line == m_selectedLine)
@@ -403,6 +409,41 @@ void SongTimeline::paintEvent(QPaintEvent*)
                     p.drawText(QRectF(x + 3, words.top(), room, words.height()), Qt::AlignLeft | Qt::AlignVCenter,
                                fm.elidedText(word.text, Qt::ElideRight, int(room)));
             }
+        }
+
+        // What to check: singing with no words shaded, a warning mark at
+        // the start of each flagged line.
+        const QColor warn(240, 185, 30);
+        for (const auto& flag : std::as_const(m_flags)) {
+            if (flag.kind == maker::FlagKind::MissingWords && flag.toMs > flag.fromMs) {
+                if (flag.toMs < m_viewStartMs || flag.fromMs > viewEnd)
+                    continue;
+                const QRectF r(xAt(flag.fromMs), lines.top() + 3, std::max(2.0, xAt(flag.toMs) - xAt(flag.fromMs)),
+                               lines.height() - 6);
+                QColor shade = warn;
+                shade.setAlpha(70);
+                p.fillRect(r, QBrush(shade, Qt::BDiagPattern));
+                p.fillRect(r, QColor(warn.red(), warn.green(), warn.blue(), 35));
+                continue;
+            }
+            if (flag.line < 0 || flag.line >= all.size())
+                continue;
+            const auto& line = all[flag.line];
+            if (line.startMs < 0 || line.endMs <= line.startMs)
+                continue;
+            const qint64 at = shownLine(flag.line).first;
+            if (at < m_viewStartMs - 1000 || at > viewEnd)
+                continue;
+            const double x = xAt(at) + 4;
+            const double size = std::min(9.0, lines.height() / 3);
+            const QPolygonF triangle({QPointF(x, lines.top() + 2 + size), QPointF(x + size, lines.top() + 2 + size),
+                                      QPointF(x + size / 2, lines.top() + 2)});
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(warn.darker(180), 1));
+            p.setBrush(warn);
+            p.drawPolygon(triangle);
+            p.setRenderHint(QPainter::Antialiasing, false);
+            p.setBrush(Qt::NoBrush);
         }
 
         // Count-in dots.

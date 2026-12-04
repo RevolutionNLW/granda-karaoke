@@ -13,17 +13,41 @@ QString LyricLine::text() const
     return parts.join(QLatin1Char(' '));
 }
 
+QString sectionLabel(const QString& text)
+{
+    // "[Verse 2]", "[Chorus: both]": square brackets around the whole line.
+    static const QRegularExpression square(QStringLiteral("^\\s*\\[\\s*([^\\[\\]]{1,40}?)\\s*\\]\\s*:?\\s*$"));
+    // "(Chorus)", "(Repeat chorus x2)": round brackets only around a part's
+    // name (a whole line in round brackets is often sung: "(Ooh, ooh)").
+    static const QRegularExpression round(
+        QStringLiteral("^\\s*\\(\\s*((?:repeat\\s+)?(?:verse|chorus|pre-?chorus|bridge|intro|outro|hook|refrain|"
+                       "instrumental|solo|interlude|break|coda|tag|ending)\\b[^()]{0,30}?)\\s*\\)\\s*:?\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+    QRegularExpressionMatch match = square.match(text);
+    if (!match.hasMatch())
+        match = round.match(text);
+    return match.hasMatch() ? match.captured(1).simplified() : QString();
+}
+
 QList<LyricLine> linesFromText(const QString& text)
 {
     QList<LyricLine> lines;
+    QString section;
     static const QRegularExpression space(QStringLiteral("\\s+"));
     for (const QString& raw : text.split(QLatin1Char('\n'))) {
+        const QString label = sectionLabel(raw);
+        if (!label.isEmpty()) {
+            section = label;
+            continue;
+        }
         const QStringList words = raw.simplified().split(space, Qt::SkipEmptyParts);
         if (words.isEmpty())
             continue;
         LyricLine line;
         for (const QString& w : words)
             line.words.append(TimedWord{w, -1, -1});
+        line.section = section;
+        section.clear();
         lines.append(line);
     }
     return lines;

@@ -134,6 +134,7 @@ int main(int argc, char** argv)
     project.sourceSize = QFileInfo(music).size();
     project.sourceSha256 = fileSha256(music);
     project.separationModel = setup->separationModel + QStringLiteral(" (vocals); instrumental = original - vocals");
+    project.heard = heard.mid(0, kMaxProjectHeardWords);
     if (parser.isSet(QStringLiteral("lyrics"))) {
         QFile text(parser.value(QStringLiteral("lyrics")));
         if (!text.open(QIODevice::ReadOnly)) {

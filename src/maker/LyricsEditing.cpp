@@ -242,6 +242,7 @@ int duplicateLine(SongLyrics& lyrics, int index)
     LyricLine copy = lyrics.lines[index];
     untime(copy);
     copy.manual = true;
+    copy.section.clear();  // the part's label stays where the part begins
     lyrics.lines.insert(index + 1, copy);
     return index + 1;
 }
@@ -283,6 +284,17 @@ bool setLineText(SongLyrics& lyrics, int index, const QString& text)
     line.words = words;
     completeLineWords(line);
     line.manual = true;
+    return true;
+}
+
+bool setLineSection(SongLyrics& lyrics, int index, const QString& label)
+{
+    if (!valid(lyrics, index))
+        return false;
+    const QString clean = QString(label).remove(QLatin1Char('[')).remove(QLatin1Char(']')).simplified().left(40);
+    if (lyrics.lines[index].section == clean)
+        return false;
+    lyrics.lines[index].section = clean;
     return true;
 }
 
