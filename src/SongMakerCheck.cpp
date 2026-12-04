@@ -17,6 +17,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QTemporaryDir>
 #include <QTimer>
 
 #include <cstdio>
@@ -118,8 +119,14 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         return 1;
 
     // Make: the same job the window runs.
-    const QString work = QDir(dataFolder).filePath(QStringLiteral("maker/check-job"));
-    QDir(work).removeRecursively();
+    // A fresh, private working folder (removed at the end): nothing that
+    // already exists is ever cleared.
+    QDir().mkpath(QDir(dataFolder).filePath(QStringLiteral("maker")));
+    QTemporaryDir scratch(QDir(dataFolder).filePath(QStringLiteral("maker/check-XXXXXX")));
+    report.check(scratch.isValid(), QStringLiteral("Working folder"), scratch.path());
+    if (!scratch.isValid())
+        return 1;
+    const QString work = scratch.filePath(QStringLiteral("job"));
     maker::MakeJob job(*setup, musicFile, work);
     QElapsedTimer clock;
     clock.start();
@@ -145,6 +152,8 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
     const QList<maker::HeardWord> heard = maker::heardWordsFromWhisperJson(readAll(job.heardJson()), &error);
     report.check(!heard.isEmpty(), QStringLiteral("Words heard with their times"),
                  heard.isEmpty() ? error : QStringLiteral("%1 words").arg(heard.size()));
+    if (heard.isEmpty())
+        return 1;
     maker::KaraokeProject project;
     project.lyrics.title = QFileInfo(musicFile).completeBaseName().section(QStringLiteral(" - "), -1).trimmed();
     project.lyrics.artist = QFileInfo(musicFile).completeBaseName().section(QStringLiteral(" - "), 0, 0).trimmed();
@@ -161,12 +170,13 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         int untimed = 0;
         for (const maker::LyricLine& line : project.lyrics.lines)
             untimed += line.startMs < 0;
-        report.check(!project.lyrics.lines.isEmpty() && untimed == 0,
+        const bool timed = !project.lyrics.lines.isEmpty() && untimed == 0;
+        report.check(timed,
                      QStringLiteral("Typed words timed by listening"),
                      QStringLiteral("%1 of %2 words heard, %3 line(s) left to time by hand")
                          .arg(aligned.matched).arg(aligned.words).arg(untimed));
-        if (untimed > 0)
-            return 1;  // the window would ask for those times; nothing to save here
+        if (!timed)
+            return 1;  // no words, or the window would ask for times; nothing is saved
     }
     project.sourcePath = musicFile;
     project.sourceSize = QFileInfo(musicFile).size();
@@ -180,7 +190,6 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
     const QString songs = QDir(dataFolder).filePath(QStringLiteral("My Karaoke Songs"));
     const bool savedOk = maker::saveNewSong(project, job.instrumentalMp3(), songs, &saved, &error);
     report.check(savedOk, QStringLiteral("Song saved with its project"), savedOk ? saved.folder : error);
-    QDir(work).removeRecursively();
     if (!savedOk)
         return 1;
     maker::KaraokeProject loaded;
@@ -188,6 +197,8 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
                           && maker::savedSongProjects(songs).contains(saved.projectPath)
                           && loaded.lyrics.lines.size() == project.lyrics.lines.size();
     report.check(reloaded, QStringLiteral("Saved song reads back (listed, same lines)"), error);
+    if (!reloaded)
+        return 1;
 
     // Export, and check the pair as Frankie's laptop will meet it.
     QDir().mkpath(exportFolder);

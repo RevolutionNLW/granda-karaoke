@@ -188,6 +188,17 @@ void checkSongMaker(Report& report, bool packaged, const QString& songPath)
                          .arg(QLatin1String(component.element), QLatin1String(component.purpose)),
                      file.isEmpty() ? QStringLiteral("(built in)") : file);
     }
+    for (const QString& name : maker::requiredAudioPlugins()) {
+        GstPlugin* plugin = gst_registry_find_plugin(gst_registry_get(), name.toUtf8().constData());
+        QString file;
+        if (plugin) {
+            if (const gchar* filename = gst_plugin_get_filename(plugin))
+                file = QDir::cleanPath(QString::fromUtf8(filename));
+            gst_object_unref(plugin);
+        }
+        report.check(plugin && (!packaged || file.startsWith(programFolder + QLatin1Char('/'))),
+                     QStringLiteral("Song Maker plugin %1 (recognising music formats)").arg(name), file);
+    }
     const SongPairResult song = songPath.isEmpty() ? SongPairResult{} : resolveSongPair(songPath);
     if (!song.pair.isValid())
         return;

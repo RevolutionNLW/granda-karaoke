@@ -174,7 +174,8 @@ QList<AudioComponent> requiredAudioComponents()
         {"lamemp3enc", "writing the MP3"},
         {"flacparse", "reading FLAC"},
         {"flacdec", "reading FLAC"},
-        {"id3demux", "reading MP3"},
+        {"id3demux", "reading MP3 (and ID3 tags in other files)"},
+        {"apedemux", "reading APE tags"},
         {"mpegaudioparse", "reading MP3"},
         {"mpg123audiodec", "reading MP3"},
         {"wavparse", "reading WAV"},
@@ -191,6 +192,11 @@ QList<AudioComponent> requiredAudioComponents()
     };
 }
 
+QStringList requiredAudioPlugins()
+{
+    return {QStringLiteral("typefindfunctions")};
+}
+
 QStringList missingAudioComponents()
 {
     QStringList missing;
@@ -202,6 +208,13 @@ QStringList missingAudioComponents()
             missing << QStringLiteral("%1 (%2)").arg(QLatin1String(c.element), QLatin1String(c.purpose));
         else
             gst_object_unref(factory);
+    }
+    for (const QString& name : requiredAudioPlugins()) {
+        GstPlugin* plugin = gst_registry_find_plugin(gst_registry_get(), name.toUtf8().constData());
+        if (!plugin)
+            missing << QStringLiteral("%1 (recognising music formats)").arg(name);
+        else
+            gst_object_unref(plugin);
     }
     return missing;
 }

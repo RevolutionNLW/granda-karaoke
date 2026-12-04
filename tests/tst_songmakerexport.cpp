@@ -541,8 +541,8 @@ void TestSongMakerExport::everyOfferedFormatIsRead()
 #endif
     for (const Format& f : formats) {
         const QString source = dir.filePath(QLatin1String(f.file));
-        if (!writeEncoded(source, QLatin1String(f.chain)))
-            QSKIP(qPrintable(QStringLiteral("this GStreamer cannot write %1 for the test").arg(QLatin1String(f.file))));
+        QVERIFY2(writeEncoded(source, QLatin1String(f.chain)),
+                 qPrintable(QStringLiteral("the development GStreamer cannot write %1 for the test").arg(QLatin1String(f.file))));
         QString error;
         const QString wav = dir.filePath(QStringLiteral("out.wav"));
         QVERIFY2(convertAudio(source, wav, AudioTarget::Wav44kStereo, &error),
@@ -594,6 +594,10 @@ void TestSongMakerExport::macPackageCarriesEveryAudioComponent()
 #endif
         if (!packaged.contains(name))
             notCarried << QStringLiteral("%1 (plugin %2)").arg(element, name);
+    }
+    for (const QString& plugin : requiredAudioPlugins()) {
+        if (!packaged.contains(plugin))
+            notCarried << QStringLiteral("plugin %1").arg(plugin);
     }
     QVERIFY2(notCarried.isEmpty(), qPrintable(notCarried.join(QStringLiteral(", "))));
 }

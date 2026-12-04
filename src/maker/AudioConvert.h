@@ -40,6 +40,9 @@ struct AudioComponent {
 };
 QList<AudioComponent> requiredAudioComponents();
 
+// Plugins needed that provide no element of their own (format detection).
+QStringList requiredAudioPlugins();
+
 // The required components GStreamer cannot find, as "element (purpose)".
 // GStreamer must be initialised.
 QStringList missingAudioComponents();
