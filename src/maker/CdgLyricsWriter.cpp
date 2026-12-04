@@ -5,6 +5,7 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QImage>
+#include <QHash>
 #include <QPainter>
 
 #include <algorithm>
@@ -20,6 +21,14 @@ constexpr std::uint8_t kBackground = 0;
 constexpr std::uint8_t kUnsung = 1;
 constexpr std::uint8_t kSung = 2;
 constexpr std::uint8_t kTitle = 3;
+constexpr std::uint8_t kDot = 4;
+
+// Count-in dots: a row of small blocks in the top rows of a line's place
+// (above the letters).
+constexpr int kDotWidth = 6;
+constexpr int kDotHeight = 5;
+constexpr int kDotPitch = 12;
+constexpr int kDotTop = 1;
 
 // The safe area inside the CD+G border.
 constexpr int kLeft = 6;
@@ -171,15 +180,34 @@ QImage textMask(const QString& text, const QFont& font)
 } // namespace
 
 std::vector<std::uint8_t> writeCdgLyrics(const SongLyrics& lyrics, const CdgLyricsStyle& style,
-                                         CdgLyricsReport* report)
+                                         CdgLyricsReport* report, const QList<CdgCountIn>& countIns)
 {
     CdgLyricsReport local;
     CdgLyricsReport& r = report ? *report : local;
     r = CdgLyricsReport{};
 
     QList<DisplayLine> lines;
-    for (const LyricLine& lyric : lyrics.lines)
-        lines.append(layoutLine(lyric, style, &r.warnings));
+    QList<int> lyricOf;  // the lyric line of each display line
+    for (int i = 0; i < lyrics.lines.size(); ++i) {
+        for (const DisplayLine& d : layoutLine(lyrics.lines[i], style, &r.warnings)) {
+            lines.append(d);
+            lyricOf.append(i);
+        }
+    }
+    // The count-in before each display line (the first of the lyric line
+    // that starts at or just after its entrance).
+    QHash<int, CdgCountIn> countInBefore;
+    for (const CdgCountIn& c : countIns) {
+        if (c.dotsMs.isEmpty())
+            continue;
+        for (int k = 0; k < lines.size(); ++k) {
+            if (lines[k].startMs >= c.entranceMs - 1) {
+                if (k == 0 || lyricOf[k - 1] != lyricOf[k])
+                    countInBefore.insert(k, c);
+                break;
+            }
+        }
+    }
     r.displayLines = static_cast<int>(lines.size());
 
     CdgEncoder encoder;
@@ -189,11 +217,20 @@ std::vector<std::uint8_t> writeCdgLyrics(const SongLyrics& lyrics, const CdgLyri
     palette[kUnsung] = style.unsung;
     palette[kSung] = style.sung;
     palette[kTitle] = style.titleColour;
+    palette[kDot] = style.sung;
     encoder.setPalette(0, palette);
     encoder.clear(0, kBackground);
 
     const qint64 firstStart = lines.isEmpty() ? lyrics.durationMs : lines.first().startMs;
     qint64 lyricsFrom = std::max<qint64>(0, firstStart - style.leadMs);
+    // The first page is up before any of its count-in dots are due.
+    for (auto it = countInBefore.cbegin(); it != countInBefore.cend(); ++it) {
+        if (it.key() < kSlots) {
+            const QList<qint64>& d = it.value().dotsMs;
+            const qint64 beat = d.size() > 1 ? d[1] - d[0] : 600;
+            lyricsFrom = std::min(lyricsFrom, std::max<qint64>(0, d.first() - beat - 250));
+        }
+    }
     // Title page while the introduction plays (if there is time to read it).
     if (lyricsFrom >= 2000) {
         CdgEncoder::Screen title = encoder.screen();
@@ -218,6 +255,36 @@ std::vector<std::uint8_t> writeCdgLyrics(const SongLyrics& lyrics, const CdgLyri
         paintSlot(next, slot, &line.mask, kUnsung);
         const std::size_t drawn = encoder.drawScreen(drawAt, next);
         r.shortestLeadMs = std::min(r.shortestLeadMs, line.startMs - CdgEncoder::packetTimeMs(drawn));
+        // Count-in dots above it: all shown a beat before the first goes,
+        // then one gone on each beat (asked for before this line's colour
+        // changes, so they keep their order on screen).
+        if (countInBefore.contains(k)) {
+            const QList<qint64>& dots = countInBefore.value(k).dotsMs;
+            const int n = std::min<int>(int(dots.size()), (kAreaWidth - kMargin * 2 + kDotPitch - kDotWidth) / kDotPitch);
+            const int width = n * kDotPitch - (kDotPitch - kDotWidth);
+            const int x0 = kLeft + (kAreaWidth - width) / 2;
+            const int y0 = kTop + slot * kSlotHeight + kDotTop;
+            const CdgEncoder::Screen under = encoder.screen();
+            const auto dotPixels = [&](CdgEncoder::Screen& screen, int i, bool on) {
+                for (int y = y0; y < y0 + kDotHeight; ++y) {
+                    for (int x = x0 + i * kDotPitch; x < x0 + i * kDotPitch + kDotWidth; ++x) {
+                        const std::size_t at = static_cast<std::size_t>(y) * CdgEncoder::kWidth + static_cast<std::size_t>(x);
+                        screen[at] = on ? kDot : under[at];
+                    }
+                }
+            };
+            CdgEncoder::Screen shown = under;
+            for (int i = 0; i < n; ++i)
+                dotPixels(shown, i, true);
+            const qint64 beat = dots.size() > 1 ? dots[1] - dots[0] : 600;
+            encoder.drawScreen(std::max<qint64>(0, dots.first() - beat), shown);
+            // With more dots than fit, the first ones go before any is shown.
+            const int skipped = int(dots.size()) - n;
+            for (int i = 0; i < n; ++i) {
+                dotPixels(shown, i, false);
+                encoder.drawScreen(dots[skipped + i], shown);
+            }
+        }
         // The colour sweep: each tile column changes once the sweep has
         // passed all of it.
         const int firstRow = (kTop + slot * kSlotHeight) / CdgEncoder::kTileHeight;

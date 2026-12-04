@@ -114,8 +114,15 @@ ScreenState screenAt(const ModernLyrics& l, qint64 positionMs)
     if (!started && untilStart > kLeadMs && s.countIn < 0) {
         // A break: shown as such once it is long; until then the last lines
         // stay (nothing new appears until the lead time).
-        const qint64 previousEnd = cur > 0 ? l.lines[cur - 1].endMs : 0;
-        s.instrumental = line.startMs - previousEnd >= kLongGapMs;
+        // The song's own instrumental sections when it has sections at all;
+        // otherwise any long gap.
+        if (!l.sections.isEmpty()) {
+            const Section* section = sectionAt(l, positionMs);
+            s.instrumental = section && section->kind == QLatin1String("instrumental");
+        } else {
+            const qint64 previousEnd = cur > 0 ? l.lines[cur - 1].endMs : 0;
+            s.instrumental = line.startMs - previousEnd >= kLongGapMs;
+        }
         if (s.instrumental)
             return s;
     }

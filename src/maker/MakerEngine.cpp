@@ -1,6 +1,7 @@
 #include "maker/MakerEngine.h"
 
 #include "maker/AudioConvert.h"
+#include "maker/BeatTracker.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -30,13 +31,15 @@ double expectedSecondsPerMinute(MakeJob::Stage stage)
         return 6.0;
     case MakeJob::Stage::Encoding:
         return 2.0;
+    case MakeJob::Stage::Analysing:
+        return 0.5;
     default:
         return 0.0;
     }
 }
 
 const MakeJob::Stage kOrder[] = {MakeJob::Stage::Reading, MakeJob::Stage::Separating, MakeJob::Stage::Listening,
-                                 MakeJob::Stage::Encoding};
+                                 MakeJob::Stage::Encoding, MakeJob::Stage::Analysing};
 
 } // namespace
 
@@ -118,7 +121,9 @@ double MakeJob::stageWeight(Stage stage)
     case Stage::Listening:
         return 0.25;
     case Stage::Encoding:
-        return 0.10;
+        return 0.08;
+    case Stage::Analysing:
+        return 0.02;
     default:
         return 0.0;
     }
@@ -137,6 +142,8 @@ QString MakeJob::stageText() const
         return QStringLiteral("Listening to the words");
     case Stage::Encoding:
         return QStringLiteral("Saving the music without the voice");
+    case Stage::Analysing:
+        return QStringLiteral("Finding the beat");
     case Stage::Done:
         return QStringLiteral("Finished");
     case Stage::Failed:
@@ -171,6 +178,7 @@ int MakeJob::secondsLeft() const
 QString MakeJob::instrumentalMp3() const { return QDir(m_work).filePath(QStringLiteral("instrumental.mp3")); }
 QString MakeJob::vocalsWav() const { return QDir(m_work).filePath(QStringLiteral("sep/vocals.wav")); }
 QString MakeJob::heardJson() const { return QDir(m_work).filePath(QStringLiteral("heard.json")); }
+QString MakeJob::analysisJson() const { return QDir(m_work).filePath(QStringLiteral("analysis.json")); }
 
 void MakeJob::setStage(Stage stage)
 {
@@ -347,7 +355,36 @@ void MakeJob::encode()
 {
     QFile::remove(QDir(m_work).filePath(QStringLiteral("vocals16k.wav")));
     runConversion(Stage::Encoding, QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav")), instrumentalMp3(),
-                  int(AudioTarget::Mp3), &MakeJob::finish);
+                  int(AudioTarget::Mp3), &MakeJob::analyse);
+}
+
+void MakeJob::analyse()
+{
+    setStage(Stage::Analysing);
+    const QPointer<MakeJob> self(this);
+    const QString instrumental = QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav"));
+    const QString vocals = vocalsWav();
+    const QString output = analysisJson();
+    QThread* thread = QThread::create([self, instrumental, vocals, output] {
+        QString error;
+        const bool ok = analyseSongFiles(instrumental, QFileInfo::exists(vocals) ? vocals : QString(), output, &error);
+        QMetaObject::invokeMethod(qApp, [self, ok, error] {
+            if (!self)
+                return;
+            if (self->m_cancelled->load()) {
+                self->setStage(Stage::Cancelled);
+                emit self->finished();
+                return;
+            }
+            // Not needed to make the song: the beat can be tapped instead.
+            if (!ok)
+                qWarning().noquote() << "Song Maker: the beat could not be found:" << error;
+            self->finish();
+        });
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    m_thread = thread;
+    thread->start(QThread::LowPriority);
 }
 
 void MakeJob::finish()

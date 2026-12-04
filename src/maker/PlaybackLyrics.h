@@ -21,7 +21,15 @@ inline constexpr qint64 kMp3LyricsOffsetMs = 26;
 // complete times (completeTimes()).
 SongLyrics forPlayback(const SongLyrics& lyrics);
 
-// The CD+G of a project.
+// The count-in dots of a project as the player meets them (dot times and
+// entrance moved like the words).
+struct PlaybackCountIn {
+    QList<qint64> dotsMs;
+    qint64 entranceMs = 0;
+};
+QList<PlaybackCountIn> countInsForPlayback(const KaraokeProject& project);
+
+// The CD+G of a project (with its count-ins).
 QByteArray cdgFor(const KaraokeProject& project);
 
 // The modern lyrics of a project for the MP3 whose audio has this SHA-256

@@ -47,6 +47,8 @@ target_link_libraries(fks_lyrics PUBLIC Qt6::Core Qt6::Gui)
 add_library(fks_maker STATIC
     src/maker/AudioConvert.cpp
     src/maker/AudioConvert.h
+    src/maker/BeatTracker.cpp
+    src/maker/BeatTracker.h
     src/maker/CdgLyricsWriter.cpp
     src/maker/CdgLyricsWriter.h
     src/maker/KaraokeExport.cpp
@@ -57,6 +59,8 @@ add_library(fks_maker STATIC
     src/maker/LyricsAlignment.h
     src/maker/MakerEngine.cpp
     src/maker/MakerEngine.h
+    src/maker/MusicalTiming.cpp
+    src/maker/MusicalTiming.h
     src/maker/PlaybackLyrics.cpp
     src/maker/PlaybackLyrics.h
     src/maker/SongSaver.cpp

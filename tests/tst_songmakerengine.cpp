@@ -2,6 +2,7 @@
 // stages, progress, results, failures and cancelling, without AI models.
 #include "TestMedia.h"
 #include "maker/LyricsAlignment.h"
+#include "maker/BeatTracker.h"
 #include "maker/MakerEngine.h"
 
 #include <QDir>
@@ -130,7 +131,8 @@ void TestSongMakerEngine::aSongIsMadeStageByStage()
     QCOMPARE(run.stages, (QStringList{QStringLiteral("Reading the music"),
                                        QStringLiteral("Separating the voice from the music"),
                                        QStringLiteral("Listening to the words"),
-                                       QStringLiteral("Saving the music without the voice"), QStringLiteral("Finished")}));
+                                       QStringLiteral("Saving the music without the voice"),
+                                       QStringLiteral("Finding the beat"), QStringLiteral("Finished")}));
     for (int i = 1; i < run.progress.size(); ++i)
         QVERIFY2(run.progress[i] >= run.progress[i - 1], "progress went backwards");
     QCOMPARE(run.progress.last(), 1.0);
@@ -138,6 +140,11 @@ void TestSongMakerEngine::aSongIsMadeStageByStage()
     QVERIFY(qAbs(job.durationMs() - 4000) < 200);
     QVERIFY(readAll(job.instrumentalMp3()).size() > 10000);
     QVERIFY(QFile::exists(job.vocalsWav()));
+    // The beat was looked for (what was found depends on the fake music).
+    QFile analysis(job.analysisJson());
+    QVERIFY(analysis.open(QIODevice::ReadOnly));
+    BeatAnalysis found;
+    QVERIFY(analysisFromJson(analysis.readAll(), &found, nullptr));
     QCOMPARE(heardWordsFromWhisperJson(readAll(job.heardJson())).size(), 3);
     // Working files that are no longer needed are gone; the song is untouched.
     QVERIFY(!QFile::exists(work.filePath(QStringLiteral("job/mix.wav"))));

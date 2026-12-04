@@ -36,8 +36,16 @@ struct CdgLyricsReport {
     QStringList warnings;            // plain words, for the review page
 };
 
+// Count-in dots before the line sung at (or just after) entranceMs: shown in
+// a row at the top of that line's place one beat before the first one goes,
+// each gone at its time (never earlier).
+struct CdgCountIn {
+    QList<qint64> dotsMs;  // ascending, the last at or before entranceMs
+    qint64 entranceMs = 0;
+};
+
 // Lines must have complete times (see completeTimes()).
 std::vector<std::uint8_t> writeCdgLyrics(const SongLyrics& lyrics, const CdgLyricsStyle& style = {},
-                                         CdgLyricsReport* report = nullptr);
+                                         CdgLyricsReport* report = nullptr, const QList<CdgCountIn>& countIns = {});
 
 } // namespace maker

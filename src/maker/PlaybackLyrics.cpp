@@ -23,9 +23,28 @@ SongLyrics forPlayback(const SongLyrics& lyrics)
     return out;
 }
 
+QList<PlaybackCountIn> countInsForPlayback(const KaraokeProject& project)
+{
+    QList<PlaybackCountIn> out;
+    for (const CountIn& c : project.countIns) {
+        const QList<qint64> dots = countInDotTimes(c, project.timing);
+        if (dots.isEmpty() || out.size() >= lyrics::kMaxCountIns)
+            continue;
+        PlaybackCountIn p;
+        for (const qint64 t : dots)
+            p.dotsMs.append(t + kMp3LyricsOffsetMs);
+        p.entranceMs = c.entranceMs + kMp3LyricsOffsetMs;
+        out.append(p);
+    }
+    return out;
+}
+
 QByteArray cdgFor(const KaraokeProject& project)
 {
-    const std::vector<std::uint8_t> data = writeCdgLyrics(forPlayback(project.lyrics));
+    QList<CdgCountIn> countIns;
+    for (const PlaybackCountIn& c : countInsForPlayback(project))
+        countIns.append(CdgCountIn{c.dotsMs, c.entranceMs});
+    const std::vector<std::uint8_t> data = writeCdgLyrics(forPlayback(project.lyrics), {}, nullptr, countIns);
     return QByteArray(reinterpret_cast<const char*>(data.data()), static_cast<qsizetype>(data.size()));
 }
 
@@ -48,6 +67,29 @@ lyrics::ModernLyrics modernLyricsFor(const KaraokeProject& project, const QByteA
             l.words.append(lyrics::Word{w.text, w.startMs, w.endMs});
         m.lines.append(l);
     }
+    // Everything else moves with the words, and stays inside what a player
+    // accepts (up to a few seconds past the end).
+    const qint64 last = m.durationMs + lyrics::kEndSlackMs;
+    for (const PlaybackCountIn& c : countInsForPlayback(project)) {
+        if (c.entranceMs <= last)
+            m.countIns.append(lyrics::CountIn{c.dotsMs, c.entranceMs});
+    }
+    for (const SongSection& s : project.sections) {
+        const qint64 start = s.startMs + kMp3LyricsOffsetMs;
+        const qint64 end = std::min(last, s.endMs + kMp3LyricsOffsetMs);
+        if (end > start && m.sections.size() < lyrics::kMaxSections)
+            m.sections.append(lyrics::Section{s.kind, start, end, s.label});
+    }
+    m.timing.meter = project.timing.meter.text();
+    m.timing.confidence = project.timing.confidence;
+    m.timing.manual = project.timing.tempoManual;
+    for (const BeatAnchor& a : project.timing.anchors) {
+        const qint64 ms = a.ms + kMp3LyricsOffsetMs;
+        if (ms <= last && m.timing.anchors.size() < lyrics::kMaxAnchors)
+            m.timing.anchors.append(lyrics::TimingAnchor{a.beat, ms});
+    }
+    if (m.timing.anchors.size() < 2)
+        m.timing.anchors.clear();
     return m;
 }
 

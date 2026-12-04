@@ -5,6 +5,8 @@
 #include "maker/CdgLyricsWriter.h"
 #include "maker/KaraokeProject.h"
 #include "maker/LyricsAlignment.h"
+#include "maker/PlaybackLyrics.h"
+#include "lyrics/LyricsPainter.h"
 #include "maker/SongLyrics.h"
 
 #include <QFile>
@@ -89,6 +91,8 @@ private slots:
     void automaticTimesAreMadeConsistent();
     void projectRoundTrip();
     void projectFromTheFutureIsRefused();
+    void musicalTimingIsKeptInTheProject();
+    void countInsAreShownInBothKindsOfLyrics();
 };
 
 namespace {
@@ -471,13 +475,139 @@ void TestSongMaker::projectFromTheFutureIsRefused()
     KaraokeProject project;
     project.lyrics = invented(1, 1000, 1000, 0);
     QByteArray json = projectToJson(project);
-    json.replace("\"format\": 1", "\"format\": 99");
+    json.replace(QByteArray("\"format\": ") + QByteArray::number(KaraokeProject::kFormat), "\"format\": 99");
     KaraokeProject loaded;
     QString error;
     QVERIFY(!projectFromJson(json, &loaded, &error));
     QVERIFY(error.contains(QStringLiteral("newer")));
     QVERIFY(!projectFromJson("{", &loaded, &error));
     QVERIFY(!projectFromJson(R"({"product":"Other","format":1})", &loaded, &error));
+}
+
+void TestSongMaker::musicalTimingIsKeptInTheProject()
+{
+    KaraokeProject project;
+    project.lyrics = invented(3, 10000, 2000, 6000);
+    project.timing = steadyGrid(96, 1250, 60000, Meter{3, 4});
+    project.timing.tempoManual = false;
+    QVERIFY(setBeatTime(project.timing, 12, 8790, nullptr));
+    project.timing.meterManual = true;
+    project.timing.confidence = 0.7;
+    project.countIns = {CountIn{20000, 6, true, true}, CountIn{30000, 0, true, false}};
+    project.sections = {SongSection{QStringLiteral("chorus"), QStringLiteral("Chorus"), 15000, 25000, true}};
+    project.voiceHeard = {{9000, 13000}, {18000, 21000}};
+    KaraokeProject loaded;
+    QString error;
+    QVERIFY2(projectFromJson(projectToJson(project), &loaded, &error), qPrintable(error));
+    QCOMPARE(loaded.timing.anchors.size(), project.timing.anchors.size());
+    QCOMPARE(loaded.timing.msAt(12), qint64(8790));
+    QVERIFY(loaded.timing.anchors[1].manual || loaded.timing.anchors[0].manual);
+    QCOMPARE(loaded.timing.meter, (Meter{3, 4}));
+    QVERIFY(loaded.timing.meterManual);
+    QCOMPARE(loaded.timing.downbeat, project.timing.downbeat);
+    QCOMPARE(loaded.countIns.size(), 2);
+    QCOMPARE(loaded.countIns[0].dots, 6);
+    QVERIFY(!loaded.countIns[1].enabled);
+    QCOMPARE(loaded.sections.size(), 1);
+    QCOMPARE(loaded.sections[0].label, QStringLiteral("Chorus"));
+    QCOMPARE(loaded.voiceHeard.size(), 2);
+    // A damaged grid is dropped, not the project.
+    QByteArray damaged = projectToJson(project);
+    damaged.replace("\"ms\": 8790", "\"ms\": 1");
+    QVERIFY(projectFromJson(damaged, &loaded, &error));
+    QVERIFY(!loaded.timing.hasGrid());
+    QCOMPARE(loaded.lyrics.lines.size(), 3);
+    // A project from before (format 1) has no timing, and still opens.
+    QByteArray old = projectToJson(KaraokeProject{project.lyrics});
+    old.replace(QByteArray("\"format\": ") + QByteArray::number(KaraokeProject::kFormat), "\"format\": 1");
+    QVERIFY(projectFromJson(old, &loaded, &error));
+    QVERIFY(!loaded.timing.hasGrid() && loaded.countIns.isEmpty());
+}
+
+void TestSongMaker::countInsAreShownInBothKindsOfLyrics()
+{
+    // 120 a minute from 1.0 s; lines at 9.0 s (after a long introduction)
+    // and 30.0 s (after a long break).
+    KaraokeProject project;
+    project.lyrics = invented(4, 9000, 2000, 500);  // 9-11, 11.5-13.5, 14-16, 16.5-18.5
+    project.lyrics.lines[3].startMs = 30000;
+    project.lyrics.lines[3].endMs = 32000;
+    project.lyrics.durationMs = 40000;
+    QString error;
+    QVERIFY2(completeTimes(project.lyrics, &error), qPrintable(error));
+    project.timing = steadyGrid(120, 1000, 40000, Meter{4, 4});
+    updateAutomaticTiming(project);
+    QCOMPARE(project.countIns.size(), 2);
+    QCOMPARE(project.sections.size(), 1);  // the break, 18.0-30.0 s
+
+    // As the player meets them: everything 26 ms later.
+    const QList<PlaybackCountIn> played = countInsForPlayback(project);
+    QCOMPARE(played[0].dotsMs,
+             (QList<qint64>{7500 + kMp3LyricsOffsetMs, 8000 + kMp3LyricsOffsetMs, 8500 + kMp3LyricsOffsetMs,
+                            9000 + kMp3LyricsOffsetMs}));
+
+    // Modern lyrics: dots from a beat before the first goes, one fewer on
+    // each beat (never before it), none once the words come in.
+    const lyrics::ModernLyrics modern = modernLyricsFor(project, QByteArray(32, '\x05'), QStringLiteral("a.mp3"));
+    lyrics::ModernLyrics parsed;
+    QVERIFY2(lyrics::parse(lyrics::serialize(modern), &parsed, &error), qPrintable(error));
+    QCOMPARE(parsed.countIns.size(), 2);
+    QCOMPARE(parsed.sections.size(), 1);
+    QCOMPARE(parsed.timing.meter, QStringLiteral("4/4"));
+    const qint64 o = kMp3LyricsOffsetMs;
+    QCOMPARE(lyrics::screenAt(parsed, 6990 + o).countIn, -1);
+    QCOMPARE(lyrics::screenAt(parsed, 7000 + o).dotsLeft, 4);
+    QCOMPARE(lyrics::screenAt(parsed, 7499 + o).dotsLeft, 4);
+    QCOMPARE(lyrics::screenAt(parsed, 7500 + o).dotsLeft, 3);
+    QCOMPARE(lyrics::screenAt(parsed, 8999 + o).dotsLeft, 1);
+    QCOMPARE(lyrics::screenAt(parsed, 9000 + o).countIn, -1);
+    QVERIFY(lyrics::screenAt(parsed, 24000).instrumental);
+    QCOMPARE(lyrics::screenAt(parsed, 28500 + o).dotsLeft, 3);
+
+    // CD+G: the dots (their own colour) shown and taken away on the beat,
+    // never early.
+    const QByteArray cdg = cdgFor(project);
+    cdg::CdgDecoder decoder;
+    decoder.setData(std::vector<std::uint8_t>(cdg.begin(), cdg.end()));
+    QCOMPARE(decoder.trailingBytes(), 0);
+    const auto dotPixels = [&decoder](qint64 at) {
+        decoder.reset();
+        decoder.advanceTo(at);
+        int n = 0;
+        for (int y = 0; y < cdg::CdgDecoder::kHeight; ++y)
+            for (int x = 0; x < cdg::CdgDecoder::kWidth; ++x)
+                n += decoder.pixel(x, y) == 4;
+        return n;
+    };
+    const int oneDot = 6 * 5;
+    QCOMPARE(dotPixels(6900 + o), 0);
+    QCOMPARE(dotPixels(7100 + o), 4 * oneDot);
+    QCOMPARE(dotPixels(7499 + o), 4 * oneDot);
+    QCOMPARE(dotPixels(7600 + o), 3 * oneDot);
+    QCOMPARE(dotPixels(8100 + o), 2 * oneDot);
+    QCOMPARE(dotPixels(8600 + o), 1 * oneDot);
+    QCOMPARE(dotPixels(9100 + o), 0);
+    QCOMPARE(dotPixels(28100 + o), 4 * oneDot);
+    QCOMPARE(dotPixels(30100 + o), 0);
+    // The words still turn on time after the dots.
+    CdgLyricsReport report;
+    QList<CdgCountIn> forCdg;
+    for (const PlaybackCountIn& c : played)
+        forCdg.append(CdgCountIn{c.dotsMs, c.entranceMs});
+    writeCdgLyrics(forPlayback(project.lyrics), {}, &report, forCdg);
+    QVERIFY2(report.worstLateMs <= 40, qPrintable(QString::number(report.worstLateMs)));
+
+    // A count-in switched off by hand stays off; one made longer by hand
+    // stays longer when the lyrics change.
+    project.countIns[0].enabled = false;
+    project.countIns[0].manual = true;
+    project.countIns[1].dots = 8;
+    project.countIns[1].manual = true;
+    project.lyrics.lines[3].startMs = 30500;
+    project.lyrics.lines[3].endMs = 32500;
+    updateAutomaticTiming(project);
+    QCOMPARE(countInsForPlayback(project).size(), 1);
+    QCOMPARE(countInsForPlayback(project)[0].dotsMs.size(), 8);
 }
 
 QTEST_MAIN(TestSongMaker)

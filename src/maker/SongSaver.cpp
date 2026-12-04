@@ -41,6 +41,7 @@ bool writeSongFiles(KaraokeProject& project, const QByteArray& audio, const QStr
         return false;
     };
     const QDir dir(folder);
+    updateAutomaticTiming(project);
     project.instrumentalFile = base + QStringLiteral(".mp3");
     project.lyricsFile = base + QStringLiteral(".cdg");
     const QString modernFile = base + QStringLiteral(".fkslyrics");

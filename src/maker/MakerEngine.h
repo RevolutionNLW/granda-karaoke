@@ -45,7 +45,7 @@ class MakeJob : public QObject {
     Q_OBJECT
 
 public:
-    enum class Stage { Waiting, Reading, Separating, Listening, Encoding, Done, Failed, Cancelled };
+    enum class Stage { Waiting, Reading, Separating, Listening, Encoding, Analysing, Done, Failed, Cancelled };
     Q_ENUM(Stage)
 
     MakeJob(EngineSetup setup, QString source, QString workFolder, QObject* parent = nullptr);
@@ -67,6 +67,9 @@ public:
     QString instrumentalMp3() const;
     QString vocalsWav() const;
     QString heardJson() const;
+    // The beat and where the voice is (BeatTracker); may be missing if they
+    // could not be found (the song is made without them).
+    QString analysisJson() const;
     qint64 durationMs() const { return m_durationMs; }
 
     // How much of the whole job each stage is (for progress); also used to
@@ -88,6 +91,7 @@ private:
     void prepareListening();
     void listen();
     void encode();
+    void analyse();
     void finish();
     void startProcess(const QString& program, const QStringList& arguments);
     void onProcessOutput();

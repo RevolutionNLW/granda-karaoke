@@ -7,6 +7,7 @@
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
 #include "maker/PlaybackLyrics.h"
+#include "maker/BeatTracker.h"
 #include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
 #include "ui/Theme.h"
@@ -664,6 +665,16 @@ void SongMakerDialog::onJobFinished()
                    + hint;
         m_reviewHint->setText(hint);
     }
+    // The beat (and where the voice is), found after the music was saved:
+    // count-ins and instrumental breaks follow from it and the lyrics.
+    QFile analysisFile(job->analysisJson());
+    BeatAnalysis analysis;
+    QList<TimeSpan> voice;
+    if (analysisFile.open(QIODevice::ReadOnly) && analysisFromJson(analysisFile.readAll(), &analysis, &voice)) {
+        m_project.timing = timingFromBeats(analysis);
+        m_project.voiceHeard = voice;
+    }
+    updateAutomaticTiming(m_project);
     job->deleteLater();
     m_projectPath.clear();
     showReview();
@@ -848,6 +859,7 @@ void SongMakerDialog::previewCurrent()
     // lyrics, with the MP3's start-up delay allowed for.
     KaraokeProject preview = m_project;
     preview.lyrics = lyrics;
+    updateAutomaticTiming(preview);
     const QByteArray cdg = cdgFor(preview);
     const auto write = [](const QString& path, const QByteArray& bytes) {
         QSaveFile file(path);

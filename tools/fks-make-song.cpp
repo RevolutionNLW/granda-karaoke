@@ -7,6 +7,13 @@
 // file's lines when given, otherwise the words heard), and saves
 // "<Artist - Title>.mp3/.cdg/.fksproj" into --out. The music file is only
 // read. Progress and a timing report go to the terminal.
+//
+//   fks-make-song --beats <music file>
+//
+// Only finds the beat of a music file (as is done for a song's music without
+// the voice) and prints it: tempo, time signature, how sure, the grid.
+#include "maker/AudioConvert.h"
+#include "maker/BeatTracker.h"
 #include "maker/KaraokeProject.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
@@ -41,7 +48,41 @@ int main(int argc, char** argv)
     parser.addOption({QStringLiteral("engine"), QStringLiteral("engine folder"), QStringLiteral("folder")});
     parser.addOption({QStringLiteral("work"), QStringLiteral("working folder"), QStringLiteral("folder")});
     parser.addHelpOption();
+    parser.addOption({QStringLiteral("beats"), QStringLiteral("only find the beat of the music file")});
     parser.process(app);
+    if (parser.isSet(QStringLiteral("beats")) && parser.positionalArguments().size() == 1) {
+        QTemporaryDir temp;
+        const QString wav = temp.filePath(QStringLiteral("music.wav"));
+        QString error;
+        if (!convertAudio(parser.positionalArguments().first(), wav, AudioTarget::Wav44kStereo, &error)) {
+            out << "cannot read: " << error << Qt::endl;
+            return 1;
+        }
+        AudioSamples audio;
+        if (!readWavMono(wav, 11025, &audio, &error)) {
+            out << "cannot read: " << error << Qt::endl;
+            return 1;
+        }
+        QElapsedTimer clock;
+        clock.start();
+        const BeatAnalysis a = analyseBeats(audio);
+        const TimingMap map = timingFromBeats(a);
+        out << "seconds " << audio.mono.size() / double(audio.rate) << " analysed in " << clock.elapsed() << " ms\n"
+            << "bpm " << a.bpm << " meter " << a.meter.text() << " (sure " << a.meterConfidence << ")"
+            << " confidence " << a.confidence << " beats " << a.beatsMs.size() << "\n"
+            << "grid: " << (map.anchors.size() == 2 ? "steady" : "follows the tempo") << ", " << map.anchors.size()
+            << " anchors, average bpm " << map.averageBpm() << ", first beat " << (map.hasGrid() ? map.msAt(0) : -1)
+            << " ms, first downbeat " << (map.hasGrid() ? map.msAt(map.downbeat) : -1) << " ms\n";
+        if (map.hasGrid()) {
+            double lo = 1e9, hi = 0;
+            for (qint64 t = map.anchors.first().ms; t < map.anchors.last().ms; t += 5000) {
+                lo = std::min(lo, map.bpmAt(t));
+                hi = std::max(hi, map.bpmAt(t));
+            }
+            out << "local tempo " << lo << " .. " << hi << "\n";
+        }
+        return 0;
+    }
     if (parser.positionalArguments().size() != 1 || !parser.isSet(QStringLiteral("title"))
         || !parser.isSet(QStringLiteral("out")))
         parser.showHelp(2);
