@@ -252,6 +252,10 @@ SongEditor::SongEditor(QWidget* parent)
     m_again->setObjectName(QStringLiteral("editorAgain"));
     auto* againMenu = new QMenu(m_again);
     againMenu->addAction(tr("Time the Words Again"), this, &SongEditor::timeWordsAgain);
+    m_timeChosen = againMenu->addAction(tr("Time the Words of the Chosen Lines"), this,
+                                        &SongEditor::timeWordsOfChosenLines);
+    m_timePlaced = againMenu->addAction(tr("Time the Words of the Lines Placed by Hand"), this,
+                                        &SongEditor::timeWordsOfPlacedLines);
     againMenu->addAction(tr("Find the Beat Again"), this, &SongEditor::findTheBeatAgain);
     againMenu->addSeparator();
     againMenu->addAction(tr("Make the Music Again (the Other Way)"), this, [this] {
@@ -917,6 +921,84 @@ bool SongEditor::timeWordsAgain()
     return done;
 }
 
+QList<int> SongEditor::chosenLines() const
+{
+    QList<int> rows;
+    if (m_table && m_table->selectionModel()) {
+        for (const QModelIndex& index : m_table->selectionModel()->selectedRows())
+            rows.append(index.row());
+    }
+    if (rows.isEmpty() && m_line >= 0)
+        rows.append(m_line);
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    return rows;
+}
+
+bool SongEditor::timeWordsOfChosenLines()
+{
+    if (!m_project || m_timingWords)
+        return false;
+    QList<int> lines;
+    int untimed = 0;
+    for (const int l : chosenLines()) {
+        if (l < 0 || l >= m_project->lyrics.lines.size())
+            continue;
+        const LyricLine& line = m_project->lyrics.lines[l];
+        if (line.startMs >= 0 && line.endMs > line.startMs)
+            lines.append(l);
+        else
+            ++untimed;
+    }
+    if (lines.isEmpty()) {
+        emit message(untimed > 0 ? tr("Put the line where it starts first (type its time, or play the song and press "
+                                      "Starts Here), then time its words.")
+                                 : tr("Choose the lines whose words to time."),
+                     true);
+        return false;
+    }
+    emit timeWordsRequested(lines);
+    return true;
+}
+
+bool SongEditor::timeWordsOfPlacedLines()
+{
+    if (!m_project || m_timingWords)
+        return false;
+    QList<int> lines;
+    for (int l = 0; l < m_project->lyrics.lines.size(); ++l) {
+        if (wordsNeedTiming(m_project->lyrics.lines[l]))
+            lines.append(l);
+    }
+    if (lines.isEmpty()) {
+        emit message(tr("No line placed by hand is waiting for its words to be timed."), false);
+        return false;
+    }
+    emit timeWordsRequested(lines);
+    return true;
+}
+
+bool SongEditor::applyWordTiming(const WordTimingPlan& plan, const QList<QList<HeardWord>>& heardByPart,
+                                 WordTimingReport* report)
+{
+    WordTimingReport found;
+    const bool done = edit(tr("Time the words automatically"), [&](KaraokeProject& p) {
+        const QStringList words = wordsOf(p.lyrics.lines);
+        found = timeWordsFromStarts(p.lyrics, plan, heardByPart);
+        // Only ever the times (anything else and nothing changes).
+        return !found.timed.isEmpty() && wordsOf(p.lyrics.lines) == words;
+    });
+    if (report)
+        *report = found;
+    return done;
+}
+
+void SongEditor::setTimingWords(bool busy)
+{
+    m_timingWords = busy;
+    updateButtons();
+}
+
 bool SongEditor::nameSection(int line, const QString& label)
 {
     return edit(label.trimmed().isEmpty() ? tr("Remove a part's name") : tr("Name a part"),
@@ -1012,6 +1094,8 @@ void SongEditor::updateButtons()
     m_nextCheck->setEnabled(open && !m_flags.isEmpty());
     m_looksRight->setEnabled(open && m_flag >= 0 && m_flag < m_flags.size() && m_flags[m_flag].canBeChecked());
     m_again->setEnabled(open);
+    m_timeChosen->setEnabled(open && !m_timingWords);
+    m_timePlaced->setEnabled(open && !m_timingWords);
     m_recording->setEnabled(m_recording->count() > 1);
 }
 

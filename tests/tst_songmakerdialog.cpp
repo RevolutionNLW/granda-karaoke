@@ -97,6 +97,10 @@ private slots:
     void aSongGoesAllTheWayFromMakingToPlaying();
     void theWordsGivenAreTheFirstChoice();
     void aWordHeardButNotGivenNeverReachesTheSong();
+    void singingMissedIsListenedToAgain();
+    void whenListeningAgainFailsTheLinesWaitForTheUser();
+    void wordsOfAPlacedLineAreTimedKeptAndExported();
+    void leavingWhileTimingWordsAsksAndStops();
 
 private:
     void makeSong(const QString& title, const QString& words);
@@ -121,6 +125,7 @@ void TestSongMakerDialog::initTestCase()
 void TestSongMakerDialog::init()
 {
     qputenv("FKS_FAKE_ENGINE", "ok");
+    qunsetenv("FKS_FAKE_PART_WORDS");
     m_data = std::make_unique<QTemporaryDir>();
     installFakeEngine(m_data->path());
     m_previews.clear();
@@ -798,6 +803,145 @@ void TestSongMakerDialog::aWordHeardButNotGivenNeverReachesTheSong()
     QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
     QVERIFY(words(m_dialog->project()).contains(QStringLiteral("Jack")));
     QVERIFY(m_dialog->project().transcriptionModel.contains(QStringLiteral("draft")));
+}
+
+// The first listening heard only the first line (as speech detection can
+// miss sung passages): where the voice went on, it is listened to again on
+// its own, and the second line is timed from that.
+void TestSongMakerDialog::singingMissedIsListenedToAgain()
+{
+    qputenv("FKS_FAKE_PART_WORDS", "sing:500:800,it:800:1000,again:1000:1500");
+    makeSong(QStringLiteral("Heard Again"), QStringLiteral("a little tune\nsing it again"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    const auto& lines = m_dialog->project().lyrics.lines;
+    QCOMPARE(lines.size(), 2);
+    QCOMPARE(lines[0].startMs, qint64(1000));
+    QVERIFY2(lines[1].startMs > lines[0].startMs && lines[1].startMs < 4500, qPrintable(QString::number(lines[1].startMs)));
+    QVERIFY(!lines[1].manual);
+    QCOMPARE(wordsOf(lines), wordsOf(linesFromText(QStringLiteral("a little tune\nsing it again"))));
+    QVERIFY(m_dialog->project().uncertainLines.isEmpty());
+    QVERIFY2(m_dialog->reviewHintLabel()->text().contains(QStringLiteral("All 2 lines have a time")),
+             qPrintable(m_dialog->reviewHintLabel()->text()));
+    QVERIFY(!m_dialog->goToCheckButton()->isVisibleTo(m_dialog.get()));
+}
+
+// Listening again failed: the song is still made, the lines not heard are
+// left without a time (never guessed), and the window says what to do.
+void TestSongMakerDialog::whenListeningAgainFailsTheLinesWaitForTheUser()
+{
+    qputenv("FKS_FAKE_PART_WORDS", "error");
+    makeSong(QStringLiteral("Not Heard Again"), QStringLiteral("a little tune\nsing it again"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QCOMPARE(m_dialog->project().lyrics.lines[1].startMs, qint64(-1));
+    const QString hint = m_dialog->reviewHintLabel()->text();
+    QVERIFY2(hint.contains(QStringLiteral("1 of 2 lines have a time; 1 still need one")), qPrintable(hint));
+    QVERIFY(hint.contains(QStringLiteral("Starts Here")));
+    QVERIFY(hint.contains(QStringLiteral("Time the Words of the Lines Placed by Hand")));
+    // Straight to the line without a time.
+    QVERIFY(m_dialog->goToCheckButton()->isVisibleTo(m_dialog.get()));
+    QVERIFY(m_dialog->goToCheckButton()->text().contains(QStringLiteral("Without a Time")));
+    m_dialog->editor()->setCurrentLine(0);
+    QTest::mouseClick(m_dialog->goToCheckButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->editor()->currentLine(), 1);
+}
+
+// The owner's way: a line not heard is placed by hand, then its words are
+// timed by listening from that start. The start stays exactly; the words
+// follow the singing; it is one undoable step; it is saved, opened again,
+// and exported in the MP3's own time in both kinds of lyrics.
+void TestSongMakerDialog::wordsOfAPlacedLineAreTimedKeptAndExported()
+{
+    qputenv("FKS_FAKE_PART_WORDS", "error");
+    makeSong(QStringLiteral("Placed By Hand"), QStringLiteral("a little tune\nsing it again"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    m_dialog->lineTable()->item(1, 0)->setText(QStringLiteral("0:03"));
+    QCOMPARE(m_dialog->project().lyrics.lines[1].startMs, qint64(3000));
+    QVERIFY(wordsNeedTiming(m_dialog->project().lyrics.lines[1]));
+    QVERIFY(m_dialog->reviewHintLabel()->text().contains(QStringLiteral("only spread out evenly")));
+    const KaraokeProject placed = m_dialog->project();
+
+    // Heard (in the part's own time; the part starts 0.6 s before the line).
+    qputenv("FKS_FAKE_PART_WORDS", "sing:600:900,it:900:1100,again:1300:1800");
+    QVERIFY(m_dialog->editor()->timeWordsOfPlacedLines());
+    QVERIFY(m_dialog->timingWords());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    const LyricLine line = m_dialog->project().lyrics.lines[1];
+    QCOMPARE(line.startMs, qint64(3000));  // exactly where it was put
+    QCOMPARE(line.words[1].startMs, qint64(3300));
+    QCOMPARE(line.words[2].startMs, qint64(3700));
+    QVERIFY(line.manual && line.wordsTimedByListening);
+    QCOMPARE(wordsOf(m_dialog->project().lyrics.lines), wordsOf(placed.lyrics.lines));
+    QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, placed.lyrics.lines[0].startMs);
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("kept the start you gave it")),
+             qPrintable(m_dialog->statusLabel()->text()));
+    QVERIFY(QDir(QDir(m_dialog->workFolder()).filePath(QStringLiteral("listening"))).isEmpty()
+            || !QDir(QDir(m_dialog->workFolder()).filePath(QStringLiteral("listening"))).exists());
+    // One step: undone back to the placed line, redone.
+    m_dialog->editor()->undoStack()->undo();
+    QCOMPARE(m_dialog->project().lyrics.lines[1].words[1].startMs, placed.lyrics.lines[1].words[1].startMs);
+    m_dialog->editor()->undoStack()->redo();
+    QCOMPARE(m_dialog->project().lyrics.lines[1].words[1].startMs, qint64(3300));
+
+    // Saved, and opened again: as it was.
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    const QString projectPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+    QVERIFY(m_dialog->editSong(projectPath));
+    const LyricLine reopened = m_dialog->project().lyrics.lines[1];
+    QCOMPARE(reopened.startMs, qint64(3000));
+    QCOMPARE(reopened.words[1].startMs, qint64(3300));
+    QCOMPARE(reopened.words[2].startMs, qint64(3700));
+    QVERIFY(reopened.manual && reopened.wordsTimedByListening);
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+
+    // Exported: the modern lyrics and the CD+G carry those times (in the
+    // MP3's own time).
+    KaraokeProject saved;
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    QTemporaryDir drive;
+    const QString summary = m_dialog->exportTo({projectPath}, drive.path());
+    QVERIFY2(summary.startsWith(QStringLiteral("1 song(s)")), qPrintable(summary));
+    const QString mp3 = drive.filePath(QStringLiteral("Test Band - Placed By Hand.mp3"));
+    QVERIFY(resolveSongPair(mp3).pair.isValid());
+    lyrics::ModernLyrics modern;
+    QString why;
+    QVERIFY2(lyrics::loadFor(mp3, &modern, &why), qPrintable(why));
+    QCOMPARE(modern.lines.size(), 2);
+    QCOMPARE(modern.lines[1].startMs, 3000 + kMp3LyricsOffsetMs);
+    QCOMPARE(modern.lines[1].words[1].startMs, 3300 + kMp3LyricsOffsetMs);
+    QCOMPARE(modern.lines[1].words[2].startMs, 3700 + kMp3LyricsOffsetMs);
+    QCOMPARE(readAll(drive.filePath(QStringLiteral("Test Band - Placed By Hand.cdg"))), cdgFor(saved));
+}
+
+void TestSongMakerDialog::leavingWhileTimingWordsAsksAndStops()
+{
+    qputenv("FKS_FAKE_PART_WORDS", "error");
+    makeSong(QStringLiteral("Still Listening"), QStringLiteral("a little tune\nsing it again"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    m_dialog->lineTable()->item(1, 0)->setText(QStringLiteral("0:03"));
+    const QByteArray placed = projectToJson(m_dialog->project());
+    qputenv("FKS_FAKE_PART_WORDS", "hang");
+    QVERIFY(m_dialog->editor()->timeWordsOfPlacedLines());
+    QVERIFY(m_dialog->timingWords());
+    QVERIFY(!m_dialog->editor()->timeWordsOfPlacedLines());  // one at a time
+    // Saving waits.
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);
+    QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("Still timing the words")));
+    // Leaving asks; "no" stays.
+    m_answer = QMessageBox::No;
+    m_questions.clear();
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);
+    QCOMPARE(m_questions.size(), 1);
+    QVERIFY(m_dialog->timingWords());
+    // "Yes" stops it at once, and nothing was changed.
+    m_answer = QMessageBox::Yes;
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QVERIFY(!m_dialog->timingWords());
+    QCOMPARE(projectToJson(m_dialog->project()), placed);
 }
 
 QTEST_MAIN(TestSongMakerDialog)

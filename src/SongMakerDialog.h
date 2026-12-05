@@ -1,6 +1,7 @@
 #pragma once
 
 #include "maker/KaraokeProject.h"
+#include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
 
 #include <QDialog>
@@ -21,6 +22,9 @@ class QStackedWidget;
 class QTableWidget;
 class QTimer;
 class SongEditor;
+namespace maker {
+class PartListener;
+}
 
 // The Karaoke Song Maker (see docs/design/v0.2.0-karaoke-maker.md): make a
 // karaoke song from a music file on this computer, check and correct its
@@ -63,6 +67,10 @@ public:
     QPushButton* deleteButton() const { return m_delete; }
     QPushButton* backButton() const { return m_reviewBack; }
     QPushButton* laterButton() const { return m_later; }
+    QPushButton* goToCheckButton() const { return m_goToCheck; }
+    QLabel* reviewHintLabel() const { return m_reviewHint; }
+    // Timing words by listening (Again > Time the Words of ...).
+    bool timingWords() const { return m_wordTimer != nullptr; }
     QLineEdit* titleEdit() const { return m_title; }
     QLineEdit* artistEdit() const { return m_artist; }
     QPlainTextEdit* lyricsEdit() const { return m_lyricsText; }
@@ -138,6 +146,12 @@ private:
     void stopRemaking();
     void releasePreview();
     bool stillFindingTheBeat(const QString& wanted);
+    bool stillTimingWords(const QString& wanted);
+    void timeWords(const QList<int>& lines);
+    void onWordsTimed();
+    void stopTimingWords();
+    void updateTimingSummary();
+    void goToLineToCheck();
     void removeAutosave();
 
     Context m_context;
@@ -173,6 +187,8 @@ private:
     QTableWidget* m_lines = nullptr;  // the editor's
     QTimer* m_autosave = nullptr;
     QLabel* m_reviewHint = nullptr;
+    QString m_hintNote;                   // said once, before where the timing stands
+    QPushButton* m_goToCheck = nullptr;  // to the first line without a time, or to check
     QPushButton* m_earlier = nullptr;
     QPushButton* m_later = nullptr;
     QPushButton* m_previewButton = nullptr;
@@ -190,6 +206,10 @@ private:
     QString m_baseInstrumental;
     maker::SoundLevel m_baseLevel;
     QString m_voicePath;
+    QPointer<maker::PartListener> m_wordTimer;      // listening to time chosen lines' words
+    maker::WordTimingPlan m_wordTimingPlan;
+    QList<maker::LyricLine> m_wordTimingBefore;     // the lines as they were when asked
+    QString m_wordTimingFolder;
     QPointer<maker::MakeJob> m_remakeJob;
     QString m_remakingFolder;  // where m_remakeJob writes
     QString m_previewMp3;      // last given to the main window to play (Play It)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "maker/KaraokeProject.h"
+#include "maker/LyricsAlignment.h"
 #include "maker/ReviewFlags.h"
 
 #include <QElapsedTimer>
@@ -15,6 +16,7 @@
 #include <memory>
 #include <optional>
 
+class QAction;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
@@ -110,6 +112,21 @@ public:
     // The lines not changed or checked by hand timed again from what was
     // heard (the music is not listened to again). False if nothing changed.
     bool timeWordsAgain();
+    // Again > Time the Words of the Chosen Lines / of the Lines Placed by
+    // Hand: each line's words timed to the singing from where the line
+    // starts (which stays exactly there, as does every other line). The
+    // editor asks for the lines to be listened to (timeWordsRequested); the
+    // window listens and gives back what was heard (applyWordTiming, one
+    // undoable change). Chosen: the rows chosen in the lines' table, or the
+    // current line.
+    QList<int> chosenLines() const;
+    bool timeWordsOfChosenLines();
+    bool timeWordsOfPlacedLines();
+    bool applyWordTiming(const maker::WordTimingPlan& plan, const QList<QList<maker::HeardWord>>& heardByPart,
+                         maker::WordTimingReport* report = nullptr);
+    // While the window listens: no second request.
+    void setTimingWords(bool busy);
+    bool timingWords() const { return m_timingWords; }
     // Names the part of the song that begins with a line ("Chorus").
     bool nameSection(int line, const QString& label);
     // Marks the lines to check in the lines' table (after it is filled).
@@ -143,6 +160,8 @@ signals:
     void edited();              // the project changed (an edit, undo or redo)
     void lineChosen(int line);  // chosen here (timeline, a new or split line)
     void message(const QString& text, bool problem);
+    // The words of these (timed) lines are to be timed to the singing.
+    void timeWordsRequested(const QList<int>& lines);
     // "Make the Music Again": the window makes it (from the original) and
     // gives it back with setInstrumental().
     void remakeMusicRequested();
@@ -228,6 +247,9 @@ private:
     QElapsedTimer m_wall;
 
     bool m_finding = false;
+    bool m_timingWords = false;
+    QAction* m_timeChosen = nullptr;
+    QAction* m_timePlaced = nullptr;
     std::shared_ptr<std::atomic_bool> m_stop;
     QList<QPointer<QThread>> m_threads;
 };

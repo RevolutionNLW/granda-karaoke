@@ -9,6 +9,8 @@
 #include "maker/LyricsEditing.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
+#include "maker/PartListener.h"
+#include "maker/ReviewFlags.h"
 #include "maker/PlaybackLyrics.h"
 #include "maker/BeatTracker.h"
 #include "lyrics/ModernLyrics.h"
@@ -407,7 +409,7 @@ bool SongMakerDialog::editSong(const QString& projectPath)
         // An unfinished song: carried on where it was left.
         m_jobFolder = QFileInfo(projectPath).absolutePath();
         m_projectPath.clear();
-        m_reviewHint->setText(QStringLiteral("An unfinished song: check the words and times, then save."));
+        m_hintNote = QStringLiteral("An unfinished song: check the words and times, then save.");
         openEditor();
         fillLines();
         setStatus({});
@@ -656,6 +658,10 @@ void SongMakerDialog::startMaking()
     m_suppliedWords = m_computerWrites ? QString() : m_lyricsText->toPlainText();
     m_jobFolder = QDir(workFolder()).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces));
     m_job = new MakeJob(*setup, m_musicFile, m_jobFolder, this);
+    // The words given, so that where they were not heard can be listened to
+    // again (only their times are ever taken).
+    if (!m_computerWrites)
+        m_job->setWordsToTime(linesFromText(m_suppliedWords));
     connect(m_job, &MakeJob::changed, this, &SongMakerDialog::onJobChanged);
     connect(m_job, &MakeJob::finished, this, &SongMakerDialog::onJobFinished);
     setStatus({});
@@ -743,6 +749,14 @@ void SongMakerDialog::onJobFinished()
         heard = heardWordsFromWhisperJson(heardFile.readAll(), &error);
     if (!error.isEmpty())
         qCWarning(lcUi).noquote() << "Song Maker:" << error;
+    // Parts where singing was missed the first time, listened to again.
+    QList<TimeSpan> againParts;
+    QList<HeardWord> again;
+    if (!m_computerWrites && error.isEmpty() && readHeardAgain(job->heardAgainJson(), &againParts, &again)) {
+        qCInfo(lcUi).noquote() << "Song Maker: listened again to" << againParts.size() << "part(s), heard"
+                               << again.size() << "more word(s)";
+        heard = mergeHeard(heard, again, againParts);
+    }
     m_project = KaraokeProject{};
     m_project.lyrics.title = m_title->text().trimmed();
     m_project.lyrics.artist = m_artist->text().trimmed();
@@ -757,7 +771,7 @@ void SongMakerDialog::onJobFinished()
         m_project.lyrics.lines = draftLinesFromHeard(heard);
         tidyTimes(m_project.lyrics.lines, m_project.lyrics.durationMs);
         m_project.transcriptionModel = QStringLiteral("written by the computer (draft)");
-        m_reviewHint->setText(QStringLiteral("The computer wrote these words: please check every line."));
+        m_hintNote = QStringLiteral("The computer wrote these words: please check every line.");
     } else {
         const QList<LyricLine> supplied = linesFromText(m_suppliedWords);
         m_project.lyrics.lines = supplied;
@@ -774,23 +788,19 @@ void SongMakerDialog::onJobFinished()
             if (m_project.lyrics.lines[i].startMs < 0)
                 report.uncertainLines.append(i);
         }
+        qCInfo(lcUi).noquote() << "Song Maker: timed" << m_project.lyrics.lines.size() - report.uncertainLines.size()
+                               << "of" << m_project.lyrics.lines.size() << "line(s)";
         m_project.transcriptionModel = QStringLiteral("typed; timed by listening");
         for (const int line : report.uncertainLines)
             m_project.uncertainLines << m_project.lyrics.lines[line].text();
-        QString hint = report.uncertainLines.isEmpty()
-                           ? QStringLiteral("All lines were timed. Play the song to check it.")
-                           : QStringLiteral("%1 line(s) could not be heard clearly: type the time each one starts "
-                                            "(minutes:seconds), then play the song to check.")
-                                 .arg(report.uncertainLines.size());
+        // What is still to do follows from the lines (updateTimingSummary).
+        m_hintNote.clear();
         if (report.tooLong)
-            hint = QStringLiteral("There are too many words to time by listening: type the time each line starts "
-                                  "(minutes:seconds), then play the song to check.");
+            m_hintNote = QStringLiteral("There are too many words to time by listening.");
         else if (report.coverage() < 0.5)
-            hint = QStringLiteral("Only %1 % of the words could be heard, so the timing may be wrong: please play "
-                                  "the song and check every line. ")
-                       .arg(qRound(report.coverage() * 100))
-                   + hint;
-        m_reviewHint->setText(hint);
+            m_hintNote = QStringLiteral("Only %1 % of the words could be heard, so the timing may be wrong: play "
+                                        "the song and check every line.")
+                             .arg(qRound(report.coverage() * 100));
     }
     // The beat (and where the voice is), found after the music was saved:
     // count-ins and instrumental breaks follow from it and the lyrics.
@@ -810,6 +820,7 @@ void SongMakerDialog::onJobFinished()
 void SongMakerDialog::discardWork()
 {
     stopRemaking();  // first: it may be writing inside the job folder
+    stopTimingWords();
     releasePreview();
     if (!m_jobFolder.isEmpty() && !QDir(m_jobFolder).removeRecursively())
         qCWarning(lcUi).noquote() << "Song Maker: the work folder could not all be removed:" << m_jobFolder;
@@ -834,6 +845,201 @@ bool SongMakerDialog::stillFindingTheBeat(const QString& wanted)
         return true;
     }
     return ask(wanted, QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes;
+}
+
+// The same for timing words by listening.
+bool SongMakerDialog::stillTimingWords(const QString& wanted)
+{
+    if (!m_wordTimer)
+        return false;
+    if (wanted.isEmpty()) {
+        setStatus(QStringLiteral("Still timing the words: save again when it has finished."), true);
+        return true;
+    }
+    return ask(wanted, QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes;
+}
+
+// Again > Time the Words of ...: the separated singing is listened to around
+// each line, from the start it has (kept exactly), and its words are timed to
+// what is heard. Only the times of the words given change.
+void SongMakerDialog::timeWords(const QList<int>& lines)
+{
+    if (m_wordTimer || lines.isEmpty() || !m_editor->isOpen())
+        return;
+    QString why;
+    const auto setup = EngineSetup::load(EngineSetup::defaultFolder(m_context.dataFolder), &why);
+    if (!setup) {
+        setStatus(QStringLiteral("The words cannot be timed by listening: %1").arg(why), true);
+        return;
+    }
+    if (m_voicePath.isEmpty() || !QFileInfo(m_voicePath).isFile()) {
+        setStatus(QStringLiteral("This song does not keep its singing on its own, so its words cannot be timed by "
+                                 "listening. Make the song again to time them."),
+                  true);
+        return;
+    }
+    const WordTimingPlan plan = wordTimingParts(m_project.lyrics, lines);
+    if (plan.parts.isEmpty()) {
+        setStatus(QStringLiteral("Those lines have no time yet: place each one first (Starts Here)."), true);
+        return;
+    }
+    m_wordTimingPlan = plan;
+    m_wordTimingBefore = m_project.lyrics.lines;
+    m_wordTimingFolder = QDir(workFolder()).filePath(QStringLiteral("listening"));
+    QDir(m_wordTimingFolder).removeRecursively();
+    // The singing is the MP3 the song keeps: it plays a little late.
+    const qint64 late = m_voicePath.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive) ? kMp3LyricsOffsetMs : 0;
+    m_wordTimer = new PartListener(*setup, m_voicePath, plan.parts, m_wordTimingFolder, late, this);
+    connect(m_wordTimer, &PartListener::changed, this, [this] {
+        if (m_wordTimer && m_wordTimer->isRunning())
+            setStatus(QStringLiteral("Listening to the singing to time the words… %1 %")
+                          .arg(qRound(m_wordTimer->progress() * 100)));
+    });
+    connect(m_wordTimer, &PartListener::finished, this, &SongMakerDialog::onWordsTimed);
+    m_editor->setTimingWords(true);
+    qCInfo(lcUi).noquote() << "Song Maker: timing the words of" << plan.partsOfLine.size() << "line(s) in"
+                           << plan.parts.size() << "part(s)";
+    setStatus(QStringLiteral("Listening to the singing to time the words…"));
+    m_wordTimer->start();
+}
+
+namespace {
+
+bool sameLine(const LyricLine& a, const LyricLine& b)
+{
+    if (a.text() != b.text() || a.startMs != b.startMs || a.endMs != b.endMs || a.words.size() != b.words.size())
+        return false;
+    for (int w = 0; w < a.words.size(); ++w) {
+        if (a.words[w].startMs != b.words[w].startMs || a.words[w].endMs != b.words[w].endMs)
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+void SongMakerDialog::onWordsTimed()
+{
+    PartListener* listener = m_wordTimer;
+    if (!listener)
+        return;
+    m_wordTimer = nullptr;
+    listener->disconnect(this);
+    listener->deleteLater();
+    QDir(m_wordTimingFolder).removeRecursively();
+    if (m_editor->isOpen())
+        m_editor->setTimingWords(false);
+    if (listener->wasCancelled() || !m_editor->isOpen()) {
+        setStatus(QStringLiteral("Stopped timing the words: nothing was changed."));
+        return;
+    }
+    if (!listener->error().isEmpty()) {
+        setStatus(QStringLiteral("The words could not be timed: %1.").arg(listener->error()), true);
+        return;
+    }
+    // Only lines left as they were while listening (anything changed since
+    // is the user's, and kept).
+    WordTimingPlan plan = m_wordTimingPlan;
+    const auto& now = m_project.lyrics.lines;
+    int changedMeanwhile = 0;
+    for (auto it = plan.partsOfLine.begin(); it != plan.partsOfLine.end();) {
+        const int l = it.key();
+        if (now.size() != m_wordTimingBefore.size() || l >= now.size() || !sameLine(now[l], m_wordTimingBefore[l])) {
+            ++changedMeanwhile;
+            it = plan.partsOfLine.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    WordTimingReport report;
+    const bool done = !plan.partsOfLine.isEmpty() && m_editor->applyWordTiming(plan, listener->heardByPart(), &report);
+    qCInfo(lcUi).noquote() << "Song Maker: words timed in" << report.timed.size() << "line(s);"
+                           << report.notHeard.size() << "not heard;" << report.wordsToCheck << "of" << report.words
+                           << "word(s) to check;" << changedMeanwhile << "changed meanwhile";
+    QStringList parts;
+    if (done)
+        parts << QStringLiteral("The words of %1 line(s) were timed to the singing; every line kept the start you "
+                                "gave it.")
+                     .arg(report.timed.size());
+    else
+        parts << QStringLiteral("No words could be timed: nothing was changed.");
+    if (!report.notHeard.isEmpty())
+        parts << QStringLiteral("%1 line(s) could not be heard and were left as they were (line %2 first).")
+                     .arg(report.notHeard.size())
+                     .arg(report.notHeard.first() + 1);
+    if (report.wordsToCheck > 0)
+        parts << QStringLiteral("%1 word(s) may be a little off: they are marked to check.").arg(report.wordsToCheck);
+    if (report.startsOff > 0)
+        parts << QStringLiteral("%1 line(s) may start at a different time from the one given: play them to check.")
+                     .arg(report.startsOff);
+    if (changedMeanwhile > 0)
+        parts << QStringLiteral("%1 line(s) changed while listening were left as you made them.").arg(changedMeanwhile);
+    setStatus(parts.join(QLatin1Char(' ')), !done);
+}
+
+void SongMakerDialog::stopTimingWords()
+{
+    if (!m_wordTimer)
+        return;
+    PartListener* listener = m_wordTimer;
+    m_wordTimer = nullptr;
+    listener->disconnect(this);
+    delete listener;  // stops the engine at once
+    QDir(m_wordTimingFolder).removeRecursively();
+    if (m_editor && m_editor->isOpen())
+        m_editor->setTimingWords(false);
+}
+
+void SongMakerDialog::updateTimingSummary()
+{
+    if (!m_reviewHint)
+        return;
+    const TimingSummary s = timingSummary(m_project);
+    QStringList parts;
+    if (!m_hintNote.isEmpty())
+        parts << m_hintNote;
+    if (s.lines > 0) {
+        if (s.untimed > 0)
+            parts << QStringLiteral("%1 of %2 lines have a time; %3 still need one: press Starts Here as each is "
+                                    "sung (or type its time), then choose Again > Time the Words of the Lines Placed "
+                                    "by Hand.")
+                         .arg(s.timed)
+                         .arg(s.lines)
+                         .arg(s.untimed);
+        else if (s.spreadOnly > 0)
+            parts << QStringLiteral("All %1 lines have a time. The words of %2 line(s) placed by hand are only "
+                                    "spread out evenly: choose Again > Time the Words of the Lines Placed by Hand.")
+                         .arg(s.lines)
+                         .arg(s.spreadOnly);
+        else if (s.wordsToCheck > 0)
+            parts << QStringLiteral("All %1 lines have a time; %2 word(s) timed by listening are marked to check.")
+                         .arg(s.lines)
+                         .arg(s.wordsToCheck);
+        else
+            parts << QStringLiteral("All %1 lines have a time. Play the song to check it.").arg(s.lines);
+        if (s.placedByHand > 0)
+            parts << QStringLiteral("The %1 line(s) you placed or changed keep the times you gave them.")
+                         .arg(s.placedByHand);
+    }
+    m_reviewHint->setText(parts.join(QLatin1Char(' ')));
+    const int line = s.firstUntimed >= 0 ? s.firstUntimed : s.firstToCheck;
+    m_goToCheck->setVisible(line >= 0);
+    m_goToCheck->setText(s.firstUntimed >= 0 ? QStringLiteral("First Line Without a Time")
+                                             : QStringLiteral("First Line to Check"));
+    m_goToCheck->setToolTip(s.firstUntimed >= 0 ? QStringLiteral("Go to the first line that has no time yet")
+                                                : QStringLiteral("Go to the first line whose word times are to check"));
+}
+
+void SongMakerDialog::goToLineToCheck()
+{
+    const TimingSummary s = timingSummary(m_project);
+    const int line = s.firstUntimed >= 0 ? s.firstUntimed : s.firstToCheck;
+    if (line < 0 || !m_editor->isOpen())
+        return;
+    m_lines->clearSelection();
+    m_editor->setCurrentLine(line);
+    if (QTableWidgetItem* item = m_lines->item(line, 0))
+        m_lines->scrollToItem(item, QAbstractItemView::PositionAtCenter);
 }
 
 // ---- Review --------------------------------------------------------------------
@@ -866,17 +1072,22 @@ QWidget* SongMakerDialog::buildReviewPage()
         changed();
     });
     connect(m_editor, &SongEditor::remakeMusicRequested, this, &SongMakerDialog::remakeMusic);
+    connect(m_editor, &SongEditor::timeWordsRequested, this, &SongMakerDialog::timeWords);
     // After the undo history has moved (an edit, undo or redo).
     connect(m_editor->undoStack(), &QUndoStack::indexChanged, this, &SongMakerDialog::savedSongChanged);
     connect(m_editor, &SongEditor::message, this, [this](const QString& text, bool problem) { setStatus(text, problem); });
     auto* row = new QHBoxLayout;
     m_reviewBack = button(QStringLiteral("Back"), page);
     auto* back = m_reviewBack;
+    m_goToCheck = button(QStringLiteral("Go to the First Line to Check"), page);
+    m_goToCheck->setObjectName(QStringLiteral("goToCheck"));
+    connect(m_goToCheck, &QPushButton::clicked, this, &SongMakerDialog::goToLineToCheck);
     m_earlier = button(QStringLiteral("Earlier (0.2 s)"), page);
     m_later = button(QStringLiteral("Later (0.2 s)"), page);
     m_previewButton = button(QStringLiteral("Play It"), page);
     m_save = button(QStringLiteral("Save"), page);
     row->addWidget(back);
+    row->addWidget(m_goToCheck);
     row->addStretch();
     row->addWidget(m_earlier);
     row->addWidget(m_later);
@@ -1098,7 +1309,7 @@ void SongMakerDialog::removeAutosave()
 void SongMakerDialog::showReview()
 {
     if (!m_projectPath.isEmpty())
-        m_reviewHint->setText(QStringLiteral("Change the words or times, play the song to check, then save."));
+        m_hintNote.clear();  // a saved song: only where its timing stands
     openEditor();
     fillLines();
     setStatus({});
@@ -1118,6 +1329,7 @@ void SongMakerDialog::fillLines()
     }
     m_editor->markLines();  // what to check
     m_filling = false;
+    updateTimingSummary();
     if (m_editor->currentLine() >= 0)
         m_editor->setCurrentLine(m_editor->currentLine());
 }
@@ -1221,7 +1433,7 @@ void SongMakerDialog::previewCurrent()
 
 void SongMakerDialog::saveCurrent()
 {
-    if (stillFindingTheBeat({}))
+    if (stillFindingTheBeat({}) || stillTimingWords({}))
         return;
     QString error;
     SongLyrics check = m_project.lyrics;
@@ -1313,6 +1525,9 @@ bool SongMakerDialog::leaveReview()
         return true;
     if (stillFindingTheBeat(QStringLiteral("The beat is still being found. Stop finding it and leave?")))
         return false;
+    if (stillTimingWords(QStringLiteral("The words are still being timed. Stop timing them and leave?")))
+        return false;
+    stopTimingWords();
     if (m_projectPath.isEmpty()) {
         // A new song is kept as it is, to finish later.
         const bool kept = checkpoint();

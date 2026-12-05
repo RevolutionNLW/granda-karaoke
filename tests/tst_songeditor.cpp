@@ -7,6 +7,7 @@
 #include "TestMedia.h"
 #include "maker/AudioConvert.h"
 #include "maker/KaraokeProject.h"
+#include "maker/LyricsAlignment.h"
 #include "maker/LyricsEditing.h"
 #include "maker/PlaybackLyrics.h"
 #include "maker/PreviewAudio.h"
@@ -93,6 +94,7 @@ private slots:
     void tappingSetsTheTempo();
     void previewShowsBothKindsOfLyrics();
     void problemsAreVisitedAndChecked();
+    void wordsOfPlacedLinesAreTimedInOneUndoableStep();
 
 private:
     QTemporaryDir m_media;
@@ -698,6 +700,65 @@ void TestSongEditor::problemsAreVisitedAndChecked()
                          [](const SongSection& s) { return s.label == QLatin1String("Verse"); }));
     editor.close();
     QVERIFY(editor.flags().isEmpty());
+}
+
+// Again > Time the Words of ...: the editor asks for the lines, the window
+// listens; what was heard is one step, undone and redone as one. The start
+// placed by hand stays, and so does everything else.
+void TestSongEditor::wordsOfPlacedLinesAreTimedInOneUndoableStep()
+{
+    SongLyrics lyrics = song();
+    lyrics.lines[1].startMs = lyrics.lines[1].endMs = -1;
+    for (TimedWord& w : lyrics.lines[1].words) {
+        w.startMs = w.endMs = -1;
+        w.confidence = -1;
+    }
+    KaraokeProject p = projectOf(lyrics);
+    SongEditor editor;
+    editor.open(&p, m_media.filePath(QStringLiteral("none.mp3")), {});
+    QSignalSpy asked(&editor, &SongEditor::timeWordsRequested);
+    QVERIFY(!editor.timeWordsOfPlacedLines());  // nothing placed by hand yet
+    QVERIFY(editor.edit(QStringLiteral("Place"), [](KaraokeProject& x) { return placeLine(x.lyrics, 1, 5000); }));
+    QVERIFY(wordsNeedTiming(p.lyrics.lines[1]));
+    QVERIFY(editor.timeWordsOfPlacedLines());
+    QCOMPARE(asked.count(), 1);
+    QCOMPARE(asked.last().at(0).value<QList<int>>(), QList<int>{1});
+    editor.setCurrentLine(2);
+    QVERIFY(editor.timeWordsOfChosenLines());
+    QCOMPARE(asked.last().at(0).value<QList<int>>(), QList<int>{2});
+    // While listening, no second request.
+    editor.setTimingWords(true);
+    QVERIFY(!editor.timeWordsOfPlacedLines());
+    QCOMPARE(asked.count(), 2);
+    editor.setTimingWords(false);
+
+    const KaraokeProject placed = p;
+    const int steps = editor.undoStack()->count();
+    const WordTimingPlan plan = wordTimingParts(p.lyrics, {1});
+    QList<QList<HeardWord>> byPart(plan.parts.size());
+    for (QList<HeardWord>& part : byPart)
+        part = {HeardWord{QStringLiteral("a"), 5100, 5300, 0.9}, HeardWord{QStringLiteral("Jack"), 5300, 5500, 0.9},
+                HeardWord{QStringLiteral("tune"), 6100, 6900, 0.9}};
+    WordTimingReport report;
+    QVERIFY(editor.applyWordTiming(plan, byPart, &report));
+    QCOMPARE(report.timed, QList<int>{1});
+    QCOMPARE(editor.undoStack()->count(), steps + 1);
+    QCOMPARE(p.lyrics.lines[1].startMs, qint64(5000));
+    QCOMPARE(p.lyrics.lines[1].words[1].startMs, qint64(6100));
+    QCOMPARE(wordsOf(p.lyrics.lines), wordsOf(placed.lyrics.lines));
+    QCOMPARE(p.lyrics.lines[0].startMs, placed.lyrics.lines[0].startMs);
+    QCOMPARE(p.lyrics.lines[2].words[2].startMs, placed.lyrics.lines[2].words[2].startMs);
+    const QByteArray timed = projectToJson(p);
+    editor.undoStack()->undo();
+    QCOMPARE(projectToJson(p), projectToJson(placed));
+    QVERIFY(wordsNeedTiming(p.lyrics.lines[1]));
+    editor.undoStack()->redo();
+    QCOMPARE(projectToJson(p), timed);
+    QVERIFY(p.lyrics.lines[1].wordsTimedByListening);
+    // Nothing heard: nothing changes, nothing to undo.
+    QVERIFY(!editor.applyWordTiming(plan, QList<QList<HeardWord>>(plan.parts.size()), &report));
+    QCOMPARE(report.notHeard, QList<int>{1});
+    QCOMPARE(editor.undoStack()->count(), steps + 1);
 }
 
 QTEST_MAIN(TestSongEditor)
