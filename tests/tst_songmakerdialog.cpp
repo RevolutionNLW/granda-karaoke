@@ -875,8 +875,11 @@ void TestSongMakerDialog::wordsOfAPlacedLineAreTimedKeptAndExported()
     QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, placed.lyrics.lines[0].startMs);
     QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("kept the start you gave it")),
              qPrintable(m_dialog->statusLabel()->text()));
-    QVERIFY(QDir(QDir(m_dialog->workFolder()).filePath(QStringLiteral("listening"))).isEmpty()
-            || !QDir(QDir(m_dialog->workFolder()).filePath(QStringLiteral("listening"))).exists());
+    // Its work files are removed (on Windows a file may be held a moment).
+    QTRY_VERIFY_WITH_TIMEOUT(
+        QDir(m_dialog->workFolder()).entryList({QStringLiteral("listening*")}, QDir::AllEntries | QDir::NoDotAndDotDot)
+            .isEmpty(),
+        5000);
     // One step: undone back to the placed line, redone.
     m_dialog->editor()->undoStack()->undo();
     QCOMPARE(m_dialog->project().lyrics.lines[1].words[1].startMs, placed.lyrics.lines[1].words[1].startMs);

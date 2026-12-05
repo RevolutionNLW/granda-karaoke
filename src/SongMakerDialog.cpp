@@ -110,6 +110,23 @@ void guessNames(const QString& path, QString* title, QString* artist)
     }
 }
 
+// Removes a folder of work files. On Windows a file just written (by the
+// engine, or scanned by antivirus) can be held for a moment: removal is
+// tried again a few times before giving up (and saying what was left).
+// Each run works in its own folder, so a late retry never touches newer work.
+void removeWorkFolder(const QString& folder, int triesLeft = 15)
+{
+    if (folder.isEmpty() || QDir(folder).removeRecursively() || !QDir(folder).exists())
+        return;
+    if (triesLeft <= 0) {
+        qCWarning(lcUi).noquote() << "Song Maker: work files could not be removed:"
+                                  << QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).join(
+                                         QStringLiteral(", "));
+        return;
+    }
+    QTimer::singleShot(200, qApp, [folder, triesLeft] { removeWorkFolder(folder, triesLeft - 1); });
+}
+
 } // namespace
 
 SongMakerDialog::SongMakerDialog(Context context, QWidget* parent)
@@ -887,8 +904,8 @@ void SongMakerDialog::timeWords(const QList<int>& lines)
     }
     m_wordTimingPlan = plan;
     m_wordTimingBefore = m_project.lyrics.lines;
-    m_wordTimingFolder = QDir(workFolder()).filePath(QStringLiteral("listening"));
-    QDir(m_wordTimingFolder).removeRecursively();
+    m_wordTimingFolder = QDir(workFolder()).filePath(QStringLiteral("listening-%1").arg(++m_wordTimingRuns));
+    removeWorkFolder(m_wordTimingFolder);
     // The singing is the MP3 the song keeps: it plays a little late.
     const qint64 late = m_voicePath.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive) ? kMp3LyricsOffsetMs : 0;
     m_wordTimer = new PartListener(*setup, m_voicePath, plan.parts, m_wordTimingFolder, late, this);
@@ -935,7 +952,7 @@ void SongMakerDialog::onWordsTimed()
     m_wordTimer = nullptr;
     listener->disconnect(this);
     listener->deleteLater();
-    QDir(m_wordTimingFolder).removeRecursively();
+    removeWorkFolder(m_wordTimingFolder);
     if (m_editor->isOpen())
         m_editor->setTimingWords(false);
     if (listener->wasCancelled() || !m_editor->isOpen()) {
@@ -1003,7 +1020,7 @@ void SongMakerDialog::stopTimingWords()
     m_wordTimer = nullptr;
     listener->disconnect(this);
     delete listener;  // stops the engine at once
-    QDir(m_wordTimingFolder).removeRecursively();
+    removeWorkFolder(m_wordTimingFolder);
     if (m_editor && m_editor->isOpen())
         m_editor->setTimingWords(false);
 }
