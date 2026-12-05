@@ -196,7 +196,7 @@ void TestSongMakerDialog::aTypedSongIsMadeReviewedAndSaved()
     QVERIFY(songs.exists(QStringLiteral("Test Band - A Little Tune.fksproj")));
     QVERIFY(resolveSongPair(songs.filePath(QStringLiteral("Test Band - A Little Tune.mp3"))).pair.isValid());
     QCOMPARE(savedSongProjects(m_dialog->songsFolder()).size(), 1);
-    QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
     KaraokeProject project;
     QVERIFY(loadProject(songs.filePath(QStringLiteral("Test Band - A Little Tune.fksproj")), &project, nullptr));
     QCOMPARE(project.sourcePath, m_song);
@@ -350,7 +350,7 @@ void TestSongMakerDialog::cancellingKeepsNothing()
     QTest::mouseClick(m_dialog->cancelButton(), Qt::LeftButton);
     QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::New, 15000);
     QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("Cancelled")));
-    QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
     QVERIFY(!QDir(m_dialog->songsFolder()).exists() || QDir(m_dialog->songsFolder()).isEmpty());
 }
 
@@ -367,7 +367,7 @@ void TestSongMakerDialog::closingWhileMakingAsksThenStops()
     m_answer = QMessageBox::Yes;
     m_dialog->close();
     QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->isVisible(), 15000);
-    QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
 }
 
 void TestSongMakerDialog::anUnfinishedSongIsKeptAndFinishedLater()
@@ -392,7 +392,8 @@ void TestSongMakerDialog::anUnfinishedSongIsKeptAndFinishedLater()
     QVERIFY2(again.page() == SongMakerDialog::Page::Songs, qPrintable(again.statusLabel()->text()));
     QCOMPARE(again.songList()->count(), 1);
     QVERIFY(!again.songList()->item(0)->text().startsWith(QStringLiteral("Unfinished")));
-    QVERIFY(QDir(again.workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    // (On Windows a work file may be held a moment.)
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(again.workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
 }
 
 void TestSongMakerDialog::unfinishedWorkCanBeDeleted()
@@ -406,7 +407,7 @@ void TestSongMakerDialog::unfinishedWorkCanBeDeleted()
     QTest::mouseClick(m_dialog->deleteButton(), Qt::LeftButton);
     QCOMPARE(m_questions.size(), 1);
     QCOMPARE(m_dialog->songList()->count(), 0);
-    QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
 }
 
 void TestSongMakerDialog::changesToASavedSongAreNotLostByClosing()
@@ -437,7 +438,7 @@ void TestSongMakerDialog::aProblemIsExplained()
     QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::New, 30000);
     QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("out of memory")),
              qPrintable(m_dialog->statusLabel()->text()));
-    QVERIFY(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(m_dialog->workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
 }
 
 void TestSongMakerDialog::openedFromSettingsOnlyWhereSongsAreMade()

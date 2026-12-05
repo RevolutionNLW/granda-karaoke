@@ -841,8 +841,7 @@ void SongMakerDialog::discardWork()
     stopRemaking();  // first: it may be writing inside the job folder
     stopTimingWords();
     releasePreview();
-    if (!m_jobFolder.isEmpty() && !QDir(m_jobFolder).removeRecursively())
-        qCWarning(lcUi).noquote() << "Song Maker: the work folder could not all be removed:" << m_jobFolder;
+    removeWorkFolder(m_jobFolder);  // its own folder: a late retry touches nothing else
     m_jobFolder.clear();
 }
 
