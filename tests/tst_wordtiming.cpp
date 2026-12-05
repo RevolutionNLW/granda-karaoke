@@ -263,6 +263,34 @@ void TestWordTiming::whatWasHeardAgainIsKeptAndMerged()
     QCOMPARE(readWords[1].text, QStringLiteral("river"));
     QCOMPARE(readWords[1].startMs, qint64(12400));
     QVERIFY(!readHeardAgain(dir.filePath(QStringLiteral("missing.json")), &readParts, &readWords));
+    // Damaged in any way: none of it is used, and saying so.
+    const auto damaged = [&](const QByteArray& json) {
+        const QString bad = dir.filePath(QStringLiteral("bad.json"));
+        QFile f(bad);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        f.write(json);
+        f.close();
+        QList<TimeSpan> ps;
+        QList<HeardWord> ws;
+        QString error;
+        const QList<HeardWord> first = heard(QStringLiteral("a morning tune"), 1000);
+        const bool refused = !readHeardAgain(bad, &ps, &ws);
+        const QList<HeardWord> kept = withHeardAgain(first, bad, nullptr, &error);
+        return refused && !error.isEmpty() && kept.size() == first.size();
+    };
+    QVERIFY(damaged("{not json"));
+    QVERIFY(damaged(R"({"parts":{},"words":[]})"));
+    QVERIFY(damaged(R"({"parts":[[10000]],"words":[]})"));
+    QVERIFY(damaged(R"({"parts":[[10000,20000]],"words":[["river",12000]]})"));
+    QVERIFY(damaged(R"({"parts":[[10000,20000]],"words":[["river","x",12400,0.9]]})"));
+    QVERIFY(damaged(R"({"parts":[[20000,10000]],"words":[]})"));
+    // No file: nothing was listened to again (not a problem).
+    QString none;
+    int partsAgain = -1;
+    QCOMPARE(withHeardAgain(again, dir.filePath(QStringLiteral("absent.json")), &partsAgain, &none).size(), again.size());
+    QVERIFY(none.isEmpty());
+    QCOMPARE(partsAgain, 0);
 
     // Inside a part heard again: its words replace the first ones there.
     // A part with nothing heard again keeps what was first heard in it.
@@ -604,6 +632,14 @@ void TestWordTiming::wordsDraggedByHandInAnOlderProjectAreKept()
     QVERIFY(two.lines[0].wordsSpread && wordsNeedTiming(two.lines[0]));
     QVERIFY(setWordStart(two, 0, 1, two.lines[0].words[1].startMs + 100));
     QVERIFY(!wordsNeedTiming(two.lines[0]));
+    // Timed from what is heard: no longer spread.
+    QList<LyricLine> heardLines = placedByHand(QStringLiteral("down there"), {1000}, 30000).lines;
+    QVERIFY(heardLines[0].wordsSpread);
+    alignLyrics(heardLines, heard(QStringLiteral("down there"), 1200));
+    QVERIFY(!heardLines[0].wordsSpread);
+    QList<LyricLine> unheard = placedByHand(QStringLiteral("down there"), {1000}, 30000).lines;
+    alignLyrics(unheard, {});
+    QVERIFY(!unheard[0].wordsSpread);
     // Kept when saved.
     KaraokeProject p;
     p.lyrics = placedByHand(QStringLiteral("down there"), {1000}, 30000);

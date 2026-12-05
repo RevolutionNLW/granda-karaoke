@@ -277,6 +277,7 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
     };
     std::vector<Typed> typed;
     for (int l = 0; l < lines.size(); ++l) {
+        lines[l].wordsSpread = false;  // timed (or not) from what is heard now
         for (int w = 0; w < lines[l].words.size(); ++w) {
             lines[l].words[w].startMs = -1;
             lines[l].words[w].endMs = -1;
@@ -717,20 +718,30 @@ bool readHeardAgain(const QString& path, QList<TimeSpan>* parts, QList<HeardWord
     const QJsonObject o = QJsonDocument::fromJson(file.read(16 * 1024 * 1024)).object();
     if (!o.value(QStringLiteral("parts")).isArray() || !o.value(QStringLiteral("words")).isArray())
         return false;
-    parts->clear();
-    heard->clear();
+    // Every entry exactly as written, or none of it is used.
+    QList<TimeSpan> readParts;
+    QList<HeardWord> readWords;
     for (const QJsonValue v : o.value(QStringLiteral("parts")).toArray()) {
         const QJsonArray a = v.toArray();
+        if (!v.isArray() || a.size() != 2 || !a.at(0).isDouble() || !a.at(1).isDouble())
+            return false;
         const qint64 from = a.at(0).toInteger(-1), to = a.at(1).toInteger(-1);
-        if (from >= 0 && to > from)
-            parts->append({from, to});
+        if (from < 0 || to <= from)
+            return false;
+        readParts.append({from, to});
     }
     for (const QJsonValue v : o.value(QStringLiteral("words")).toArray()) {
         const QJsonArray a = v.toArray();
-        HeardWord h{a.at(0).toString(), a.at(1).toInteger(-1), a.at(2).toInteger(-1), a.at(3).toDouble(-1)};
-        if (!h.text.isEmpty() && h.startMs >= 0 && h.endMs >= h.startMs)
-            heard->append(h);
+        if (!v.isArray() || a.size() != 4 || !a.at(0).isString() || !a.at(1).isDouble() || !a.at(2).isDouble()
+            || !a.at(3).isDouble())
+            return false;
+        const HeardWord h{a.at(0).toString(), a.at(1).toInteger(-1), a.at(2).toInteger(-1), a.at(3).toDouble(-1)};
+        if (h.text.isEmpty() || h.startMs < 0 || h.endMs < h.startMs)
+            return false;
+        readWords.append(h);
     }
+    *parts = readParts;
+    *heard = readWords;
     return true;
 }
 

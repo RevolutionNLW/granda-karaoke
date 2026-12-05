@@ -88,6 +88,10 @@ public:
     // What listening again heard, and where (see readHeardAgain); missing
     // when nothing needed listening to again.
     QString heardAgainJson() const;
+    // How listening again went (the packaged check fails on Failed; the
+    // window and the tool go on with what was first heard).
+    enum class Again { NotNeeded, Done, Failed };
+    Again listenedAgain() const { return m_again; }
     // The beat and where the voice is (BeatTracker); may be missing if they
     // could not be found (the song is made without them).
     QString analysisJson() const;
@@ -138,6 +142,7 @@ private:
     QPointer<QThread> m_thread;  // a conversion in progress (joined on destruction)
     QList<LyricLine> m_wordsToTime;
     PartListener* m_listener = nullptr;  // listening again (owned)
+    Again m_again = Again::NotNeeded;
     QByteArray m_stdout;
     QByteArray m_stderrTail;
     QString m_processError;

@@ -164,6 +164,8 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         int again = 0;
         QString againError;
         heard = maker::withHeardAgain(heard, job.heardAgainJson(), &again, &againError);
+        if (job.listenedAgain() == maker::MakeJob::Again::Failed && againError.isEmpty())
+            againError = QStringLiteral("listening again where words were missed failed");
         report.check(againError.isEmpty(), QStringLiteral("Listened again where words were missed"),
                      againError.isEmpty() ? QStringLiteral("%1 part(s)").arg(again) : againError);
         if (!againError.isEmpty())

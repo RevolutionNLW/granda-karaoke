@@ -912,7 +912,8 @@ namespace {
 bool sameLine(const LyricLine& a, const LyricLine& b)
 {
     if (a.startMs != b.startMs || a.endMs != b.endMs || a.manual != b.manual
-        || a.wordsTimedByListening != b.wordsTimedByListening || a.section != b.section
+        || a.wordsTimedByListening != b.wordsTimedByListening || a.wordsSpread != b.wordsSpread
+        || a.section != b.section
         || a.words.size() != b.words.size())
         return false;
     for (int w = 0; w < a.words.size(); ++w) {

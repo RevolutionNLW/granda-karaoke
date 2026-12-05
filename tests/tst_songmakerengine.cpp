@@ -144,6 +144,7 @@ void TestSongMakerEngine::aSongIsMadeStageByStage()
                                        QStringLiteral("Listening to the words"),
                                        QStringLiteral("Saving the music without the voice"),
                                        QStringLiteral("Finding the beat"), QStringLiteral("Finished")}));
+    QCOMPARE(job.listenedAgain(), MakeJob::Again::NotNeeded);
     for (int i = 1; i < run.progress.size(); ++i)
         QVERIFY2(run.progress[i] >= run.progress[i - 1], "progress went backwards");
     QCOMPARE(run.progress.last(), 1.0);
@@ -268,6 +269,7 @@ void TestSongMakerEngine::wordsMissedAreListenedForAgain()
                                        QStringLiteral("Finding the beat"), QStringLiteral("Finished")}));
     for (int i = 1; i < run.progress.size(); ++i)
         QVERIFY2(run.progress[i] >= run.progress[i - 1], "progress went backwards");
+    QCOMPARE(job.listenedAgain(), MakeJob::Again::Done);
     QList<TimeSpan> parts;
     QList<HeardWord> heard;
     QVERIFY(readHeardAgain(job.heardAgainJson(), &parts, &heard));
@@ -282,6 +284,7 @@ void TestSongMakerEngine::wordsMissedAreListenedForAgain()
     MakeJob failing(*EngineSetup::load(m_engine, nullptr), m_song, work2.filePath(QStringLiteral("job")));
     failing.setWordsToTime(linesFromText(QStringLiteral("a little tune\nsing it again")));
     QCOMPARE(runJob(failing).stage, MakeJob::Stage::Done);
+    QCOMPARE(failing.listenedAgain(), MakeJob::Again::Failed);
     QVERIFY(!readHeardAgain(failing.heardAgainJson(), &parts, &heard) || heard.isEmpty());
 }
 

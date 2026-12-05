@@ -399,15 +399,18 @@ void MakeJob::listenAgain()
         QList<TimeSpan> parts;
         QFile file(heardPath);
         AudioSamples samples;
-        if (file.open(QIODevice::ReadOnly) && readWavMono(voice, 16000, &samples, nullptr, kMaxAnalysedMs,
-                                                         [cancelled] { return cancelled->load(); })) {
+        const bool read = file.open(QIODevice::ReadOnly)
+                          && readWavMono(voice, 16000, &samples, nullptr, kMaxAnalysedMs,
+                                         [cancelled] { return cancelled->load(); });
+        if (read) {
             const QList<HeardWord> heard = heardWordsFromWhisperJson(file.readAll());
             QList<LyricLine> timed = words;
             if (!timed.isEmpty() && alignLyrics(timed, heard).tooLong)
                 timed.clear();
             parts = partsToListenAgain(timed, voiceActivity(samples), heard, duration);
         }
-        QMetaObject::invokeMethod(qApp, [self, parts] {
+        const bool failed = !read && !words.isEmpty();
+        QMetaObject::invokeMethod(qApp, [self, parts, failed] {
             if (!self)
                 return;
             if (self->m_cancelled->load()) {
@@ -416,6 +419,10 @@ void MakeJob::listenAgain()
                 return;
             }
             if (parts.isEmpty()) {
+                if (failed) {
+                    self->m_again = Again::Failed;
+                    qWarning("Song Maker: listening again: the voice could not be read");
+                }
                 self->encode();
                 return;
             }
@@ -437,10 +444,13 @@ void MakeJob::listenAgain()
                 }
                 // Not needed to make the song: what the first listening heard
                 // is used as it is.
+                self->m_again = Again::Failed;
                 if (!listener->error().isEmpty())
                     qWarning().noquote() << "Song Maker: listening again:" << listener->error();
                 else if (!writeHeardAgain(self->heardAgainJson(), listener->parts(), listener->heard()))
                     qWarning().noquote() << "Song Maker: what was heard again could not be kept";
+                else
+                    self->m_again = Again::Done;
                 QDir(QDir(self->m_work).filePath(QStringLiteral("again"))).removeRecursively();
                 self->encode();
             });

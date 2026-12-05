@@ -967,6 +967,19 @@ void TestSongMakerDialog::whatTheUserDoesWhileListeningIsKept()
     QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("changed while listening")),
              qPrintable(m_dialog->statusLabel()->text()));
 
+    // Only the line's "spread" mark changed meanwhile (as setting a word
+    // by hand where it already was does): still the user's.
+    editor->undoStack()->undo();
+    QVERIFY(wordsNeedTiming(m_dialog->project().lyrics.lines[1]));
+    QVERIFY(editor->timeWordsOfPlacedLines());
+    QVERIFY(editor->edit(QStringLiteral("Word"), [](KaraokeProject& p) {
+        p.lyrics.lines[1].wordsSpread = false;
+        return true;
+    }));
+    const QByteArray unmarked = projectToJson(m_dialog->project());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    QCOMPARE(projectToJson(m_dialog->project()), unmarked);
+
     // A line added meanwhile: nothing is applied.
     editor->undoStack()->undo();  // the line waits again
     QVERIFY(wordsNeedTiming(m_dialog->project().lyrics.lines[1]));

@@ -378,6 +378,7 @@ bool markChecked(KaraokeProject& project, const ReviewFlag& flag)
     if (wordsNeedTiming(line)) {
         for (TimedWord& w : line.words)
             w.confidence = 1.0;
+        line.wordsSpread = false;  // right as they are
         return true;
     }
     return false;
