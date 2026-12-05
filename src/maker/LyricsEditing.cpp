@@ -62,6 +62,14 @@ void fitWords(LyricLine& line)
     line.words.last().endMs = line.endMs;
 }
 
+// Changed (or checked) by hand: kept as it is from now on, and whatever the
+// computer guessed in it counts as checked.
+void setByHand(LyricLine& line)
+{
+    line.manual = true;
+    line.wordsTimedByListening = false;
+}
+
 void untime(LyricLine& line)
 {
     line.startMs = line.endMs = -1;
@@ -101,7 +109,7 @@ bool moveLine(SongLyrics& lyrics, int index, qint64 startMs)
         w.startMs += delta;
         w.endMs += delta;
     }
-    line.manual = true;
+    setByHand(line);
     return true;
 }
 
@@ -118,7 +126,7 @@ bool setLineStart(SongLyrics& lyrics, int index, qint64 ms)
     line.startMs = start;
     line.words.first().startMs = start;
     fitWords(line);
-    line.manual = true;
+    setByHand(line);
     return true;
 }
 
@@ -134,7 +142,7 @@ bool setLineEnd(SongLyrics& lyrics, int index, qint64 ms)
     const qint64 end = std::clamp(ms, lo, hi);
     line.endMs = end;
     fitWords(line);
-    line.manual = true;
+    setByHand(line);
     return true;
 }
 
@@ -159,8 +167,9 @@ bool setWordStart(SongLyrics& lyrics, int index, int word, qint64 ms)
     if (before.endMs >= line.words[word].startMs || before.endMs > at)
         before.endMs = at;
     line.words[word].startMs = at;
+    line.words[word].confidence = 1.0;  // set by hand: sure
     fitWords(line);
-    line.manual = true;
+    setByHand(line);
     return true;
 }
 
@@ -179,7 +188,7 @@ bool placeLine(SongLyrics& lyrics, int index, qint64 startMs)
     line.startMs = start;
     line.endMs = end;
     completeLineWords(line);
-    line.manual = true;
+    setByHand(line);
     return true;
 }
 
@@ -204,7 +213,8 @@ bool splitLine(SongLyrics& lyrics, int index, int word)
         if (first.endMs - first.startMs < kMinLineMs || second.endMs - second.startMs < kMinLineMs)
             return false;
     }
-    first.manual = second.manual = true;
+    setByHand(first);
+    setByHand(second);
     line = first;
     lyrics.lines.insert(index + 1, second);
     return true;
@@ -234,7 +244,7 @@ bool mergeWithNext(SongLyrics& lyrics, int index)
             w.startMs = w.endMs = -1;
     }
     line.words += next.words;
-    line.manual = true;
+    setByHand(line);
     lyrics.lines.removeAt(index + 1);
     if (timed(line)) {
         // The words of an untimed half are shared out where there is room.
@@ -252,7 +262,7 @@ int duplicateLine(SongLyrics& lyrics, int index)
         return -1;
     LyricLine copy = lyrics.lines[index];
     untime(copy);
-    copy.manual = true;
+    setByHand(copy);
     copy.section.clear();  // the part's label stays where the part begins
     lyrics.lines.insert(index + 1, copy);
     return index + 1;
@@ -272,7 +282,7 @@ int insertLine(SongLyrics& lyrics, int before, const QString& text)
     if (parsed.isEmpty() || before < 0 || before > lyrics.lines.size())
         return -1;
     LyricLine line = parsed.first();
-    line.manual = true;
+    setByHand(line);
     lyrics.lines.insert(before, line);
     return before;
 }
@@ -290,11 +300,12 @@ bool setLineText(SongLyrics& lyrics, int index, const QString& text)
         for (int k = 0; k < words.size(); ++k) {
             words[k].startMs = line.words[k].startMs;
             words[k].endMs = line.words[k].endMs;
+            words[k].confidence = line.words[k].confidence;  // still timed as before
         }
     }
     line.words = words;
     completeLineWords(line);
-    line.manual = true;
+    setByHand(line);
     return true;
 }
 

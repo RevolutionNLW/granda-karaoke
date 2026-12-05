@@ -1,8 +1,13 @@
 #include "maker/LyricsAlignment.h"
 
+#include "maker/LyricsEditing.h"
+#include "maker/ReviewFlags.h"
+
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 
 #include <algorithm>
 #include <vector>
@@ -26,8 +31,15 @@ int editDistance(const QString& a, const QString& b)
     return previous[b.size()];
 }
 
-// 0 = the same word, 1 = close enough to be the same sung word, 2 = different
-// (costs doubled so the alignment stays in whole numbers).
+// 0 = the same word, 1 = close enough to be the same sung word, 3 =
+// different. A word left out (typed and not heard, or heard and not typed)
+// costs 2: taking one different word for another costs a little less than
+// leaving both out (a misheard word keeps its place), but more than one left
+// out, so a word heard that was never sung (a sigh, an invented word)
+// does not push the right words off their match.
+constexpr int kDifferent = 3;
+constexpr int kLeftOut = 2;
+
 int matchCost(const QString& typed, const QString& heard)
 {
     if (typed == heard)
@@ -35,7 +47,47 @@ int matchCost(const QString& typed, const QString& heard)
     const int longest = std::max<int>(typed.size(), heard.size());
     if (longest >= 4 && editDistance(typed, heard) <= std::max(1, longest / 4))
         return 1;
-    return 2;
+    return kDifferent;
+}
+
+// The least a sung word lasts when the line after needs its room.
+constexpr qint64 kHeldWordMs = 300;
+
+bool lineTimed(const LyricLine& line)
+{
+    return line.startMs >= 0 && line.endMs > line.startMs;
+}
+
+// The part of the song a line's words are listened for in (see
+// wordTimingParts): from a little before its start to the next timed
+// line's start, or as long as its words could take.
+TimeSpan listeningFor(const SongLyrics& lyrics, int index)
+{
+    const LyricLine& line = lyrics.lines[index];
+    qint64 next = lyrics.durationMs > 0 ? lyrics.durationMs : line.endMs;
+    for (int k = index + 1; k < lyrics.lines.size(); ++k) {
+        if (lineTimed(lyrics.lines[k])) {
+            next = lyrics.lines[k].startMs;
+            break;
+        }
+    }
+    const qint64 most = line.startMs + std::max<qint64>(6000, 1200 * qint64(line.words.size()) + 3000);
+    return {std::max<qint64>(0, line.startMs - kListenBeforeMs), std::max(line.endMs, std::min(next, most))};
+}
+
+QList<TimeSpan> joined(QList<TimeSpan> spans, qint64 gapMs)
+{
+    std::sort(spans.begin(), spans.end());
+    QList<TimeSpan> out;
+    for (const TimeSpan& s : spans) {
+        if (s.second <= s.first)
+            continue;
+        if (!out.isEmpty() && s.first <= out.last().second + gapMs)
+            out.last().second = std::max(out.last().second, s.second);
+        else
+            out.append(s);
+    }
+    return out;
 }
 
 } // namespace
@@ -237,12 +289,12 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
     std::vector<int> cost((n + 1) * (m + 1));
     const auto at = [m](std::size_t i, std::size_t j) { return i * (m + 1) + j; };
     for (std::size_t i = 0; i <= n; ++i)
-        cost[at(i, 0)] = static_cast<int>(2 * i);
+        cost[at(i, 0)] = static_cast<int>(kLeftOut * i);
     for (std::size_t j = 0; j <= m; ++j)
-        cost[at(0, j)] = static_cast<int>(2 * j);
+        cost[at(0, j)] = static_cast<int>(kLeftOut * j);
     for (std::size_t i = 1; i <= n; ++i) {
         for (std::size_t j = 1; j <= m; ++j) {
-            cost[at(i, j)] = std::min({cost[at(i - 1, j)] + 2, cost[at(i, j - 1)] + 2,
+            cost[at(i, j)] = std::min({cost[at(i - 1, j)] + kLeftOut, cost[at(i, j - 1)] + kLeftOut,
                                        cost[at(i - 1, j - 1)] + matchCost(typed[i - 1].text, said[j - 1])});
         }
     }
@@ -253,16 +305,82 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
     while (i > 0 && j > 0) {
         const int c = matchCost(typed[i - 1].text, said[j - 1]);
         if (cost[at(i, j)] == cost[at(i - 1, j - 1)] + c) {
-            if (c < 2) {
+            if (c < kDifferent) {
                 matchOf[i - 1] = static_cast<int>(j - 1);
                 exact[i - 1] = c == 0;
             }
             --i;
             --j;
-        } else if (cost[at(i, j)] == cost[at(i - 1, j)] + 2) {
+        } else if (cost[at(i, j)] == cost[at(i - 1, j)] + kLeftOut) {
             --i;
         } else {
             --j;
+        }
+    }
+
+    // A match that could as well be another place where the same words are
+    // typed (repeated words or lines, with nothing heard between to tell
+    // which: "Oh, oh, oh" sung fourteen times and heard three) is not a
+    // match: those lines are left for the user rather than timed at the
+    // wrong repeat. Each run of words matched one after another is checked
+    // against the unmatched words around it, until nothing more changes.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t a = 0; a < n;) {
+            if (matchOf[a] < 0) {
+                ++a;
+                continue;
+            }
+            std::size_t b = a;
+            while (b + 1 < n && matchOf[b + 1] >= 0)
+                ++b;
+            // Unmatched typed words on either side, up to the next matches.
+            std::size_t lo = a;
+            while (lo > 0 && matchOf[lo - 1] < 0)
+                --lo;
+            std::size_t hi = b + 1;
+            while (hi < n && matchOf[hi] < 0)
+                ++hi;
+            const std::size_t len = b - a + 1;
+            bool elsewhere = false;
+            for (std::size_t s = lo; !elsewhere && s + len <= hi; ++s) {
+                if (s == a)
+                    continue;
+                bool same = true;
+                for (std::size_t k = 0; same && k < len; ++k) {
+                    const std::size_t at = s + k;
+                    // (Overlapping itself is fine: it is the run's own words.)
+                    same = typed[at].text == typed[a + k].text;
+                }
+                elsewhere = same;
+            }
+            if (elsewhere) {
+                for (std::size_t k = a; k <= b; ++k)
+                    matchOf[k] = -1;
+                changed = true;
+            } else {
+                // The run's first (last) word could as well be one of the same
+                // words typed just before (after) it.
+                const auto sameIn = [&](std::size_t from, std::size_t to, std::size_t k) {
+                    for (std::size_t s = from; s < to; ++s) {
+                        if (typed[s].text == typed[k].text)
+                            return true;
+                    }
+                    return false;
+                };
+                if (sameIn(lo, a, a)) {
+                    matchOf[a] = -1;
+                    changed = true;
+                }
+                if (b != a && sameIn(b + 1, hi, b)) {
+                    matchOf[b] = -1;
+                    changed = true;
+                } else if (b == a && matchOf[a] >= 0 && sameIn(b + 1, hi, b)) {
+                    matchOf[a] = -1;
+                    changed = true;
+                }
+            }
+            a = b + 1;
         }
     }
 
@@ -291,6 +409,7 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
 
     // Lines: timed from their matched words, or left for the user.
     qint64 previousEnd = 0;
+    int previousLine = -1;
     for (int l = 0; l < lines.size(); ++l) {
         LyricLine& line = lines[l];
         int first = -1;
@@ -341,7 +460,23 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
         qint64 after = 0;
         for (int w = last + 1; w < count; ++w)
             after += std::max<qint64>(1, line.words[w].text.size()) * perLetter;
-        line.startMs = std::max(previousEnd, line.words[first].startMs - before);
+        // Words not heard at the start of a line need room: a last word of
+        // the line before that was heard lasts until the next word heard (a
+        // held note, or the pause after it), so it gives some of that back
+        // rather than leave them squeezed into nothing.
+        const qint64 wantedStart = line.words[first].startMs - before;
+        if (wantedStart < previousEnd && previousLine >= 0 && lines[previousLine].words.last().startMs >= 0) {
+            LyricLine& above = lines[previousLine];
+            const qint64 least = std::max(above.words.last().startMs + kHeldWordMs, above.startMs + kMinLineMs);
+            const qint64 end = std::max(least, wantedStart);
+            if (end < previousEnd) {
+                above.endMs = end;
+                for (TimedWord& w : above.words)
+                    w.endMs = std::min(w.endMs, end);
+                previousEnd = end;
+            }
+        }
+        line.startMs = std::max(previousEnd, wantedStart);
         line.endMs = std::max(line.startMs + 200, line.words[last].endMs + after);
         // Matched words keep their order inside the line.
         for (int w = 0; w < count; ++w) {
@@ -349,6 +484,7 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
                 line.words[w].startMs = std::max(line.words[w].startMs, line.startMs);
         }
         previousEnd = line.endMs;
+        previousLine = l;
     }
     // A line may not run into the next timed one.
     int previous = -1;
@@ -395,6 +531,7 @@ int retimeUnmarkedLines(QList<LyricLine>& lines, const QList<HeardWord>& heard, 
             line.words[w].confidence = found[l].words[w].confidence;
         }
         line.manual = false;
+        line.wordsTimedByListening = false;
         lines[l] = line;
         taken[l] = true;
     }
@@ -433,6 +570,324 @@ int retimeUnmarkedLines(QList<LyricLine>& lines, const QList<HeardWord>& heard, 
             ++changed;
     }
     return changed;
+}
+
+// ---- Listening again, part by part --------------------------------------------
+
+QList<TimeSpan> partsToListenAgain(const QList<LyricLine>& timed, const QList<TimeSpan>& voice,
+                                   const QList<HeardWord>& heard, qint64 durationMs)
+{
+    QList<HeardWord> said = heard;
+    std::stable_sort(said.begin(), said.end(), [](const HeardWord& a, const HeardWord& b) { return a.startMs < b.startMs; });
+    // Where to look: each run of untimed lines, between the timed lines
+    // around it (the lines on either side keep what timed them).
+    QList<TimeSpan> wanted;
+    for (int l = 0; l < timed.size();) {
+        if (timed[l].startMs >= 0) {
+            ++l;
+            continue;
+        }
+        int end = l;
+        while (end < timed.size() && timed[end].startMs < 0)
+            ++end;
+        qint64 from = 0;
+        for (int k = l - 1; k >= 0; --k) {
+            if (timed[k].startMs >= 0) {
+                from = std::max(timed[k].startMs, timed[k].endMs);
+                break;
+            }
+        }
+        const qint64 to = end < timed.size() ? timed[end].startMs : durationMs;
+        if (to > from)
+            wanted.append({from, to});
+        l = end;
+    }
+    // And singing with no word heard in it or near it.
+    constexpr qint64 kNear = 1500;
+    for (const TimeSpan& v : voice) {
+        qint64 cursor = v.first;
+        for (const HeardWord& h : std::as_const(said)) {
+            // (A word's end can run on to the next one heard: only its start
+            // and a moment after it count.)
+            const qint64 a = h.startMs - kNear;
+            const qint64 b = std::min(h.endMs, h.startMs + 1000) + kNear;
+            if (b <= cursor)
+                continue;
+            if (a >= v.second)
+                break;
+            if (a - cursor >= kMissedVoiceMs)
+                wanted.append({cursor, a});
+            cursor = std::max(cursor, b);
+            if (cursor >= v.second)
+                break;
+        }
+        if (v.second - cursor >= kMissedVoiceMs)
+            wanted.append({cursor, v.second});
+    }
+    // Only where the voice sings (all of it when where is not known), a
+    // little either side, never beyond what was wanted.
+    constexpr qint64 kPad = 800;
+    QList<TimeSpan> parts;
+    for (const TimeSpan& w : joined(wanted, 0)) {
+        QList<TimeSpan> sung;
+        if (voice.isEmpty()) {
+            sung.append(w);
+        } else {
+            for (const TimeSpan& v : voice) {
+                const qint64 a = std::max(w.first, v.first), b = std::min(w.second, v.second);
+                if (b > a)
+                    sung.append({a, b});
+            }
+        }
+        for (const TimeSpan& s : joined(sung, 3000)) {
+            // (Less is a breath or the last note dying away: listened to
+            // alone, the recogniser tends to invent words there.)
+            if (s.second - s.first < kMissedVoiceMs)
+                continue;
+            parts.append({std::max(w.first, s.first - kPad), std::min(w.second, s.second + kPad)});
+        }
+    }
+    parts = joined(parts, 0);
+    for (TimeSpan& p : parts) {
+        p.first = std::clamp<qint64>(p.first, 0, durationMs);
+        p.second = std::clamp<qint64>(p.second, 0, durationMs);
+    }
+    parts.removeIf([](const TimeSpan& p) { return p.second - p.first < 1000; });
+    if (parts.size() > kMaxPartsAgain)
+        parts.resize(kMaxPartsAgain);
+    return parts;
+}
+
+QList<HeardWord> mergeHeard(const QList<HeardWord>& first, const QList<HeardWord>& again,
+                            const QList<TimeSpan>& parts)
+{
+    QList<TimeSpan> replaced;
+    for (const TimeSpan& p : parts) {
+        if (std::any_of(again.cbegin(), again.cend(),
+                        [&](const HeardWord& h) { return h.startMs >= p.first && h.startMs < p.second; }))
+            replaced.append(p);
+    }
+    const auto inReplaced = [&](qint64 t) {
+        return std::any_of(replaced.cbegin(), replaced.cend(),
+                           [t](const TimeSpan& p) { return t >= p.first && t < p.second; });
+    };
+    QList<HeardWord> out;
+    for (const HeardWord& h : first) {
+        if (!inReplaced(h.startMs))
+            out.append(h);
+    }
+    for (const HeardWord& h : again) {
+        if (inReplaced(h.startMs))
+            out.append(h);
+    }
+    std::stable_sort(out.begin(), out.end(), [](const HeardWord& a, const HeardWord& b) { return a.startMs < b.startMs; });
+    // A word ends by the time the next one starts.
+    for (int k = 0; k + 1 < out.size(); ++k)
+        out[k].endMs = std::max(out[k].startMs + 50, std::min(out[k].endMs, out[k + 1].startMs));
+    return out;
+}
+
+bool writeHeardAgain(const QString& path, const QList<TimeSpan>& parts, const QList<HeardWord>& heard)
+{
+    QJsonArray partArray;
+    for (const TimeSpan& p : parts)
+        partArray.append(QJsonArray{p.first, p.second});
+    QJsonArray words;
+    for (const HeardWord& h : heard)
+        words.append(QJsonArray{h.text, h.startMs, h.endMs, h.probability});
+    QSaveFile file(path);
+    const QByteArray json =
+        QJsonDocument(QJsonObject{{QStringLiteral("parts"), partArray}, {QStringLiteral("words"), words}}).toJson();
+    return file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit();
+}
+
+bool readHeardAgain(const QString& path, QList<TimeSpan>* parts, QList<HeardWord>* heard)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonObject o = QJsonDocument::fromJson(file.read(16 * 1024 * 1024)).object();
+    if (!o.value(QStringLiteral("parts")).isArray() || !o.value(QStringLiteral("words")).isArray())
+        return false;
+    parts->clear();
+    heard->clear();
+    for (const QJsonValue v : o.value(QStringLiteral("parts")).toArray()) {
+        const QJsonArray a = v.toArray();
+        const qint64 from = a.at(0).toInteger(-1), to = a.at(1).toInteger(-1);
+        if (from >= 0 && to > from)
+            parts->append({from, to});
+    }
+    for (const QJsonValue v : o.value(QStringLiteral("words")).toArray()) {
+        const QJsonArray a = v.toArray();
+        HeardWord h{a.at(0).toString(), a.at(1).toInteger(-1), a.at(2).toInteger(-1), a.at(3).toDouble(-1)};
+        if (!h.text.isEmpty() && h.startMs >= 0 && h.endMs >= h.startMs)
+            heard->append(h);
+    }
+    return true;
+}
+
+QList<HeardWord> heardInPart(const QByteArray& json, qint64 offsetMs, qint64 fromMs, qint64 toMs, QString* error)
+{
+    QList<HeardWord> out;
+    for (HeardWord w : heardWordsFromWhisperJson(json, error)) {
+        w.startMs += offsetMs;
+        w.endMs += offsetMs;
+        if (w.startMs < fromMs || w.startMs >= toMs)
+            continue;
+        w.endMs = std::min(w.endMs, toMs);
+        out.append(w);
+    }
+    // More than anyone sings in that time: the recogniser went round in a loop.
+    if (out.size() > (toMs - fromMs) * 6 / 1000 + 4)
+        return {};
+    return out;
+}
+
+// ---- Timing the words of lines placed by hand --------------------------------------
+
+bool wordsNeedTiming(const LyricLine& line)
+{
+    return line.manual && lineTimed(line) && !line.words.isEmpty()
+           && std::all_of(line.words.cbegin(), line.words.cend(), [](const TimedWord& w) { return w.confidence < 0; });
+}
+
+WordTimingPlan wordTimingParts(const SongLyrics& lyrics, const QList<int>& lines)
+{
+    WordTimingPlan plan;
+    QMap<int, TimeSpan> own;
+    for (const int l : lines) {
+        if (l >= 0 && l < lyrics.lines.size() && lineTimed(lyrics.lines[l]))
+            own.insert(l, listeningFor(lyrics, l));
+    }
+    for (auto it = own.cbegin(); it != own.cend(); ++it) {
+        plan.partsOfLine[it.key()].append(int(plan.parts.size()));
+        plan.parts.append(it.value());
+    }
+    // The lines that run on into each other, together.
+    const QList<TimeSpan> together = joined(own.values(), 200);
+    for (const TimeSpan& t : together) {
+        QList<int> inside;
+        for (auto it = own.cbegin(); it != own.cend(); ++it) {
+            if (it.value().first >= t.first && it.value().second <= t.second)
+                inside.append(it.key());
+        }
+        if (inside.size() < 2)
+            continue;  // the same as the line's own
+        for (const int l : inside)
+            plan.partsOfLine[l].append(int(plan.parts.size()));
+        plan.parts.append(t);
+    }
+    return plan;
+}
+
+namespace {
+
+// One way of timing a line's words from what was heard (see
+// timeWordsFromStarts); false when too little of it was heard.
+bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard, LyricLine* result, bool* startOff)
+{
+    const LyricLine& line = lyrics.lines[l];
+    const TimeSpan window = listeningFor(lyrics, l);
+    const qint64 start = line.startMs;  // where the user put it: it stays
+    const qint64 limit = window.second;
+    QList<HeardWord> near;
+    for (HeardWord h : heard) {
+        if (h.startMs < window.first || h.startMs >= limit - 100)
+            continue;
+        h.endMs = std::min(h.endMs, limit);
+        near.append(h);
+    }
+    QList<LyricLine> one{line};
+    alignLyrics(one, near);
+    const LyricLine& found = one.first();
+    if (found.startMs < 0)
+        return false;
+    const int n = int(line.words.size());
+    *startOff = found.words.first().startMs >= 0 && found.words.first().startMs - start > 500;
+    // Only the times: the words, and all else about the line, stay.
+    LyricLine timedLine = line;
+    for (int k = 0; k < n; ++k) {
+        const TimedWord& f = found.words[k];
+        TimedWord& w = timedLine.words[k];
+        w.startMs = f.startMs;
+        w.endMs = f.startMs >= 0 ? f.endMs : -1;
+        w.confidence = f.confidence;
+        // Bunched-up times are not to be trusted.
+        if (f.startMs >= 0 && f.endMs - f.startMs < kShortestHeardWordMs)
+            w.confidence = std::min(w.confidence, kNotSureConfidence / 2);
+    }
+    timedLine.startMs = start;
+    timedLine.words[0].startMs = start;
+    // Its start is the user's (kept); its word times are to check.
+    timedLine.manual = true;
+    timedLine.wordsTimedByListening = true;
+    // Heard words in order after the start, each with room for the rest.
+    qint64 floor = start;
+    for (int k = 1; k < n; ++k) {
+        TimedWord& w = timedLine.words[k];
+        if (w.startMs < 0)
+            continue;
+        w.startMs = std::clamp(w.startMs, floor + kMinWordMs, std::max(floor + kMinWordMs, limit - (n - k) * kMinWordMs));
+        floor = w.startMs;
+    }
+    timedLine.endMs = std::clamp(found.endMs, std::max(floor + kMinWordMs, start + kMinLineMs), limit);
+    for (int k = 0; k < n; ++k) {
+        TimedWord& w = timedLine.words[k];
+        if (w.endMs >= 0)
+            w.endMs = std::clamp(w.endMs, w.startMs, timedLine.endMs);
+    }
+    completeLineWords(timedLine);
+    timedLine.words.last().endMs = timedLine.endMs;
+    if (!lineTimed(timedLine) || timedLine.words.size() != line.words.size())
+        return false;
+    *result = timedLine;
+    return true;
+}
+
+int sureWords(const LyricLine& line)
+{
+    return int(std::count_if(line.words.cbegin(), line.words.cend(),
+                             [](const TimedWord& w) { return w.confidence >= kNotSureConfidence; }));
+}
+
+} // namespace
+
+WordTimingReport timeWordsFromStarts(SongLyrics& lyrics, const WordTimingPlan& plan,
+                                     const QList<QList<HeardWord>>& heardByPart)
+{
+    WordTimingReport report;
+    // Every line is timed from the lyrics as they were (lines before it
+    // that were just timed do not move its part).
+    const SongLyrics before = lyrics;
+    for (auto it = plan.partsOfLine.cbegin(); it != plan.partsOfLine.cend(); ++it) {
+        const int l = it.key();
+        if (l < 0 || l >= before.lines.size() || !lineTimed(before.lines[l]))
+            continue;
+        LyricLine best;
+        bool found = false;
+        bool bestOff = false;
+        for (const int part : it.value()) {
+            LyricLine candidate;
+            bool off = false;
+            if (part < 0 || part >= heardByPart.size() || !timeLineFrom(before, l, heardByPart[part], &candidate, &off))
+                continue;
+            if (!found || sureWords(candidate) > sureWords(best)) {
+                best = candidate;
+                bestOff = off;
+                found = true;
+            }
+        }
+        if (!found) {
+            report.notHeard.append(l);
+            continue;
+        }
+        lyrics.lines[l] = best;
+        report.timed.append(l);
+        report.words += int(best.words.size());
+        report.wordsToCheck += int(best.words.size()) - sureWords(best);
+        report.startsOff += bestOff ? 1 : 0;
+    }
+    return report;
 }
 
 } // namespace maker

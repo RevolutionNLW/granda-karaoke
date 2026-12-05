@@ -28,6 +28,7 @@ bool moveLine(SongLyrics& lyrics, int line, qint64 startMs);
 bool setLineStart(SongLyrics& lyrics, int line, qint64 ms);
 bool setLineEnd(SongLyrics& lyrics, int line, qint64 ms);
 // When a word starts (word 0: the line's start); the word before ends there.
+// The word's time is then sure (set by hand).
 bool setWordStart(SongLyrics& lyrics, int line, int word, qint64 ms);
 
 // An untimed (or any) line placed to start at startMs, lasting about as

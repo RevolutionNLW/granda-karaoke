@@ -9,9 +9,11 @@
 // What the Song Maker asks the user to check (see
 // docs/design/v0.2.0-modern-karaoke.md, stage E): worked out from the
 // project as it is now, never stored. A line changed or checked by hand
-// (LyricLine::manual) is not flagged again (except for having no time);
-// anything else the user says is right is remembered in
-// KaraokeProject::checked by its key.
+// (LyricLine::manual) is not flagged again (except for having no time, and
+// for word times the computer guessed in it: words timed automatically
+// that may be off, or words only spread evenly when it was placed); anything
+// else the user says is right is remembered in KaraokeProject::checked by
+// its key.
 namespace maker {
 
 enum class FlagKind {
@@ -53,8 +55,22 @@ inline constexpr double kUnclearBeat = 0.35;
 QList<ReviewFlag> reviewFlags(const KaraokeProject& project);
 
 // "It is right": a line flag marks its line as checked by hand (so it is
-// also kept when the words are timed again); others are remembered by key.
-// False if it cannot be (or already was).
+// also kept when the words are timed again), and on a line already set by
+// hand, its word times as checked; others are remembered by key. False if
+// it cannot be (or already was).
 bool markChecked(KaraokeProject& project, const ReviewFlag& flag);
+
+// Where the timing stands, for the review's summary.
+struct TimingSummary {
+    int lines = 0;
+    int timed = 0;
+    int untimed = 0;
+    int placedByHand = 0;     // lines set or checked by hand (kept when timed again)
+    int spreadOnly = 0;       // of those, words only spread evenly (wordsNeedTiming)
+    int wordsToCheck = 0;     // words timed by listening from a given start that may be off
+    int firstUntimed = -1;    // the first line without a time
+    int firstToCheck = -1;    // the first line with words to check or only spread
+};
+TimingSummary timingSummary(const KaraokeProject& project);
 
 } // namespace maker

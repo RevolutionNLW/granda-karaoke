@@ -27,6 +27,10 @@ struct LyricLine {
     // The part of the song that begins with this line, from a typed label
     // such as "[Chorus]" (shown in the editor; never sung). Empty: none.
     QString section;
+    // Its words were timed by listening from the start it was given (Again >
+    // Time the Words of ...): those times are the computer's, to check, until
+    // the line is changed or checked by hand.
+    bool wordsTimedByListening = false;
 
     QString text() const;
 };

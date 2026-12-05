@@ -4,6 +4,7 @@
 
 #include <QByteArray>
 #include <QList>
+#include <QMap>
 #include <QString>
 
 // Timing lyrics from what the computer heard (see
@@ -69,5 +70,87 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
 // or would not fit. Returns how many lines changed (-1: too many words to
 // match; nothing changed).
 int retimeUnmarkedLines(QList<LyricLine>& lines, const QList<HeardWord>& heard, qint64 durationMs);
+
+// ---- Listening again, part by part ----------------------------------------
+//
+// The first listening goes over the whole voice with speech detection on
+// (so nothing is "heard" in the music between the singing). Speech detection
+// is made for talking: long sung notes ("Oh...") can be taken for no voice
+// at all, and everything sung in them is then never heard. The parts where
+// that happened are listened to again on their own, without it.
+
+// [from, to) in song time (ms), as BeatTracker's TimeSpan.
+using TimeSpan = std::pair<qint64, qint64>;
+
+// Parts to listen to again: around each run of lines the first timing left
+// untimed (from the timed line before to the timed line after), where the
+// voice sings; and anywhere the voice sings at least kMissedVoiceMs with no
+// word heard. `voice`: where the separated voice is heard (voiceActivity).
+// Padded, joined when close, in order; at most kMaxPartsAgain.
+inline constexpr qint64 kMissedVoiceMs = 2000;
+inline constexpr int kMaxPartsAgain = 24;
+QList<TimeSpan> partsToListenAgain(const QList<LyricLine>& timed, const QList<TimeSpan>& voice,
+                                   const QList<HeardWord>& heard, qint64 durationMs);
+
+// What was heard listening to `parts` again (song time) in place of what the
+// first listening heard in them; outside the parts, the first listening's
+// words. A part heard again with nothing in it keeps the first words.
+QList<HeardWord> mergeHeard(const QList<HeardWord>& first, const QList<HeardWord>& again,
+                            const QList<TimeSpan>& parts);
+
+// What listening again heard, kept between the job and the window: the
+// parts listened to and the words heard in them (song time).
+bool writeHeardAgain(const QString& path, const QList<TimeSpan>& parts, const QList<HeardWord>& heard);
+bool readHeardAgain(const QString& path, QList<TimeSpan>* parts, QList<HeardWord>* heard);
+
+// What one part heard (its whisper.cpp JSON, without speech detection, in
+// the part's own time) in song time: shifted by `offsetMs`, only the words
+// that start inside [fromMs, toMs). Nothing when the recogniser heard more
+// words than can be sung in the part (it got stuck repeating itself).
+QList<HeardWord> heardInPart(const QByteArray& json, qint64 offsetMs, qint64 fromMs, qint64 toMs,
+                             QString* error = nullptr);
+
+// ---- Timing the words of lines placed by hand ------------------------------
+//
+// The user puts a line's start where it is sung; the words are then timed
+// from the voice: each line is listened to on its own (from a little before
+// its start to the next line's start), its words matched to what was heard
+// as alignLyrics does, and fitted after the start, which stays exactly where
+// it is (and so does every other line). The words are never changed; a
+// word not heard is timed between its neighbours and marked not heard
+// (confidence 0); a line too little of which was heard is left as it was.
+
+// A line placed by hand whose words have never been timed to the singing
+// (spread evenly when it was placed; none heard or set one by one).
+bool wordsNeedTiming(const LyricLine& line);
+
+// What to listen to for timing the words of `lines` (timed ones only).
+// Each line's part runs from kListenBeforeMs before its start to the next
+// timed line's start (at most what its words could take). Each line is
+// listened to on its own (in a long stretch the recogniser can pass over
+// what it hears in a short one: "Oh, oh, oh...") and with the lines next
+// to it (a whole phrase is heard better than a piece of it); each line then
+// takes whichever fits its words better.
+inline constexpr qint64 kListenBeforeMs = 600;
+struct WordTimingPlan {
+    QList<TimeSpan> parts;              // to listen to, in order
+    QMap<int, QList<int>> partsOfLine;  // line -> the parts that hold it
+};
+WordTimingPlan wordTimingParts(const SongLyrics& lyrics, const QList<int>& lines);
+
+struct WordTimingReport {
+    QList<int> timed;        // lines whose words were timed
+    QList<int> notHeard;     // lines too little of which was heard (left as they were)
+    int words = 0;           // words in the timed lines
+    int wordsToCheck = 0;    // of those, not heard or not sure
+    int startsOff = 0;       // timed lines whose singing seems to start well after the line's start
+};
+// heardByPart: what was heard in each of plan.parts (song time).
+WordTimingReport timeWordsFromStarts(SongLyrics& lyrics, const WordTimingPlan& plan,
+                                     const QList<QList<HeardWord>>& heardByPart);
+
+// A word heard for less than this is not sure (the recogniser's times
+// bunch up on a sound sung over and over).
+inline constexpr qint64 kShortestHeardWordMs = 60;
 
 } // namespace maker

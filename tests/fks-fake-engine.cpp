@@ -9,11 +9,17 @@
 // whisper-error, whisper-hang (the last two: only the listening step),
 // hallucinate (hears "Jack", a word that is not sung, in the middle and
 // after the last word).
+// Listening to a part (whisper.cpp without --vad: listening again, or timing
+// the words of lines placed by hand) hears what FKS_FAKE_PART_WORDS says, as
+// "word:fromMs:toMs,..." in the part's own time; "error" fails, "hang" never
+// ends. Unset: the same words as the whole song.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -77,6 +83,37 @@ int main(int argc, char** argv)
     }
 
     // whisper.cpp
+    const bool part = std::find(args.begin(), args.end(), "--vad") == args.end();
+    const char* partValue = std::getenv("FKS_FAKE_PART_WORDS");
+    if (part && partValue) {
+        const std::string partWords = partValue;
+        if (partWords == "error") {
+            std::cerr << "error: failed to read audio" << std::endl;
+            return 3;
+        }
+        if (partWords == "hang") {
+            std::this_thread::sleep_for(std::chrono::seconds(120));
+            return 0;
+        }
+        std::ofstream json(argAfter(args, "-of") + ".json");
+        json << R"({"transcription":[{"tokens":[)";
+        std::stringstream list(partWords);
+        std::string item;
+        bool first = true;
+        while (std::getline(list, item, ',')) {
+            const auto a = item.find(':'), b = item.rfind(':');
+            if (a == std::string::npos || a == b)
+                continue;
+            const std::string word = item.substr(0, a);
+            const long from = std::stol(item.substr(a + 1, b - a - 1)), to = std::stol(item.substr(b + 1));
+            json << (first ? "" : ",") << R"({"text":" )" << word << R"(","offsets":{"from":)" << from
+                 << R"(,"to":)" << to << R"(},"t_dtw":)" << from / 10 << "}";
+            first = false;
+        }
+        json << "]}]}";
+        std::cerr << "whisper_print_progress_callback: progress = 100%" << std::endl;
+        return 0;
+    }
     if (mode == "error" || mode == "whisper-error") {
         std::cerr << "error: failed to read audio" << std::endl;
         return 3;

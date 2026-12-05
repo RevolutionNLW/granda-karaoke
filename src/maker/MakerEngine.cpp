@@ -2,12 +2,15 @@
 
 #include "maker/AudioConvert.h"
 #include "maker/BeatTracker.h"
+#include "maker/LyricsAlignment.h"
+#include "maker/PartListener.h"
 #include "maker/SoundLevel.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QDebug>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
@@ -30,6 +33,8 @@ double expectedSecondsPerMinute(MakeJob::Stage stage)
         return 12.0;
     case MakeJob::Stage::Listening:
         return 6.0;
+    case MakeJob::Stage::ListeningAgain:
+        return 1.0;
     case MakeJob::Stage::Encoding:
         return 2.0;
     case MakeJob::Stage::Analysing:
@@ -39,8 +44,9 @@ double expectedSecondsPerMinute(MakeJob::Stage stage)
     }
 }
 
-const MakeJob::Stage kOrder[] = {MakeJob::Stage::Reading, MakeJob::Stage::Separating, MakeJob::Stage::Listening,
-                                 MakeJob::Stage::Encoding, MakeJob::Stage::Analysing};
+const MakeJob::Stage kOrder[] = {MakeJob::Stage::Reading,   MakeJob::Stage::Separating,
+                                 MakeJob::Stage::Listening, MakeJob::Stage::ListeningAgain,
+                                 MakeJob::Stage::Encoding,  MakeJob::Stage::Analysing};
 
 } // namespace
 
@@ -110,6 +116,7 @@ MakeJob::~MakeJob()
         m_process->kill();
         m_process->waitForFinished(3000);
     }
+    delete m_listener;  // waits for its work and ends its process
 }
 
 double MakeJob::stageWeight(Stage stage)
@@ -120,7 +127,9 @@ double MakeJob::stageWeight(Stage stage)
     case Stage::Separating:
         return 0.62;
     case Stage::Listening:
-        return 0.25;
+        return 0.22;
+    case Stage::ListeningAgain:
+        return 0.03;
     case Stage::Encoding:
         return 0.08;
     case Stage::Analysing:
@@ -141,6 +150,8 @@ QString MakeJob::stageText() const
         return QStringLiteral("Separating the voice from the music");
     case Stage::Listening:
         return QStringLiteral("Listening to the words");
+    case Stage::ListeningAgain:
+        return QStringLiteral("Listening again where the words were missed");
     case Stage::Encoding:
         return QStringLiteral("Saving the music without the voice");
     case Stage::Analysing:
@@ -187,6 +198,7 @@ void MakeJob::setInstrumentalMethod(const QString& method, bool musicOnly)
     m_musicOnly = musicOnly;
 }
 QString MakeJob::heardJson() const { return QDir(m_work).filePath(QStringLiteral("heard.json")); }
+QString MakeJob::heardAgainJson() const { return QDir(m_work).filePath(QStringLiteral("heard-again.json")); }
 QString MakeJob::analysisJson() const { return QDir(m_work).filePath(QStringLiteral("analysis.json")); }
 
 void MakeJob::setStage(Stage stage)
@@ -251,6 +263,10 @@ void MakeJob::cancel()
     if (m_stage == Stage::Done || m_stage == Stage::Failed || m_stage == Stage::Cancelled)
         return;
     m_cancelled->store(true);
+    if (m_listener && m_listener->isRunning()) {
+        m_listener->cancel();  // finished when it has stopped
+        return;
+    }
     if (m_process && m_process->state() != QProcess::NotRunning) {
         m_process->terminate();
         const QPointer<QProcess> process = m_process;
@@ -367,6 +383,73 @@ void MakeJob::listen()
         setStageProgress(std::min(0.95, m_stageClock.elapsed() / 1000.0 / expected));
     });
     ticker->start(500);
+}
+
+void MakeJob::listenAgain()
+{
+    // Where the first listening missed the singing (found in the background:
+    // reading the voice takes a moment).
+    const QPointer<MakeJob> self(this);
+    const auto cancelled = m_cancelled;
+    const QString voice = QDir(m_work).filePath(QStringLiteral("vocals16k.wav"));
+    const QString heardPath = heardJson();
+    const QList<LyricLine> words = m_wordsToTime;
+    const qint64 duration = m_durationMs;
+    QThread* thread = QThread::create([self, cancelled, voice, heardPath, words, duration] {
+        QList<TimeSpan> parts;
+        QFile file(heardPath);
+        AudioSamples samples;
+        if (file.open(QIODevice::ReadOnly) && readWavMono(voice, 16000, &samples, nullptr, kMaxAnalysedMs,
+                                                         [cancelled] { return cancelled->load(); })) {
+            const QList<HeardWord> heard = heardWordsFromWhisperJson(file.readAll());
+            QList<LyricLine> timed = words;
+            if (!timed.isEmpty() && alignLyrics(timed, heard).tooLong)
+                timed.clear();
+            parts = partsToListenAgain(timed, voiceActivity(samples), heard, duration);
+        }
+        QMetaObject::invokeMethod(qApp, [self, parts] {
+            if (!self)
+                return;
+            if (self->m_cancelled->load()) {
+                self->setStage(Stage::Cancelled);
+                emit self->finished();
+                return;
+            }
+            if (parts.isEmpty()) {
+                self->encode();
+                return;
+            }
+            self->setStage(Stage::ListeningAgain);
+            auto* listener = new PartListener(self->m_setup, QDir(self->m_work).filePath(QStringLiteral("vocals16k.wav")),
+                                              parts, QDir(self->m_work).filePath(QStringLiteral("again")), 0);
+            self->m_listener = listener;
+            connect(listener, &PartListener::changed, self, [self, listener] {
+                if (self)
+                    self->setStageProgress(listener->progress());
+            });
+            connect(listener, &PartListener::finished, self, [self, listener] {
+                if (!self)
+                    return;
+                if (self->m_cancelled->load()) {
+                    self->setStage(Stage::Cancelled);
+                    emit self->finished();
+                    return;
+                }
+                // Not needed to make the song: what the first listening heard
+                // is used as it is.
+                if (!listener->error().isEmpty())
+                    qWarning().noquote() << "Song Maker: listening again:" << listener->error();
+                else
+                    writeHeardAgain(self->heardAgainJson(), listener->parts(), listener->heard());
+                QDir(QDir(self->m_work).filePath(QStringLiteral("again"))).removeRecursively();
+                self->encode();
+            });
+            listener->start();
+        });
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    m_thread = thread;
+    thread->start(QThread::LowPriority);
 }
 
 void MakeJob::encode()
@@ -525,7 +608,7 @@ void MakeJob::onProcessFinished(int exitCode, QProcess::ExitStatus status)
             fail(QStringLiteral("listening to the words stopped unexpectedly"));
             return;
         }
-        encode();
+        listenAgain();
     }
 }
 

@@ -119,8 +119,33 @@ QList<ReviewFlag> reviewFlags(const KaraokeProject& project)
                                     {}});
             continue;
         }
-        if (line.manual)
+        if (line.manual) {
+            // Placed by hand: only what the computer still guessed in it.
+            if (wordsNeedTiming(line)) {
+                flags.append(ReviewFlag{FlagKind::NotSure, i, -1, -1, line.startMs, line.endMs,
+                                        QStringLiteral("Its words are only spread out evenly, not timed to the "
+                                                       "singing: choose Again > Time the Words of the Lines Placed "
+                                                       "by Hand."),
+                                        {}});
+                continue;
+            }
+            if (!line.wordsTimedByListening)
+                continue;  // changed or checked by hand
+            int guessed = 0, first = -1;
+            for (int w = 0; w < line.words.size(); ++w) {
+                if (line.words[w].confidence < kNotSureConfidence) {
+                    ++guessed;
+                    if (first < 0)
+                        first = w;
+                }
+            }
+            if (guessed > 0)
+                flags.append(ReviewFlag{FlagKind::NotSure, i, first, -1, line.startMs, line.endMs,
+                                        plural(guessed, "%1 word's time is not sure: play the line and check it.",
+                                               "%1 words' times are not sure: play the line and check them."),
+                                        {}});
             continue;
+        }
         const qint64 duration = line.endMs - line.startMs;
         const int count = static_cast<int>(line.words.size());
 
@@ -337,10 +362,60 @@ bool markChecked(KaraokeProject& project, const ReviewFlag& flag)
         project.checked.append(flag.key);
         return true;
     }
-    if (flag.line < 0 || flag.line >= project.lyrics.lines.size() || project.lyrics.lines[flag.line].manual)
+    if (flag.line < 0 || flag.line >= project.lyrics.lines.size())
         return false;
-    project.lyrics.lines[flag.line].manual = true;
-    return true;
+    LyricLine& line = project.lyrics.lines[flag.line];
+    if (!line.manual) {
+        line.manual = true;
+        return true;
+    }
+    // Set by hand already: its word times are right as they are (timed by
+    // listening, or only spread out evenly).
+    if (line.wordsTimedByListening) {
+        line.wordsTimedByListening = false;
+        return true;
+    }
+    if (wordsNeedTiming(line)) {
+        for (TimedWord& w : line.words)
+            w.confidence = 1.0;
+        return true;
+    }
+    return false;
+}
+
+TimingSummary timingSummary(const KaraokeProject& project)
+{
+    TimingSummary s;
+    const auto& lines = project.lyrics.lines;
+    s.lines = int(lines.size());
+    for (int i = 0; i < lines.size(); ++i) {
+        const LyricLine& line = lines[i];
+        if (!timed(line)) {
+            ++s.untimed;
+            if (s.firstUntimed < 0)
+                s.firstUntimed = i;
+            continue;
+        }
+        ++s.timed;
+        if (line.manual)
+            ++s.placedByHand;
+        bool check = false;
+        if (wordsNeedTiming(line)) {
+            ++s.spreadOnly;
+            check = true;
+        }
+        if (line.wordsTimedByListening) {
+            for (const TimedWord& w : line.words) {
+                if (w.confidence < kNotSureConfidence) {
+                    ++s.wordsToCheck;
+                    check = true;
+                }
+            }
+        }
+        if (check && s.firstToCheck < 0)
+            s.firstToCheck = i;
+    }
+    return s;
 }
 
 } // namespace maker

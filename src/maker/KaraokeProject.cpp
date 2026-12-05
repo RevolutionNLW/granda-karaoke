@@ -141,6 +141,8 @@ QByteArray projectToJson(const KaraokeProject& project)
                       {QStringLiteral("words"), words}};
         if (line.manual)
             o.insert(QStringLiteral("manual"), true);
+        if (line.wordsTimedByListening)
+            o.insert(QStringLiteral("wordsTimedByListening"), true);
         if (!line.section.isEmpty())
             o.insert(QStringLiteral("section"), line.section);
         lines.append(o);
@@ -250,6 +252,7 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
         line.startMs = timeFrom(lineObject.value(QStringLiteral("start")));
         line.endMs = timeFrom(lineObject.value(QStringLiteral("end")));
         line.manual = lineObject.value(QStringLiteral("manual")).toBool(false);
+        line.wordsTimedByListening = lineObject.value(QStringLiteral("wordsTimedByListening")).toBool(false);
         line.section = lineObject.value(QStringLiteral("section")).toString().simplified().left(100);
         const QJsonArray wordArray = lineObject.value(QStringLiteral("words")).toArray();
         if (wordArray.isEmpty() || wordArray.size() > kMaxProjectWordsPerLine || !timeAllowed(line.startMs, latest)

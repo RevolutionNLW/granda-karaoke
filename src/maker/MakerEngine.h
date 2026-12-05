@@ -1,5 +1,7 @@
 #pragma once
 
+#include "maker/SongLyrics.h"
+
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
@@ -19,6 +21,8 @@
 // laptop). The engine is described by "engine.json" in its folder, written
 // by packaging/maker/setup-maker-engine.sh.
 namespace maker {
+
+class PartListener;
 
 struct EngineSetup {
     QString folder;
@@ -45,7 +49,7 @@ class MakeJob : public QObject {
     Q_OBJECT
 
 public:
-    enum class Stage { Waiting, Reading, Separating, Listening, Encoding, Analysing, Done, Failed, Cancelled };
+    enum class Stage { Waiting, Reading, Separating, Listening, ListeningAgain, Encoding, Analysing, Done, Failed, Cancelled };
     Q_ENUM(Stage)
 
     MakeJob(EngineSetup setup, QString source, QString workFolder, QObject* parent = nullptr);
@@ -56,6 +60,12 @@ public:
     // only the music is made (nothing is listened to; for making the music
     // of a song again). Before start().
     void setInstrumentalMethod(const QString& method, bool musicOnly = false);
+    // The user's words, only to find where listening missed them: after the
+    // first listening, the parts of the voice where lines could not be
+    // timed (or where it sings and nothing was heard) are listened to again
+    // on their own (heardAgainJson). The words are never taken from what is
+    // heard. Before start().
+    void setWordsToTime(const QList<LyricLine>& lines) { m_wordsToTime = lines; }
 
     void start();
     // Stops whatever is running (the current process is asked to end, then
@@ -75,6 +85,9 @@ public:
     QString voiceMp3() const;   // the voice alone, for listening (not when musicOnly)
     QString levelJson() const;  // the music's level (SoundLevel), if it could be measured
     QString heardJson() const;
+    // What listening again heard, and where (see readHeardAgain); missing
+    // when nothing needed listening to again.
+    QString heardAgainJson() const;
     // The beat and where the voice is (BeatTracker); may be missing if they
     // could not be found (the song is made without them).
     QString analysisJson() const;
@@ -100,6 +113,7 @@ private:
     void separate();
     void prepareListening();
     void listen();
+    void listenAgain();
     void encode();
     void encodeVoice();
     void analyse();
@@ -122,6 +136,8 @@ private:
     qint64 m_durationMs = 0;
     QPointer<QProcess> m_process;
     QPointer<QThread> m_thread;  // a conversion in progress (joined on destruction)
+    QList<LyricLine> m_wordsToTime;
+    PartListener* m_listener = nullptr;  // listening again (owned)
     QByteArray m_stdout;
     QByteArray m_stderrTail;
     QString m_processError;

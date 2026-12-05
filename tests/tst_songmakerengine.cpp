@@ -82,7 +82,11 @@ class TestSongMakerEngine : public QObject {
 
 private slots:
     void initTestCase();
-    void init() { qputenv("FKS_FAKE_ENGINE", "ok"); }
+    void init()
+    {
+        qputenv("FKS_FAKE_ENGINE", "ok");
+        qunsetenv("FKS_FAKE_PART_WORDS");
+    }
     void engineSettingsAreChecked();
     void aSongIsMadeStageByStage();
     void separationProblemIsReportedPlainly();
@@ -91,6 +95,7 @@ private slots:
     void cancelWhileListening();
     void listeningProblemIsReported();
     void theMusicIsMadeAgainOnItsOwn();
+    void wordsMissedAreListenedForAgain();
 
 private:
     QTemporaryDir m_dir;
@@ -237,6 +242,43 @@ void TestSongMakerEngine::theMusicIsMadeAgainOnItsOwn()
     QVERIFY(!QFile::exists(job.heardJson()));
     QVERIFY(!QFile::exists(job.voiceMp3()));
     QVERIFY(readLevelFile(job.levelJson()).measured);
+}
+
+// Words given that the first listening did not hear: where the voice goes
+// on, it is listened to again (without speech detection) before saving,
+// and what is heard is kept for the window. Nothing to listen to again: no
+// extra stage (aSongIsMadeStageByStage).
+void TestSongMakerEngine::wordsMissedAreListenedForAgain()
+{
+    qputenv("FKS_FAKE_PART_WORDS", "sing:300:600,it:600:800,again:800:1200");
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    job.setWordsToTime(linesFromText(QStringLiteral("a little tune\nsing it again")));
+    const Run run = runJob(job);
+    QCOMPARE(run.stage, MakeJob::Stage::Done);
+    QCOMPARE(run.stages, (QStringList{QStringLiteral("Reading the music"),
+                                       QStringLiteral("Separating the voice from the music"),
+                                       QStringLiteral("Listening to the words"),
+                                       QStringLiteral("Listening again where the words were missed"),
+                                       QStringLiteral("Saving the music without the voice"),
+                                       QStringLiteral("Finding the beat"), QStringLiteral("Finished")}));
+    for (int i = 1; i < run.progress.size(); ++i)
+        QVERIFY2(run.progress[i] >= run.progress[i - 1], "progress went backwards");
+    QList<TimeSpan> parts;
+    QList<HeardWord> heard;
+    QVERIFY(readHeardAgain(job.heardAgainJson(), &parts, &heard));
+    QCOMPARE(parts.size(), 1);
+    QCOMPARE(heard.size(), 3);
+    QCOMPARE(heard[0].text, QStringLiteral("sing"));
+    QCOMPARE(heard[0].startMs, parts[0].first + 300);  // in song time
+    QVERIFY(!QDir(QDir(work.filePath(QStringLiteral("job"))).filePath(QStringLiteral("work/again"))).exists());
+    // Listening again failing is not the song failing.
+    qputenv("FKS_FAKE_PART_WORDS", "error");
+    QTemporaryDir work2;
+    MakeJob failing(*EngineSetup::load(m_engine, nullptr), m_song, work2.filePath(QStringLiteral("job")));
+    failing.setWordsToTime(linesFromText(QStringLiteral("a little tune\nsing it again")));
+    QCOMPARE(runJob(failing).stage, MakeJob::Stage::Done);
+    QVERIFY(!readHeardAgain(failing.heardAgainJson(), &parts, &heard) || heard.isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestSongMakerEngine)

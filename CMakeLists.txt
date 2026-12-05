@@ -65,6 +65,8 @@ add_library(fks_maker STATIC
     src/maker/SoundLevel.h
     src/maker/MakerEngine.cpp
     src/maker/MakerEngine.h
+    src/maker/PartListener.cpp
+    src/maker/PartListener.h
     src/maker/MusicalTiming.cpp
     src/maker/MusicalTiming.h
     src/maker/PlaybackLyrics.cpp
