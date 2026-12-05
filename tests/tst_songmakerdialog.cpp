@@ -5,6 +5,7 @@
 #include "SettingsDialog.h"
 #include "SongEditor.h"
 #include "SongMakerDialog.h"
+#include <QComboBox>
 #include "SongSettings.h"
 #include "SongPair.h"
 #include "TestMedia.h"
@@ -86,6 +87,7 @@ private slots:
     void unsavedChangesComeBackAfterACrash();
     void theEditorFitsALaptopScreen();
     void openedFromSettingsOnlyWhereSongsAreMade();
+    void theMusicCanBeMadeAgainTheOtherWay();
 
 private:
     void makeSong(const QString& title, const QString& words);
@@ -508,6 +510,73 @@ void TestSongMakerDialog::theEditorFitsALaptopScreen()
     theme::setScalePercent(100);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::ApplicationFontChange);
     QCoreApplication::processEvents();
+}
+
+void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
+{
+    makeSong(QStringLiteral("Again"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    SongEditor* editor = m_dialog->editor();
+    const QString first = editor->instrumental();
+    QVERIFY(QFile::exists(first));
+    // The voice alone can be listened to; the music's level was measured.
+    QVERIFY(editor->recordingChoice()->findText(QStringLiteral("The voice alone")) >= 0);
+    QVERIFY(m_dialog->project().level.measured);
+    QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
+
+    // Made again the other way (only the music: the words are kept).
+    const auto lines = m_dialog->project().lyrics.lines;
+    emit editor->remakeMusicRequested();
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->project().instrumentalMethod, QStringLiteral("stems"), 30000);
+    const QString other = editor->instrumental();
+    QVERIFY(other != first);
+    QVERIFY(QFile::exists(other));
+    QVERIFY(m_dialog->project().separationModel.contains(QStringLiteral("model's own")));
+    QCOMPARE(m_dialog->project().lyrics.lines.size(), lines.size());
+    QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, lines[0].startMs);
+    // Undo goes back to the first music, redo to the other.
+    editor->undoStack()->undo();
+    QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
+    QCOMPARE(editor->instrumental(), first);
+    editor->undoStack()->redo();
+    QCOMPARE(editor->instrumental(), other);
+    // Asked again: back to the first way at once (nothing made again).
+    emit editor->remakeMusicRequested();
+    QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
+    QCOMPARE(editor->instrumental(), first);
+    editor->undoStack()->undo();
+    QCOMPARE(editor->instrumental(), other);
+
+    // Saved with the music made the other way, and its voice.
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    const QString projectPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+    KaraokeProject saved;
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    QCOMPARE(saved.instrumentalMethod, QStringLiteral("stems"));
+    QVERIFY(QFile::exists(QFileInfo(projectPath).dir().filePath(saved.voiceFile)));
+    QVERIFY(saved.level.measured);
+
+    // A saved song: made again the first way, saved; its work is tidied away.
+    QVERIFY(m_dialog->editSong(projectPath));
+    const QString songMusic = m_dialog->editor()->instrumental();
+    emit m_dialog->editor()->remakeMusicRequested();
+    QTRY_VERIFY_WITH_TIMEOUT(m_dialog->project().instrumentalMethod.isEmpty(), 30000);
+    QVERIFY(m_dialog->editor()->instrumental() != songMusic);
+    QVERIFY(m_dialog->editor()->instrumental().startsWith(m_dialog->workFolder()));
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    QVERIFY(saved.instrumentalMethod.isEmpty());
+    QVERIFY(resolveSongPair(QFileInfo(projectPath).dir().filePath(saved.instrumentalFile)).pair.isValid());
+    QVERIFY(QDir(m_dialog->workFolder()).entryList({QStringLiteral("remake-*")}, QDir::Dirs).isEmpty());
+    // Started and left: the work goes, nothing is changed.
+    QVERIFY(m_dialog->editSong(projectPath));
+    emit m_dialog->editor()->remakeMusicRequested();
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QVERIFY(QDir(m_dialog->workFolder()).entryList({QStringLiteral("remake-*")}, QDir::Dirs).isEmpty());
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    QVERIFY(saved.instrumentalMethod.isEmpty());
 }
 
 QTEST_MAIN(TestSongMakerDialog)

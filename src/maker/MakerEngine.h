@@ -51,6 +51,12 @@ public:
     MakeJob(EngineSetup setup, QString source, QString workFolder, QObject* parent = nullptr);
     ~MakeJob() override;
 
+    // How the music without the voice is made: "difference" (the original
+    // minus the voice; the default) or "stems" (the model's own). musicOnly:
+    // only the music is made (nothing is listened to; for making the music
+    // of a song again). Before start().
+    void setInstrumentalMethod(const QString& method, bool musicOnly = false);
+
     void start();
     // Stops whatever is running (the current process is asked to end, then
     // ended); the job finishes as Cancelled. Nothing outside workFolder exists.
@@ -66,6 +72,8 @@ public:
 
     QString instrumentalMp3() const;
     QString vocalsWav() const;
+    QString voiceMp3() const;   // the voice alone, for listening (not when musicOnly)
+    QString levelJson() const;  // the music's level (SoundLevel), if it could be measured
     QString heardJson() const;
     // The beat and where the voice is (BeatTracker); may be missing if they
     // could not be found (the song is made without them).
@@ -84,13 +92,16 @@ private:
     void setStage(Stage stage);
     void setStageProgress(double fraction);
     void fail(const QString& why);
+    // partFrom/partSpan: the part of the stage this conversion is (a stage
+    // of two conversions carries on from the first instead of starting again).
     void runConversion(Stage stage, const QString& input, const QString& output, int target,
-                       void (MakeJob::*next)());
+                       void (MakeJob::*next)(), double partFrom = 0, double partSpan = 1);
     void read();
     void separate();
     void prepareListening();
     void listen();
     void encode();
+    void encodeVoice();
     void analyse();
     void finish();
     void startProcess(const QString& program, const QStringList& arguments);
@@ -100,9 +111,13 @@ private:
     EngineSetup m_setup;
     QString m_source;
     QString m_work;
+    QString m_method = QStringLiteral("difference");
+    bool m_musicOnly = false;
     Stage m_stage = Stage::Waiting;
     double m_progress = 0;
     double m_stageFraction = 0;
+    double m_partFrom = 0;
+    double m_partSpan = 1;
     QString m_message;
     qint64 m_durationMs = 0;
     QPointer<QProcess> m_process;

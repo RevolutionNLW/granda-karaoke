@@ -121,6 +121,13 @@ private:
     QMessageBox::StandardButton ask(const QString& text, QMessageBox::StandardButtons buttons);
     QString draftPath() const;
     void openEditor();
+    QString remakeRoot() const;
+    QString remakeFolder(const QString& method) const;
+    QString instrumentalFor(const QString& method) const;
+    QString currentInstrumental() const;
+    void remakeMusic();
+    void useMethod(const QString& method, const maker::SoundLevel& level);
+    void stopRemaking();
     void removeAutosave();
 
     Context m_context;
@@ -161,6 +168,14 @@ private:
     QString m_musicFile;
     QPointer<maker::MakeJob> m_job;
     QString m_jobFolder;
+    // The music without the voice: as the song has it, and made again the
+    // other way (stage F). Methods: "" (the original minus the voice) or
+    // "stems" (the model's own).
+    QString m_baseMethod;
+    QString m_baseInstrumental;
+    maker::SoundLevel m_baseLevel;
+    QString m_voicePath;
+    QPointer<maker::MakeJob> m_remakeJob;
     maker::KaraokeProject m_project;
     QString m_projectPath;  // the saved song being edited (empty for a new one)
     bool m_filling = false;

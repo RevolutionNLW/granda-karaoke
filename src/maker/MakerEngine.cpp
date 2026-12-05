@@ -2,6 +2,7 @@
 
 #include "maker/AudioConvert.h"
 #include "maker/BeatTracker.h"
+#include "maker/SoundLevel.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -177,6 +178,14 @@ int MakeJob::secondsLeft() const
 
 QString MakeJob::instrumentalMp3() const { return QDir(m_work).filePath(QStringLiteral("instrumental.mp3")); }
 QString MakeJob::vocalsWav() const { return QDir(m_work).filePath(QStringLiteral("sep/vocals.wav")); }
+QString MakeJob::voiceMp3() const { return QDir(m_work).filePath(QStringLiteral("voice.mp3")); }
+QString MakeJob::levelJson() const { return QDir(m_work).filePath(QStringLiteral("level.json")); }
+
+void MakeJob::setInstrumentalMethod(const QString& method, bool musicOnly)
+{
+    m_method = method == QLatin1String("stems") ? method : QStringLiteral("difference");
+    m_musicOnly = musicOnly;
+}
 QString MakeJob::heardJson() const { return QDir(m_work).filePath(QStringLiteral("heard.json")); }
 QString MakeJob::analysisJson() const { return QDir(m_work).filePath(QStringLiteral("analysis.json")); }
 
@@ -184,6 +193,8 @@ void MakeJob::setStage(Stage stage)
 {
     m_stage = stage;
     m_stageFraction = 0;
+    m_partFrom = 0;
+    m_partSpan = 1;
     m_stageClock.restart();
     double before = 0;
     for (const Stage s : kOrder) {
@@ -200,7 +211,7 @@ void MakeJob::setStage(Stage stage)
 
 void MakeJob::setStageProgress(double fraction)
 {
-    fraction = qBound(0.0, fraction, 1.0);
+    fraction = m_partFrom + qBound(0.0, fraction, 1.0) * m_partSpan;
     if (fraction < m_stageFraction)
         return;  // never backwards
     m_stageFraction = fraction;
@@ -257,9 +268,12 @@ void MakeJob::cancel()
 }
 
 void MakeJob::runConversion(Stage stage, const QString& input, const QString& output, int target,
-                            void (MakeJob::*next)())
+                            void (MakeJob::*next)(), double partFrom, double partSpan)
 {
-    setStage(stage);
+    if (partFrom <= 0 || stage != m_stage)
+        setStage(stage);
+    m_partFrom = partFrom;
+    m_partSpan = partSpan;
     const QPointer<MakeJob> self(this);
     const auto cancelled = m_cancelled;
     const bool measure = stage == Stage::Reading;
@@ -315,10 +329,14 @@ void MakeJob::read()
 void MakeJob::separate()
 {
     setStage(Stage::Separating);
-    startProcess(m_setup.python, {QStringLiteral("-I"), m_setup.separateScript, QStringLiteral("--mix"),
-                                  QDir(m_work).filePath(QStringLiteral("mix.wav")), QStringLiteral("--out"),
-                                  QDir(m_work).filePath(QStringLiteral("sep")), QStringLiteral("--model"),
-                                  m_setup.separationModel});
+    QStringList arguments = {QStringLiteral("-I"), m_setup.separateScript, QStringLiteral("--mix"),
+                             QDir(m_work).filePath(QStringLiteral("mix.wav")), QStringLiteral("--out"),
+                             QDir(m_work).filePath(QStringLiteral("sep")), QStringLiteral("--model"),
+                             m_setup.separationModel};
+    // (Only asked for when wanted: engines set up before it knew no other way.)
+    if (m_method == QLatin1String("stems"))
+        arguments << QStringLiteral("--instrumental") << m_method;
+    startProcess(m_setup.python, arguments);
 }
 
 void MakeJob::prepareListening()
@@ -354,8 +372,20 @@ void MakeJob::listen()
 void MakeJob::encode()
 {
     QFile::remove(QDir(m_work).filePath(QStringLiteral("vocals16k.wav")));
+    const bool voiceToo = !m_musicOnly && QFileInfo::exists(vocalsWav());
     runConversion(Stage::Encoding, QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav")), instrumentalMp3(),
-                  int(AudioTarget::Mp3), &MakeJob::analyse);
+                  int(AudioTarget::Mp3), &MakeJob::encodeVoice, 0, voiceToo ? 0.6 : 1);
+}
+
+void MakeJob::encodeVoice()
+{
+    // The voice alone, to listen to when checking (encoded like the music,
+    // so it plays as early or late as the music does).
+    if (m_musicOnly || !QFileInfo::exists(vocalsWav())) {
+        analyse();
+        return;
+    }
+    runConversion(Stage::Encoding, vocalsWav(), voiceMp3(), int(AudioTarget::Mp3), &MakeJob::analyse, 0.6, 0.4);
 }
 
 void MakeJob::analyse()
@@ -365,9 +395,14 @@ void MakeJob::analyse()
     const QString instrumental = QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav"));
     const QString vocals = vocalsWav();
     const QString output = analysisJson();
+    const QString levelOutput = levelJson();
     const auto cancelled = m_cancelled;
-    QThread* thread = QThread::create([self, cancelled, instrumental, vocals, output] {
+    QThread* thread = QThread::create([self, cancelled, instrumental, vocals, output, levelOutput] {
         QString error;
+        // How loud the music is, and whether it is clipped.
+        SoundLevel level;
+        if (measureLevel(instrumental, &level, &error, [cancelled] { return cancelled->load(); }))
+            writeLevelFile(level, levelOutput);
         const bool ok = analyseSongFiles(instrumental, QFileInfo::exists(vocals) ? vocals : QString(), output, &error,
                                          [cancelled] { return cancelled->load(); });
         QMetaObject::invokeMethod(qApp, [self, ok, error] {
@@ -472,11 +507,19 @@ void MakeJob::onProcessFinished(int exitCode, QProcess::ExitStatus status)
     if (m_stage == Stage::Separating) {
         if (!ok || !m_processDone || !QFileInfo::exists(vocalsWav())
             || !QFileInfo::exists(QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav")))) {
+            if (m_method == QLatin1String("stems") && (m_stderrTail.contains("unrecognized arguments")
+                                                      || m_stderrTail.contains("--instrumental"))) {
+                fail(QStringLiteral("the Song Maker engine needs setting up again to make the music the other way"));
+                return;
+            }
             fail(m_processError.isEmpty() ? QStringLiteral("separating the voice stopped unexpectedly")
                                           : m_processError);
             return;
         }
-        prepareListening();
+        if (m_musicOnly)
+            encode();
+        else
+            prepareListening();
     } else if (m_stage == Stage::Listening) {
         if (!ok || !QFileInfo::exists(heardJson())) {
             fail(QStringLiteral("listening to the words stopped unexpectedly"));

@@ -14,6 +14,10 @@
 #include "maker/KaraokeExport.h"
 #include "maker/SongLyrics.h"
 #include "maker/SongSaver.h"
+#include <cmath>
+#include <QJsonObject>
+#include "maker/ReviewFlags.h"
+#include "maker/SoundLevel.h"
 #include "maker/PlaybackLyrics.h"
 #include "lyrics/ModernLyrics.h"
 
@@ -119,6 +123,9 @@ private slots:
     void addingModernLyricsNeverEndangersThePair();
     void lastWordsGetTheWholeOffset();
     void aNewSongsLyricsStartFromItsBeginning();
+    void theVoiceAndMusicMadeAgainGoWithTheSong();
+    void soundLevelIsMeasured();
+    void handWorkSurvivesSavingAndReopening();
 };
 
 namespace {
@@ -853,6 +860,186 @@ void TestSongMakerExport::aNewSongsLyricsStartFromItsBeginning()
     QCOMPARE(view.positionMs(), qint64(0));
     view.setModernLyrics(nullptr);
     QCOMPARE(view.positionMs(), qint64(0));
+}
+
+void TestSongMakerExport::theVoiceAndMusicMadeAgainGoWithTheSong()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    QTemporaryDir drive;
+    const auto first = makeSong(work.filePath(QStringLiteral("first")), QStringLiteral("Morning Lane"),
+                                QStringLiteral("Test Singers"), 6);
+    const auto again = makeSong(work.filePath(QStringLiteral("again")), QStringLiteral("Other"), QStringLiteral("Way"), 5);
+    const auto voice = makeSong(work.filePath(QStringLiteral("voice")), QStringLiteral("Voice"), QStringLiteral("Only"), 5);
+    const QByteArray againBefore = readAll(again.mp3Path);
+    const QString songs = data.filePath(QStringLiteral("My Karaoke Songs"));
+    KaraokeProject project;
+    project.lyrics.title = first.title;
+    project.lyrics.artist = first.artist;
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("a little tune"));
+    project.lyrics.lines[0].startMs = 1000;
+    project.lyrics.lines[0].endMs = 2000;
+    SavedSong saved;
+    QString error;
+    QVERIFY2(saveNewSong(project, first.mp3Path, songs, &saved, &error, voice.mp3Path), qPrintable(error));
+    const QDir folder(saved.folder);
+    const QString voiceFile = QStringLiteral("Test Singers - Morning Lane.voice.mp3");
+    QCOMPARE(readAll(folder.filePath(voiceFile)), readAll(voice.mp3Path));
+    KaraokeProject loaded;
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    QCOMPARE(loaded.voiceFile, voiceFile);
+    // The voice is not a song of its own in the library, and is never exported.
+    const QList<LibrarySong> library = scanLibrary(songs, data.filePath(QStringLiteral("library.sqlite")));
+    QCOMPARE(library.size(), 1);
+    const QString modern = folder.filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"));
+    QCOMPARE(exportSongs({ExportSong{saved.mp3Path, saved.cdgPath, first.title, first.artist, modern}}, drive.path())
+                 .value(0)
+                 .status,
+             ExportOutcome::Status::Written);
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files).size(), 3);
+    QVERIFY(!QDir(drive.path()).entryList(QDir::Files).join(QLatin1Char('|')).contains(QStringLiteral("voice")));
+    // Changing the song keeps its voice.
+    loaded.lyrics.lines[0].startMs = 1200;
+    QVERIFY2(updateSavedSong(loaded, saved.projectPath, &error), qPrintable(error));
+    QCOMPARE(readAll(folder.filePath(voiceFile)), readAll(voice.mp3Path));
+    // Music made again replaces the song's own; the lyrics are made for it
+    // (the player accepts them), the voice stays, the new music's file is
+    // only read.
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    loaded.instrumentalMethod = QStringLiteral("stems");
+    QVERIFY2(updateSavedSong(loaded, saved.projectPath, &error, again.mp3Path), qPrintable(error));
+    QCOMPARE(mp3Audio(readAll(saved.mp3Path)), mp3Audio(againBefore));
+    QCOMPARE(readAll(again.mp3Path), againBefore);
+    lyrics::ModernLyrics shown;
+    QString why;
+    QVERIFY2(lyrics::loadFor(saved.mp3Path, &shown, &why), qPrintable(why));
+    QCOMPARE(readId3Tags(saved.mp3Path).title, first.title);
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    QCOMPARE(loaded.instrumentalMethod, QStringLiteral("stems"));
+    QCOMPARE(loaded.lyrics.lines[0].startMs, qint64(1200));
+    QCOMPARE(readAll(folder.filePath(voiceFile)), readAll(voice.mp3Path));
+    QVERIFY(resolveSongPair(saved.mp3Path).pair.isValid());
+}
+
+void TestSongMakerExport::soundLevelIsMeasured()
+{
+    QTemporaryDir work;
+    // 16-bit stereo WAVs: a clean tone at half scale, the same tone pushed
+    // past full scale (clipped flat), and a very quiet one.
+    const auto wav = [&](const QString& name, double gain, int channels = 2) {
+        const int rate = 44100;
+        const int frames = rate * 2;
+        QByteArray pcm;
+        pcm.reserve(frames * channels * 2);
+        for (int f = 0; f < frames; ++f) {
+            const double v = gain * std::sin(2 * M_PI * 220 * f / rate);
+            const qint16 s = qint16(std::clamp(std::lround(v * 32767), -32768L, 32767L));
+            for (int c = 0; c < channels; ++c)
+                pcm.append(reinterpret_cast<const char*>(&s), 2);
+        }
+        QByteArray file("RIFF");
+        const auto u32 = [](quint32 v) { return QByteArray(reinterpret_cast<const char*>(&v), 4); };
+        const auto u16 = [](quint16 v) { return QByteArray(reinterpret_cast<const char*>(&v), 2); };
+        file += u32(quint32(36 + pcm.size())) + "WAVE" + "fmt " + u32(16) + u16(1) + u16(quint16(channels))
+                + u32(rate) + u32(quint32(rate * channels * 2)) + u16(quint16(channels * 2)) + u16(16) + "data"
+                + u32(quint32(pcm.size())) + pcm;
+        const QString path = work.filePath(name);
+        testmedia::writeFile(path, file);
+        return path;
+    };
+    SoundLevel level;
+    QString error;
+    QVERIFY2(measureLevel(wav(QStringLiteral("clean.wav"), 0.5), &level, &error), qPrintable(error));
+    QVERIFY(level.measured);
+    QVERIFY(qAbs(level.peakDb - -6.02) < 0.1);
+    QVERIFY(qAbs(level.loudnessDb - -9.03) < 0.1);  // a sine's RMS is 3 dB under its peak
+    QCOMPARE(level.clips, 0);
+    QVERIFY2(measureLevel(wav(QStringLiteral("clipped.wav"), 1.5), &level, &error), qPrintable(error));
+    QVERIFY(level.peakDb > -0.01);
+    // Flattened every half cycle for two seconds: one long clipped place.
+    QCOMPARE(level.clips, 1);
+    QVERIFY(level.clippedMs > 100);
+    QVERIFY(measureLevel(wav(QStringLiteral("quiet.wav"), 0.01, 1), &level, &error));
+    QVERIFY(level.loudnessDb < kQuietDb);
+    QCOMPARE(level.clips, 0);
+    // Kept with the song; damaged values are not believed.
+    QCOMPARE(levelFromJson(levelToJson(level)).clips, level.clips);
+    QVERIFY(qAbs(levelFromJson(levelToJson(level)).loudnessDb - level.loudnessDb) < 0.01);
+    QJsonObject bad = levelToJson(level);
+    bad.insert(QStringLiteral("peakDb"), 12);
+    QVERIFY(!levelFromJson(bad).measured);
+    QVERIFY(!levelFromJson({}).measured);
+    // Not a WAV, or a damaged one: refused cheaply.
+    testmedia::writeFile(work.filePath(QStringLiteral("bad.wav")), QByteArray("RIFF\x10\0\0\0WAVEfmt \xff\xff\xff\x7f", 24));
+    QVERIFY(!measureLevel(work.filePath(QStringLiteral("bad.wav")), &level, &error));
+    QVERIFY(!level.measured);
+    QVERIFY(!measureLevel(work.filePath(QStringLiteral("missing.wav")), &level, &error));
+    // A clipped song is worth checking; a clean one is not.
+    KaraokeProject project;
+    project.lyrics.durationMs = 2000;
+    QVERIFY(measureLevel(wav(QStringLiteral("clipped.wav"), 1.5), &project.level, &error));
+    auto flags = reviewFlags(project);
+    QVERIFY(std::any_of(flags.begin(), flags.end(), [](const ReviewFlag& f) { return f.kind == FlagKind::Sound; }));
+    QVERIFY(measureLevel(wav(QStringLiteral("clean.wav"), 0.5), &project.level, &error));
+    flags = reviewFlags(project);
+    QVERIFY(std::none_of(flags.begin(), flags.end(), [](const ReviewFlag& f) { return f.kind == FlagKind::Sound; }));
+}
+
+void TestSongMakerExport::handWorkSurvivesSavingAndReopening()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
+                               QStringLiteral("Test Singers"), 6);
+    const QByteArray sourceBefore = readAll(song.mp3Path);
+    KaraokeProject project;
+    project.lyrics.title = song.title;
+    project.lyrics.artist = song.artist;
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("[Verse]\na little tune\nfor testing"));
+    project.lyrics.lines[0].startMs = 1000;
+    project.lyrics.lines[0].endMs = 2500;
+    project.lyrics.lines[1].startMs = 3000;
+    project.lyrics.lines[1].endMs = 4500;
+    project.lyrics.lines[1].manual = true;
+    project.timing = steadyGrid(120, 0, 6000, Meter{3, 4});
+    QString why;
+    QVERIFY(setBeatTime(project.timing, 4, 2050, &why));
+    project.timing.meterManual = true;
+    project.countIns = {CountIn{3000, 3, true, true}};
+    project.sections = {SongSection{QStringLiteral("instrumental"), QStringLiteral("Solo"), 4600, 5900, true}};
+    project.checked = {QStringLiteral("beat")};
+    project.heard = {{QStringLiteral("a"), 1000, 1200, 0.9}};
+    updateAutomaticTiming(project);
+    QString error;
+    QVERIFY(completeTimes(project.lyrics, &error));  // (saving gives each word its time)
+    SavedSong saved;
+    QVERIFY2(saveNewSong(project, song.mp3Path, data.filePath(QStringLiteral("songs")), &saved, &error), qPrintable(error));
+    const auto same = [](KaraokeProject a, KaraokeProject b) {
+        a.modified = b.modified = {};
+        a.created = b.created = {};
+        a.instrumentalFile = b.instrumentalFile;
+        a.lyricsFile = b.lyricsFile;
+        return projectToJson(a) == projectToJson(b);
+    };
+    KaraokeProject reopened;
+    QVERIFY(loadProject(saved.projectPath, &reopened, &error));
+    QVERIFY(same(reopened, project));
+    QCOMPARE(reopened.lyrics.lines[0].section, QStringLiteral("Verse"));
+    QVERIFY(reopened.lyrics.lines[1].manual);
+    QVERIFY(reopened.timing.meterManual);
+    QVERIFY(std::any_of(reopened.timing.anchors.begin(), reopened.timing.anchors.end(),
+                        [](const BeatAnchor& a) { return a.manual && a.beat == 4 && a.ms == 2050; }));
+    QCOMPARE(reopened.countIns.size(), 2);  // the hand-made one, and the first line's
+    QVERIFY(std::any_of(reopened.countIns.begin(), reopened.countIns.end(),
+                        [](const CountIn& c) { return c.manual && c.entranceMs == 3000 && c.dots == 3; }));
+    // Saved again unchanged: still the same.
+    QVERIFY2(updateSavedSong(reopened, saved.projectPath, &error), qPrintable(error));
+    KaraokeProject again;
+    QVERIFY(loadProject(saved.projectPath, &again, &error));
+    QVERIFY(same(again, project));
+    QCOMPARE(readAll(song.mp3Path), sourceBefore);  // the music it was made from: only read
 }
 
 QTEST_MAIN(TestSongMakerExport)

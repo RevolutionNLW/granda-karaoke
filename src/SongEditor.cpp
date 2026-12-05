@@ -213,6 +213,11 @@ SongEditor::SongEditor(QWidget* parent)
     auto* againMenu = new QMenu(m_again);
     againMenu->addAction(tr("Time the Words Again"), this, &SongEditor::timeWordsAgain);
     againMenu->addAction(tr("Find the Beat Again"), this, &SongEditor::findTheBeatAgain);
+    againMenu->addSeparator();
+    againMenu->addAction(tr("Make the Music Again (the Other Way)"), this, [this] {
+        if (m_project)
+            emit remakeMusicRequested();
+    });
     m_again->setMenu(againMenu);
     checkRow->addWidget(m_checkLabel, 1);
     checkRow->addWidget(m_nextCheck);
@@ -591,18 +596,22 @@ QSize SongEditor::sizeHint() const
     return {std::max(least.width(), theme::px(800)), least.height()};
 }
 
-void SongEditor::open(KaraokeProject* project, const QString& instrumentalMp3, const QString& originalPath)
+void SongEditor::open(KaraokeProject* project, const QString& instrumentalMp3, const QString& originalPath,
+                      const QString& voiceMp3)
 {
     close();
     m_project = project;
     m_instrumental = instrumentalMp3;
     m_original = originalPath;
+    m_voice = voiceMp3;
     m_stop = std::make_shared<std::atomic_bool>(false);
     m_recording->clear();
     if (QFileInfo::exists(instrumentalMp3))
         m_recording->addItem(tr("Music without the voice"), instrumentalMp3);
     if (!originalPath.isEmpty() && QFileInfo::exists(originalPath))
         m_recording->addItem(tr("Original recording"), originalPath);
+    if (!voiceMp3.isEmpty() && QFileInfo::exists(voiceMp3))
+        m_recording->addItem(tr("The voice alone"), voiceMp3);
     m_timeline->setProject(m_project);
     // Half a minute at a time (close enough to see the words), or the whole
     // of a shorter song.
@@ -610,6 +619,21 @@ void SongEditor::open(KaraokeProject* project, const QString& instrumentalMp3, c
     m_line = -1;
     showProject();
     loadRecording();
+}
+
+void SongEditor::setInstrumental(const QString& instrumentalMp3)
+{
+    if (!m_project || instrumentalMp3 == m_instrumental)
+        return;
+    const int index = m_recording->findData(m_instrumental);
+    m_waveforms.remove(m_instrumental);
+    m_instrumental = instrumentalMp3;
+    if (index >= 0) {
+        m_recording->setItemData(index, instrumentalMp3);
+        if (index == m_recording->currentIndex())
+            loadRecording();
+    }
+    updateButtons();
 }
 
 void SongEditor::close()
@@ -1306,7 +1330,9 @@ void SongEditor::loadRecording()
         return;
     }
     const QString path = m_recording->currentData().toString();
-    const qint64 offset = path == m_instrumental ? kMp3LyricsOffsetMs : 0;
+    // The Song Maker's own MP3s (the music, the voice) come that much late;
+    // the original recording does not.
+    const qint64 offset = path == m_original ? 0 : kMp3LyricsOffsetMs;
     const bool playing = m_audio->isPlaying();
     const qint64 at = m_audio->isLoaded() ? m_audio->positionMs() : 0;
     const bool looping = m_audio->looping();
@@ -1332,7 +1358,9 @@ void SongEditor::loadWaveform()
         m_timeline->setWaveform(known);
         return;
     }
-    const qint64 offset = path == m_instrumental ? kMp3LyricsOffsetMs : 0;
+    // The Song Maker's own MP3s (the music, the voice) come that much late;
+    // the original recording does not.
+    const qint64 offset = path == m_original ? 0 : kMp3LyricsOffsetMs;
     const QPointer<SongEditor> self(this);
     const auto stop = m_stop;
     runInBackground([self, path, offset, stop] {

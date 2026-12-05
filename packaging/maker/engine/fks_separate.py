@@ -7,14 +7,22 @@ GPU when available, and writes:
 
     <out>/vocals.wav        the separated vocal
     <out>/instrumental.wav  the original minus that vocal (best measured
-                            instrumental quality; see the design document)
+                            instrumental quality; see the design document),
+                            or with --instrumental stems the model's own
+                            instrumental (its other parts added up): the
+                            other way to try when the first sounds wrong
+
+Neither is ever clipped: a part that would go past full scale is made
+quieter as a whole (reported as "gain").
 
 Progress and the result are JSON lines on stdout:
     {"progress": 0.42}
-    {"done": true, "device": "mps", "seconds": 48.1}
+    {"done": true, "device": "mps", "seconds": 48.1, "instrumental": "difference",
+     "gain": {"vocals": 1.0, "instrumental": 0.93}}
     {"error": "plain words"}
 
     fks_separate.py --mix mix.wav --out <dir> [--model htdemucs_ft] [--device auto|mps|cpu]
+                    [--instrumental difference|stems]
 
 Only the given files are read and written. Model weights come from the
 demucs package's own verified download (Meta's server, checksummed) into
@@ -36,6 +44,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--model", default="htdemucs_ft")
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--instrumental", default="difference", choices=["difference", "stems"])
     args = parser.parse_args()
 
     started = time.monotonic()
@@ -97,16 +106,27 @@ def main():
         say(error=f"the separation failed ({error})")
         return 4
     sources = sources * std + mean
-    vocals = sources[model.sources.index("vocals")].cpu().numpy().T
-    instrumental = mix - vocals[: len(mix)]
+    vocal_index = model.sources.index("vocals")
+    vocals = sources[vocal_index].cpu().numpy().T
+    if args.instrumental == "stems":
+        others = [i for i in range(len(model.sources)) if i != vocal_index]
+        instrumental = sum(sources[i] for i in others).cpu().numpy().T[: len(mix)]
+    else:
+        instrumental = mix - vocals[: len(mix)]
 
     import os
     os.makedirs(args.out, exist_ok=True)
+    gains = {}
     for name, data in (("vocals", vocals), ("instrumental", instrumental)):
+        # Quieter as a whole rather than clipped (distorted) where it peaks.
+        peak = float(np.max(np.abs(data))) if data.size else 0.0
+        gain = 0.98 / peak if peak > 0.98 else 1.0
+        gains[name] = round(gain, 4)
         partial = os.path.join(args.out, f"{name}.wav.partial")
-        sf.write(partial, np.clip(data, -1.0, 1.0), rate, subtype="PCM_16", format="WAV")
+        sf.write(partial, np.clip(data * gain, -1.0, 1.0), rate, subtype="PCM_16", format="WAV")
         os.replace(partial, os.path.join(args.out, f"{name}.wav"))
-    say(done=True, device=device, model=args.model, seconds=round(time.monotonic() - started, 1))
+    say(done=True, device=device, model=args.model, seconds=round(time.monotonic() - started, 1),
+        instrumental=args.instrumental, gain=gains)
     return 0
 
 

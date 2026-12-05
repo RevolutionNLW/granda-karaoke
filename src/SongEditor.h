@@ -53,8 +53,14 @@ public:
     // Opens a project for editing (not owned: it must stay until close()).
     // instrumentalMp3: the music the song is made with (its audio comes
     // kMp3LyricsOffsetMs later than song time); originalPath: the original
-    // recording (may be gone).
-    void open(maker::KaraokeProject* project, const QString& instrumentalMp3, const QString& originalPath);
+    // recording (may be gone); voiceMp3: the voice alone (may be missing; it
+    // comes as late as the instrumental).
+    void open(maker::KaraokeProject* project, const QString& instrumentalMp3, const QString& originalPath,
+              const QString& voiceMp3 = {});
+    // The music without the voice was made again (or put back): listened to
+    // from now on.
+    void setInstrumental(const QString& instrumentalMp3);
+    QString instrumental() const { return m_instrumental; }
     // Stops the music and forgets the project (and what can be undone).
     void close();
     bool isOpen() const { return m_project != nullptr; }
@@ -130,6 +136,9 @@ signals:
     void edited();              // the project changed (an edit, undo or redo)
     void lineChosen(int line);  // chosen here (timeline, a new or split line)
     void message(const QString& text, bool problem);
+    // "Make the Music Again": the window makes it (from the original) and
+    // gives it back with setInstrumental().
+    void remakeMusicRequested();
 
 private:
     friend class SnapshotCommand;
@@ -156,6 +165,7 @@ private:
     maker::KaraokeProject* m_project = nullptr;
     QString m_instrumental;
     QString m_original;
+    QString m_voice;
     int m_line = -1;
     bool m_selecting = false;
 

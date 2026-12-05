@@ -4,6 +4,7 @@
 #include "maker/LyricsAlignment.h"
 #include "maker/BeatTracker.h"
 #include "maker/MakerEngine.h"
+#include "maker/SoundLevel.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -89,6 +90,7 @@ private slots:
     void cancelWhileSeparating();
     void cancelWhileListening();
     void listeningProblemIsReported();
+    void theMusicIsMadeAgainOnItsOwn();
 
 private:
     QTemporaryDir m_dir;
@@ -140,6 +142,11 @@ void TestSongMakerEngine::aSongIsMadeStageByStage()
     QVERIFY(qAbs(job.durationMs() - 4000) < 200);
     QVERIFY(readAll(job.instrumentalMp3()).size() > 10000);
     QVERIFY(QFile::exists(job.vocalsWav()));
+    // The voice alone, to listen to, and how loud the music is.
+    QVERIFY(readAll(job.voiceMp3()).size() > 10000);
+    const SoundLevel level = readLevelFile(job.levelJson());
+    QVERIFY(level.measured);
+    QVERIFY(level.peakDb <= 0 && level.peakDb > -40);
     // The beat was looked for (what was found depends on the fake music).
     QFile analysis(job.analysisJson());
     QVERIFY(analysis.open(QIODevice::ReadOnly));
@@ -214,6 +221,22 @@ void TestSongMakerEngine::listeningProblemIsReported()
     const Run run = runJob(job);
     QCOMPARE(run.stage, MakeJob::Stage::Failed);
     QVERIFY(job.message().contains(QStringLiteral("listening")));
+}
+
+void TestSongMakerEngine::theMusicIsMadeAgainOnItsOwn()
+{
+    // Only the music, the other way: nothing is listened to.
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    job.setInstrumentalMethod(QStringLiteral("stems"), true);
+    const Run run = runJob(job, {});
+    QCOMPARE(run.stage, MakeJob::Stage::Done);
+    QVERIFY(!run.stages.contains(QStringLiteral("Listening to the words")));
+    QCOMPARE(run.progress.last(), 1.0);
+    QVERIFY(readAll(job.instrumentalMp3()).size() > 10000);
+    QVERIFY(!QFile::exists(job.heardJson()));
+    QVERIFY(!QFile::exists(job.voiceMp3()));
+    QVERIFY(readLevelFile(job.levelJson()).measured);
 }
 
 QTEST_GUILESS_MAIN(TestSongMakerEngine)

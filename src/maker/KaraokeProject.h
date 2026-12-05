@@ -2,6 +2,7 @@
 
 #include "maker/LyricsAlignment.h"
 #include "maker/MusicalTiming.h"
+#include "maker/SoundLevel.h"
 #include "maker/SongLyrics.h"
 
 #include <QByteArray>
@@ -26,6 +27,11 @@ struct KaraokeProject {
     qint64 sourceSize = 0;
     QByteArray sourceSha256;    // of the original file, to recognise it again
     QString instrumentalFile;   // the MP3 next to the project
+    // How the music without the voice was made: "difference" (the original
+    // minus the voice; also when empty) or "stems" (the model's own).
+    QString instrumentalMethod;
+    QString voiceFile;          // the voice alone (MP3, for listening; may be missing)
+    SoundLevel level;           // of the music without the voice
     QString lyricsFile;         // the CD+G next to the project
     QString separationModel;    // e.g. "htdemucs_ft (vocals); instrumental = original - vocals"
     QString transcriptionModel; // e.g. "whisper large-v3 q5_0", or "typed by the user"

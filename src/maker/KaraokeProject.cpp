@@ -174,6 +174,9 @@ QByteArray projectToJson(const KaraokeProject& project)
                                                {QStringLiteral("size"), project.sourceSize},
                                                {QStringLiteral("sha256"), QString::fromLatin1(project.sourceSha256.toHex())}}},
         {QStringLiteral("instrumentalFile"), project.instrumentalFile},
+        {QStringLiteral("instrumentalMethod"), project.instrumentalMethod},
+        {QStringLiteral("voiceFile"), project.voiceFile},
+        {QStringLiteral("level"), levelToJson(project.level)},
         {QStringLiteral("lyricsFile"), project.lyricsFile},
         {QStringLiteral("separationModel"), project.separationModel},
         {QStringLiteral("transcriptionModel"), project.transcriptionModel},
@@ -224,6 +227,13 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
     p.sourceSize = source.value(QStringLiteral("size")).toInteger(0);
     p.sourceSha256 = QByteArray::fromHex(source.value(QStringLiteral("sha256")).toString().toLatin1());
     p.instrumentalFile = root.value(QStringLiteral("instrumentalFile")).toString();
+    p.instrumentalMethod = root.value(QStringLiteral("instrumentalMethod")).toString();
+    if (p.instrumentalMethod != QLatin1String("stems"))
+        p.instrumentalMethod.clear();
+    p.voiceFile = root.value(QStringLiteral("voiceFile")).toString();
+    if (p.voiceFile.contains(QLatin1Char('/')) || p.voiceFile.contains(QLatin1Char('\\')) || p.voiceFile.startsWith(QLatin1Char('.')))
+        p.voiceFile.clear();  // only ever a file beside the project
+    p.level = levelFromJson(root.value(QStringLiteral("level")).toObject());
     p.lyricsFile = root.value(QStringLiteral("lyricsFile")).toString();
     p.separationModel = root.value(QStringLiteral("separationModel")).toString();
     p.transcriptionModel = root.value(QStringLiteral("transcriptionModel")).toString();

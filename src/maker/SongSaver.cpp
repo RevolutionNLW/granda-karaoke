@@ -33,7 +33,7 @@ QByteArray readAll(const QString& path)
 // them: MP3, CD+G, modern lyrics and project. `audio` is the MPEG audio
 // without tags.
 bool writeSongFiles(KaraokeProject& project, const QByteArray& audio, const QString& folder, const QString& base,
-                    QString* error)
+                    QString* error, const QByteArray& voice)
 {
     const auto fail = [error](const QString& why) {
         if (error)
@@ -50,6 +50,9 @@ bool writeSongFiles(KaraokeProject& project, const QByteArray& audio, const QStr
     const QByteArray modern = lyrics::serialize(modernLyricsFor(
         project, QCryptographicHash::hash(audio, QCryptographicHash::Sha256), project.instrumentalFile));
     const QString projectPath = dir.filePath(base + QStringLiteral(".fksproj"));
+    project.voiceFile = voice.isEmpty() ? QString() : base + QStringLiteral(".voice.mp3");
+    if (!voice.isEmpty() && !writeFile(dir.filePath(project.voiceFile), voice))
+        return fail(QStringLiteral("the song could not be written (is the disk full?)"));
     if (!writeFile(dir.filePath(project.instrumentalFile), mp3) || !writeFile(dir.filePath(project.lyricsFile), cdg)
         || !writeFile(dir.filePath(modernFile), modern) || !saveProject(project, projectPath, nullptr))
         return fail(QStringLiteral("the song could not be written (is the disk full?)"));
@@ -132,7 +135,7 @@ QStringList savedSongProjects(const QString& songsFolder)
 }
 
 bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const QString& songsFolder, SavedSong* saved,
-                 QString* error)
+                 QString* error, const QString& voiceMp3)
 {
     const auto fail = [error](const QString& why) {
         if (error)
@@ -163,7 +166,8 @@ bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const Q
     if (!project.created.isValid())
         project.created = QDateTime::currentDateTimeUtc();
     project.modified = QDateTime::currentDateTimeUtc();
-    if (!writeSongFiles(project, audio, staging.path(), name, error))
+    const QByteArray voice = voiceMp3.isEmpty() ? QByteArray() : readAll(voiceMp3);
+    if (!writeSongFiles(project, audio, staging.path(), name, error, voice))
         return false;
     if (!QDir().rename(staging.path(), dir.filePath(name)))
         return fail(QStringLiteral("the song could not be given its name"));
@@ -178,7 +182,8 @@ bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const Q
     return true;
 }
 
-bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString* error)
+bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString* error,
+                     const QString& newInstrumentalMp3)
 {
     const auto fail = [error](const QString& why) {
         if (error)
@@ -193,9 +198,14 @@ bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString
     QDir parent = song;
     if (!parent.cdUp())
         return fail(QStringLiteral("the song's folder cannot be found"));
-    const QByteArray audio = mp3Audio(readAll(song.filePath(project.instrumentalFile)));
+    const QByteArray audio = mp3Audio(readAll(newInstrumentalMp3.isEmpty() ? song.filePath(project.instrumentalFile)
+                                                                             : newInstrumentalMp3));
     if (audio.isEmpty())
         return fail(QStringLiteral("the song's music file is missing"));
+    // The voice alone goes with it, if the song has it (only ever beside it).
+    QByteArray voice;
+    if (!project.voiceFile.isEmpty() && !project.voiceFile.contains(QLatin1Char('/')))
+        voice = readAll(song.filePath(project.voiceFile));
     const QString tx = transactions(parent.path());
     QDir().mkpath(QDir(tx).filePath(QStringLiteral("previous")));
     QTemporaryDir staging(QDir(tx).filePath(QStringLiteral("saving-XXXXXX")));
@@ -203,7 +213,7 @@ bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString
         return fail(QStringLiteral("there is no room to save the song"));
     project.modified = QDateTime::currentDateTimeUtc();
     // The file names stay as they were (the folder keeps its name too).
-    if (!writeSongFiles(project, audio, staging.path(), info.completeBaseName(), error))
+    if (!writeSongFiles(project, audio, staging.path(), info.completeBaseName(), error, voice))
         return false;
     const QString previous = QDir(tx).filePath(QStringLiteral("previous/") + name);
     QDir(previous).removeRecursively();

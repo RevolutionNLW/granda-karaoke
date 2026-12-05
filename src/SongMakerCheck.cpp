@@ -188,7 +188,8 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
     // Save, and read it back as the window would after a restart.
     maker::SavedSong saved;
     const QString songs = QDir(dataFolder).filePath(QStringLiteral("My Karaoke Songs"));
-    const bool savedOk = maker::saveNewSong(project, job.instrumentalMp3(), songs, &saved, &error);
+    project.level = maker::readLevelFile(job.levelJson());
+    const bool savedOk = maker::saveNewSong(project, job.instrumentalMp3(), songs, &saved, &error, job.voiceMp3());
     report.check(savedOk, QStringLiteral("Song saved with its project"), savedOk ? saved.folder : error);
     if (!savedOk)
         return 1;

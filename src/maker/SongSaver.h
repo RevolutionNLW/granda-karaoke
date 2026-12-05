@@ -10,7 +10,11 @@
 //
 //   My Karaoke Songs/<Artist - Title>/<Artist - Title>.mp3   (instrumental, ID3 tags)
 //                                    /<Artist - Title>.cdg   (lyrics)
+//                                    /<Artist - Title>.fkslyrics (modern lyrics)
 //                                    /<Artist - Title>.fksproj (the editable project)
+//                                    /<Artist - Title>.voice.mp3 (the voice alone, to
+//                                     listen to when checking; never exported, and
+//                                     not a song: it has no CD+G)
 //
 // The three files always belong together: a song folder is built completely
 // in the program's own hidden folder "My Karaoke Songs/.fks-maker" (song
@@ -29,12 +33,16 @@ struct SavedSong {
 
 // Every lyric line must be timed. The instrumental MP3 is copied with title
 // and artist tags; the CD+G is written from the project's lyrics.
+// voiceMp3: the voice alone (optional).
 bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const QString& songsFolder,
-                 SavedSong* saved, QString* error);
+                 SavedSong* saved, QString* error, const QString& voiceMp3 = {});
 
 // After editing a saved song (its project file): the whole song folder is
 // written again (CD+G, MP3 tags, project) and swapped in for the old one.
-bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString* error);
+// newInstrumentalMp3: music made again, to use instead of the song's own
+// (optional); the voice alone is kept as it is.
+bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString* error,
+                     const QString& newInstrumentalMp3 = {});
 
 // Puts right what an interrupted save left (an old version moved aside but
 // not replaced is put back; unfinished staging goes). Returns, in plain

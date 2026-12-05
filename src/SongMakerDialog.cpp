@@ -13,6 +13,7 @@
 #include "maker/BeatTracker.h"
 #include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
+#include "maker/SoundLevel.h"
 #include "ui/Theme.h"
 
 #include <QButtonGroup>
@@ -145,6 +146,7 @@ SongMakerDialog::~SongMakerDialog()
 {
     if (m_job)
         m_job->cancel();
+    stopRemaking();
     // The editor's history goes with the window: that is not "undone back to
     // what was saved" (the kept copy of unsaved changes stays).
     if (m_editor) {
@@ -176,6 +178,11 @@ void SongMakerDialog::showPage(Page page)
     if (page != Page::Review && m_editor && m_editor->isOpen()) {
         m_autosave->stop();
         m_editor->close();  // the music stops; what can be undone is forgotten
+        // Music made again for a saved song and not saved is not wanted (a
+        // new song keeps it with its unfinished work).
+        stopRemaking();
+        if (m_jobFolder.isEmpty() && !m_projectPath.isEmpty())
+            QDir(remakeRoot()).removeRecursively();
     }
     m_pages->setCurrentIndex(int(page));
     if (page == Page::Songs)
@@ -388,6 +395,8 @@ bool SongMakerDialog::editSong(const QString& projectPath)
     m_project = project;
     m_dirty = false;
     m_recovered = false;
+    m_baseMethod = project.instrumentalMethod;
+    m_baseLevel = project.level;
     if (QFileInfo(projectPath).fileName() == QLatin1String("draft.fksproj")) {
         // An unfinished song: carried on where it was left.
         m_jobFolder = QFileInfo(projectPath).absolutePath();
@@ -709,6 +718,7 @@ void SongMakerDialog::onJobFinished()
     // The beat (and where the voice is), found after the music was saved:
     // count-ins and instrumental breaks follow from it and the lyrics.
     readAnalysisFile(job->analysisJson(), &m_project.timing, &m_project.voiceHeard);
+    m_project.level = readLevelFile(job->levelJson());
     updateAutomaticTiming(m_project);
     job->deleteLater();
     m_projectPath.clear();
@@ -751,9 +761,12 @@ QWidget* SongMakerDialog::buildReviewPage()
     m_autosave->setInterval(2000);
     connect(m_autosave, &QTimer::timeout, this, &SongMakerDialog::autosaveNow);
     connect(m_editor, &SongEditor::edited, this, [this] {
+        // The music follows the project (made again, or undone back).
+        m_editor->setInstrumental(currentInstrumental());
         fillLines();
         changed();
     });
+    connect(m_editor, &SongEditor::remakeMusicRequested, this, &SongMakerDialog::remakeMusic);
     // After the undo history has moved (an edit, undo or redo).
     connect(m_editor->undoStack(), &QUndoStack::indexChanged, this, &SongMakerDialog::savedSongChanged);
     connect(m_editor, &SongEditor::message, this, [this](const QString& text, bool problem) { setStatus(text, problem); });
@@ -786,10 +799,163 @@ QWidget* SongMakerDialog::buildReviewPage()
 
 void SongMakerDialog::openEditor()
 {
-    const QString instrumental = m_jobFolder.isEmpty()
-                                     ? QFileInfo(m_projectPath).dir().filePath(m_project.instrumentalFile)
-                                     : QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3"));
-    m_editor->open(&m_project, instrumental, m_project.sourcePath);
+    stopRemaking();
+    if (m_jobFolder.isEmpty()) {
+        const QDir song = QFileInfo(m_projectPath).dir();
+        m_baseInstrumental = song.filePath(m_project.instrumentalFile);
+        m_voicePath = m_project.voiceFile.isEmpty() ? QString() : song.filePath(m_project.voiceFile);
+    } else {
+        // A new (or unfinished) song: the music as the engine first made it.
+        m_baseMethod.clear();
+        m_baseInstrumental = QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3"));
+        m_baseLevel = readLevelFile(QDir(m_jobFolder).filePath(QStringLiteral("level.json")));
+        m_voicePath = QDir(m_jobFolder).filePath(QStringLiteral("voice.mp3"));
+    }
+    // Music made again and not kept (the program stopped, and its work was
+    // tidied away): the song's own music again.
+    if (instrumentalFor(m_project.instrumentalMethod).isEmpty()) {
+        m_project.instrumentalMethod = m_baseMethod;
+        m_project.level = m_baseLevel;
+    }
+    m_editor->open(&m_project, currentInstrumental(), m_project.sourcePath, m_voicePath);
+}
+
+QString SongMakerDialog::remakeRoot() const
+{
+    // Beside a new song's work (kept with it); for a saved song, in the
+    // work area under a name of its own (gone when the song is left).
+    return !m_jobFolder.isEmpty()
+                             ? m_jobFolder
+                             : QDir(workFolder()).filePath(
+                                   QStringLiteral("remake-")
+                                   + QString::fromLatin1(QCryptographicHash::hash(
+                                                             QFileInfo(m_projectPath).absoluteFilePath().toUtf8(),
+                                                             QCryptographicHash::Sha1)
+                                                             .toHex()));
+}
+
+QString SongMakerDialog::remakeFolder(const QString& method) const
+{
+    return QDir(remakeRoot()).filePath(QStringLiteral("music-") + (method.isEmpty() ? QStringLiteral("difference") : method));
+}
+
+QString SongMakerDialog::instrumentalFor(const QString& method) const
+{
+    if (method == m_baseMethod)
+        return m_baseInstrumental;
+    const QString path = QDir(remakeFolder(method)).filePath(QStringLiteral("instrumental.mp3"));
+    return QFileInfo::exists(path) ? path : QString();
+}
+
+QString SongMakerDialog::currentInstrumental() const
+{
+    const QString path = instrumentalFor(m_project.instrumentalMethod);
+    return path.isEmpty() ? m_baseInstrumental : path;
+}
+
+void SongMakerDialog::stopRemaking()
+{
+    if (!m_remakeJob)
+        return;
+    MakeJob* job = m_remakeJob;
+    m_remakeJob = nullptr;
+    job->disconnect(this);
+    job->cancel();
+    job->deleteLater();
+}
+
+void SongMakerDialog::useMethod(const QString& method, const SoundLevel& level)
+{
+    m_editor->edit(method == QLatin1String("stems") ? QStringLiteral("Use the music made the other way")
+                                                    : QStringLiteral("Use the music made the first way"),
+                   [&](KaraokeProject& p) {
+                       p.instrumentalMethod = method;
+                       p.level = level;
+                       p.separationModel = method == QLatin1String("stems")
+                                               ? QStringLiteral("htdemucs_ft; instrumental = the model's own")
+                                               : QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
+                       return true;
+                   });
+}
+
+void SongMakerDialog::remakeMusic()
+{
+    if (!m_editor->isOpen())
+        return;
+    if (m_remakeJob) {
+        setStatus(QStringLiteral("The music is already being made again."));
+        return;
+    }
+    const QString other = m_project.instrumentalMethod == QLatin1String("stems") ? QString() : QStringLiteral("stems");
+    // Made already: just listened to (and undoable like any change).
+    if (const QString made = instrumentalFor(other); !made.isEmpty()) {
+        useMethod(other, other == m_baseMethod ? m_baseLevel
+                                               : readLevelFile(QDir(remakeFolder(other)).filePath(QStringLiteral("level.json"))));
+        setStatus(other.isEmpty() ? QStringLiteral("Back to the music made the first way.")
+                                  : QStringLiteral("Now the music made the other way."));
+        return;
+    }
+    const QString source = m_project.sourcePath;
+    if (source.isEmpty() || !QFileInfo::exists(source)) {
+        setStatus(QStringLiteral("The original recording is not where it was (%1), so the music cannot be made again.")
+                      .arg(source),
+                  true);
+        return;
+    }
+    if (!m_project.sourceSha256.isEmpty() && fileSha256(source) != m_project.sourceSha256) {
+        setStatus(QStringLiteral("The original recording has changed since the song was made, so the music cannot "
+                                 "be made again from it."),
+                  true);
+        return;
+    }
+    if (const QStringList missing = missingAudioComponents(); !missing.isEmpty()) {
+        setStatus(QStringLiteral("This copy of the program is missing audio parts the Song Maker needs (%1).")
+                      .arg(missing.join(QStringLiteral(", "))),
+                  true);
+        return;
+    }
+    QString why;
+    const auto setup = EngineSetup::load(EngineSetup::defaultFolder(m_context.dataFolder), &why);
+    if (!setup) {
+        setStatus(why, true);
+        return;
+    }
+    const QString folder = remakeFolder(other);
+    QDir(folder).removeRecursively();
+    if (!QDir().mkpath(folder)) {
+        setStatus(QStringLiteral("There is no room to make the music again."), true);
+        return;
+    }
+    auto* job = new MakeJob(*setup, source, folder, this);
+    job->setInstrumentalMethod(other.isEmpty() ? QStringLiteral("difference") : other, true);
+    m_remakeJob = job;
+    connect(job, &MakeJob::changed, this, [this, job] {
+        if (job == m_remakeJob && job->stage() != MakeJob::Stage::Done)
+            setStatus(QStringLiteral("Making the music again the other way (%1 %): you can carry on checking.")
+                          .arg(qRound(job->progress() * 100)));
+    });
+    connect(job, &MakeJob::finished, this, [this, job, folder, other] {
+        if (job != m_remakeJob)
+            return;
+        m_remakeJob = nullptr;
+        job->deleteLater();
+        if (job->stage() != MakeJob::Stage::Done) {
+            QDir(folder).removeRecursively();
+            if (job->stage() == MakeJob::Stage::Failed)
+                setStatus(QStringLiteral("The music could not be made again: %1").arg(job->message()), true);
+            return;
+        }
+        // Only the music is kept.
+        QDir(QDir(folder).filePath(QStringLiteral("sep"))).removeRecursively();
+        QFile::remove(QDir(folder).filePath(QStringLiteral("mix.wav")));
+        if (!m_editor->isOpen())
+            return;
+        useMethod(other, readLevelFile(job->levelJson()));
+        setStatus(QStringLiteral("The music was made again the other way: listen to it. Undo goes back to the "
+                                 "first way."));
+    });
+    qCInfo(lcUi).noquote() << "Song Maker: making the music again" << (other.isEmpty() ? "(difference)" : "(stems)");
+    job->start();
 }
 
 QString SongMakerDialog::autosavePath(const QString& projectPath) const
@@ -914,9 +1080,7 @@ void SongMakerDialog::previewCurrent()
     const QString folder = m_jobFolder.isEmpty() ? QDir(workFolder()).filePath(QStringLiteral("preview")) : m_jobFolder;
     QDir().mkpath(folder);
     const QString mp3 = QDir(folder).filePath(QStringLiteral("preview.mp3"));
-    const QString source = m_jobFolder.isEmpty()
-                               ? QFileInfo(m_projectPath).dir().filePath(m_project.instrumentalFile)
-                               : QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3"));
+    const QString source = currentInstrumental();
     QFile::remove(mp3);
     // Exactly what will be saved and exported: the CD+G and the modern
     // lyrics, with the MP3's start-up delay allowed for.
@@ -948,8 +1112,9 @@ void SongMakerDialog::saveCurrent()
     }
     if (m_projectPath.isEmpty()) {
         SavedSong saved;
-        if (!saveNewSong(m_project, QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3")), songsFolder(),
-                         &saved, &error)) {
+        const QString voice = QDir(m_jobFolder).filePath(QStringLiteral("voice.mp3"));
+        if (!saveNewSong(m_project, currentInstrumental(), songsFolder(), &saved, &error,
+                         QFileInfo::exists(voice) ? voice : QString())) {
             setStatus(QStringLiteral("The song could not be saved: %1").arg(error), true);
             return;
         }
@@ -960,7 +1125,8 @@ void SongMakerDialog::saveCurrent()
         setStatus(saved.note.isEmpty() ? QStringLiteral("Saved in My Karaoke Songs.")
                                        : QStringLiteral("Saved in My Karaoke Songs (%1).").arg(saved.note));
     } else {
-        if (!updateSavedSong(m_project, m_projectPath, &error)) {
+        const bool newMusic = m_project.instrumentalMethod != m_baseMethod;
+        if (!updateSavedSong(m_project, m_projectPath, &error, newMusic ? currentInstrumental() : QString())) {
             setStatus(QStringLiteral("The song could not be saved: %1").arg(error), true);
             return;
         }

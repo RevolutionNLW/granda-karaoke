@@ -25,6 +25,7 @@ enum class FlagKind {
     ShortLine,     // a scrap that may belong to the line before
     Beat,          // no beat found, or not heard clearly
     CountIn,       // count-in dots that would show over singing
+    Sound,         // the music clipped (distorted) in places, or very quiet
 };
 
 struct ReviewFlag {

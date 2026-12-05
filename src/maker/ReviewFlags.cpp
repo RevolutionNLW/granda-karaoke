@@ -86,6 +86,22 @@ QList<ReviewFlag> reviewFlags(const KaraokeProject& project)
             songFlags.append(ReviewFlag{FlagKind::Beat, -1, -1, -1, -1, -1, text, QStringLiteral("beat")});
     }
 
+    // ---- The sound ----
+    const SoundLevel& level = project.level;
+    if (level.measured && !checked(QStringLiteral("sound"))) {
+        QString text;
+        if (level.clips >= kClipsToCheck || level.clippedMs >= kClippedMsToCheck)
+            text = QStringLiteral("The music without the voice is distorted (clipped) in %1 (%2 seconds in all). "
+                                  "Listen to it; if it sounds harsh, try Again > Make the Music Again.")
+                       .arg(level.clips == 1 ? QStringLiteral("one place") : QStringLiteral("%1 places").arg(level.clips))
+                       .arg(level.clippedMs / 1000.0, 0, 'f', 1);
+        else if (level.loudnessDb < kQuietDb)
+            text = QStringLiteral("The music without the voice is very quiet (%1 dB): listen to check it is right.")
+                       .arg(qRound(level.loudnessDb));
+        if (!text.isEmpty())
+            songFlags.append(ReviewFlag{FlagKind::Sound, -1, -1, -1, -1, -1, text, QStringLiteral("sound")});
+    }
+
     // ---- Lines ----
     const auto voice = voiceSpans(project, 600);
     const bool computer = writtenByComputer(project);

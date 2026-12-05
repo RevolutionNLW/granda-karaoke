@@ -178,7 +178,9 @@ int main(int argc, char** argv)
             << Qt::endl;
     updateAutomaticTiming(project);
     SavedSong saved;
-    if (!saveNewSong(project, job.instrumentalMp3(), parser.value(QStringLiteral("out")), &saved, &why)) {
+    project.level = readLevelFile(job.levelJson());
+    if (!saveNewSong(project, job.instrumentalMp3(), parser.value(QStringLiteral("out")), &saved, &why,
+                     job.voiceMp3())) {
         out << "Not saved: " << why << Qt::endl;
         return 1;
     }
