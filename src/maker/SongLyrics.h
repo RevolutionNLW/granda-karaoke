@@ -43,6 +43,9 @@ struct SongLyrics {
 // ("[Verse 2]", "(Chorus)") is not sung: it names the part of the song that
 // the next line begins (LyricLine::section).
 QList<LyricLine> linesFromText(const QString& text);
+// Every word, in order, exactly as written (each line's words, then a line
+// break as "\n"): what must not change when the words are only timed.
+QStringList wordsOf(const QList<LyricLine>& lines);
 // The label of such a line ("Verse 2"), or empty if the line is sung.
 QString sectionLabel(const QString& text);
 

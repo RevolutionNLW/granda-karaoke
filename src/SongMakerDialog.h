@@ -64,6 +64,11 @@ public:
     QLineEdit* artistEdit() const { return m_artist; }
     QPlainTextEdit* lyricsEdit() const { return m_lyricsText; }
     QRadioButton* listenChoice() const { return m_listen; }
+    QPushButton* advancedButton() const { return m_advancedButton; }
+    QPushButton* wordsFileButton() const { return m_wordsFile; }
+    // Reads the words from a text file into the words box (false, with the
+    // reason shown, if it cannot be read).
+    bool loadWordsFile(const QString& path);
     SongEditor* editor() const { return m_editor; }
     // Where unsaved changes to a saved song are kept until it is saved (a
     // copy of its project, written a moment after each change).
@@ -146,6 +151,11 @@ private:
     QLineEdit* m_artist = nullptr;
     QRadioButton* m_typed = nullptr;
     QRadioButton* m_listen = nullptr;
+    QPushButton* m_wordsFile = nullptr;
+    QWidget* m_advanced = nullptr;       // the choice to let the computer write the words
+    QPushButton* m_advancedButton = nullptr;
+    QString m_suppliedWords;             // the words given, as they were when making started
+    bool m_computerWrites = false;       // ... or the computer writes them (advanced)
     QPlainTextEdit* m_lyricsText = nullptr;
     QPushButton* m_start = nullptr;
     // Working

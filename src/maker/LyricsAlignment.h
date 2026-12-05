@@ -49,7 +49,9 @@ struct AlignmentReport {
     bool confident() const { return coverage() >= 0.5 && uncertainLines.isEmpty(); }
 };
 
-// Times `lines` (words are kept as typed) from `heard`. Lines that could be
+// Times `lines` from `heard`. The words are never added to, removed,
+// reordered or changed: a heard word that was not typed (misheard, or
+// invented by the recogniser) only helps find the times and is never used. Lines that could be
 // timed get start/end and word times; uncertain ones keep -1. Lines never
 // overlap and always keep their order.
 // Each word's confidence: the heard word's probability (less for a word only

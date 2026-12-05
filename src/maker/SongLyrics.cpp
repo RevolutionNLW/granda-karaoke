@@ -34,6 +34,17 @@ QString sectionLabel(const QString& text)
     return match.hasMatch() ? match.captured(1).simplified() : QString();
 }
 
+QStringList wordsOf(const QList<LyricLine>& lines)
+{
+    QStringList words;
+    for (const LyricLine& line : lines) {
+        for (const TimedWord& w : line.words)
+            words << w.text;
+        words << QStringLiteral("\n");
+    }
+    return words;
+}
+
 QList<LyricLine> linesFromText(const QString& text)
 {
     QList<LyricLine> lines;

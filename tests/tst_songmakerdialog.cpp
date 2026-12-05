@@ -11,6 +11,7 @@
 #include "TestMedia.h"
 #include "KaraokePlayer.h"
 #include "maker/KaraokeProject.h"
+#include "maker/LyricsAlignment.h"
 #include "maker/LyricsEditing.h"
 #include "maker/PlaybackLyrics.h"
 #include "lyrics/ModernLyrics.h"
@@ -92,6 +93,8 @@ private slots:
     void openedFromSettingsOnlyWhereSongsAreMade();
     void theMusicCanBeMadeAgainTheOtherWay();
     void aSongGoesAllTheWayFromMakingToPlaying();
+    void theWordsGivenAreTheFirstChoice();
+    void aWordHeardButNotGivenNeverReachesTheSong();
 
 private:
     void makeSong(const QString& title, const QString& words);
@@ -642,6 +645,89 @@ void TestSongMakerDialog::aSongGoesAllTheWayFromMakingToPlaying()
     QCOMPARE(modern->lines.size(), 1);
     QCOMPARE(modern->lines[0].startMs, corrected + kMp3LyricsOffsetMs);
     player.stop();
+}
+
+// The words are given by the user: the first thing on the page; letting the
+// computer write them is an advanced choice, hidden until asked for.
+void TestSongMakerDialog::theWordsGivenAreTheFirstChoice()
+{
+    QTest::mouseClick(m_dialog->newSongButton(), Qt::LeftButton);
+    QVERIFY(m_dialog->lyricsEdit()->isVisibleTo(m_dialog.get()));
+    QVERIFY(m_dialog->lyricsEdit()->isEnabled());
+    QVERIFY(!m_dialog->listenChoice()->isVisibleTo(m_dialog.get()));
+    QVERIFY(!m_dialog->listenChoice()->isChecked());
+    m_dialog->advancedButton()->click();
+    QVERIFY(m_dialog->listenChoice()->isVisibleTo(m_dialog.get()));
+    m_dialog->listenChoice()->setChecked(true);
+    QVERIFY(!m_dialog->lyricsEdit()->isEnabled());
+    // Hidden again: back to the words given.
+    m_dialog->advancedButton()->click();
+    QVERIFY(!m_dialog->listenChoice()->isChecked());
+    QVERIFY(m_dialog->lyricsEdit()->isEnabled());
+    // Words from a file (any repeat kept, exactly as written).
+    const QString file = m_media.filePath(QStringLiteral("words.txt"));
+    testmedia::writeFile(file, QByteArray("[Chorus]\nA Little Tune\nA Little Tune\n"));
+    QVERIFY(m_dialog->loadWordsFile(file));
+    QCOMPARE(m_dialog->lyricsEdit()->toPlainText(), QStringLiteral("[Chorus]\nA Little Tune\nA Little Tune\n"));
+    QVERIFY(!m_dialog->loadWordsFile(m_media.filePath(QStringLiteral("missing.txt"))));
+    // Nothing to time: refused before anything is made.
+    m_dialog->lyricsEdit()->clear();
+    m_dialog->setMusicFile(m_song);
+    QTest::mouseClick(m_dialog->startButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::New);
+    QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("words")));
+}
+
+// Regression: the listening heard "Jack", a word that is not sung (in the
+// middle of the line and after it). The words given are the song: "Jack" is
+// never in its lines, in what is saved, or in what Frankie's laptop shows,
+// even when the words are timed again. (Letting the computer write the words,
+// the advanced choice, does take it: the engine really did hear it.)
+void TestSongMakerDialog::aWordHeardButNotGivenNeverReachesTheSong()
+{
+    qputenv("FKS_FAKE_ENGINE", "hallucinate");
+    makeSong(QStringLiteral("Tune Only"), QStringLiteral("a little tune"));
+    // What is typed after making started is not the song's either.
+    m_dialog->lyricsEdit()->setPlainText(QStringLiteral("Jack"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    const auto words = [](const KaraokeProject& p) { return wordsOf(p.lyrics.lines); };
+    const QStringList given = {QStringLiteral("a"), QStringLiteral("little"), QStringLiteral("tune"),
+                               QStringLiteral("\n")};
+    QCOMPARE(words(m_dialog->project()), given);
+    QVERIFY(m_dialog->project().lyrics.lines[0].startMs >= 0);  // timed from what was heard
+    bool heardJack = false;
+    for (const HeardWord& h : m_dialog->project().heard)
+        heardJack = heardJack || h.text.contains(QLatin1String("Jack"));
+    QVERIFY(heardJack);  // kept to time the words again, never shown
+    m_dialog->editor()->timeWordsAgain();  // whatever it finds, only times change
+    QCOMPARE(words(m_dialog->project()), given);
+    QVERIFY(!m_dialog->lineTable()->item(0, 1)->text().contains(QLatin1String("Jack")));
+
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    const QString projectPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+    KaraokeProject saved;
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    QCOMPARE(words(saved), given);
+    QTemporaryDir drive;
+    m_dialog->exportTo({projectPath}, drive.path());
+    lyrics::ModernLyrics modern;
+    QString why;
+    QVERIFY2(lyrics::loadFor(drive.filePath(QStringLiteral("Test Band - Tune Only.mp3")), &modern, &why), qPrintable(why));
+    QStringList shown;
+    for (const lyrics::Line& line : modern.lines) {
+        for (const lyrics::Word& w : line.words)
+            shown << w.text;
+    }
+    QCOMPARE(shown, QStringList({QStringLiteral("a"), QStringLiteral("little"), QStringLiteral("tune")}));
+    QVERIFY(!readAll(drive.filePath(QStringLiteral("Test Band - Tune Only.fkslyrics"))).contains("Jack"));
+
+    // The advanced choice (the computer writes the words) does take what it
+    // heard, which is why it is advanced and asks for every line to be checked.
+    makeSong(QStringLiteral("Written By Ear"), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QVERIFY(words(m_dialog->project()).contains(QStringLiteral("Jack")));
+    QVERIFY(m_dialog->project().transcriptionModel.contains(QStringLiteral("draft")));
 }
 
 QTEST_MAIN(TestSongMakerDialog)

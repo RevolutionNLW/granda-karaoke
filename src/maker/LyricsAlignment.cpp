@@ -382,11 +382,19 @@ int retimeUnmarkedLines(QList<LyricLine>& lines, const QList<HeardWord>& heard, 
     const QList<LyricLine> before = lines;
     QList<bool> taken(lines.size(), false);
     for (int l = 0; l < lines.size(); ++l) {
-        if (lines[l].manual || found[l].startMs < 0 || found[l].endMs <= found[l].startMs)
+        if (lines[l].manual || found[l].startMs < 0 || found[l].endMs <= found[l].startMs
+            || found[l].words.size() != lines[l].words.size())
             continue;
-        LyricLine line = found[l];
+        // Only the times are taken: the words stay exactly the user's.
+        LyricLine line = lines[l];
+        line.startMs = found[l].startMs;
+        line.endMs = found[l].endMs;
+        for (int w = 0; w < line.words.size(); ++w) {
+            line.words[w].startMs = found[l].words[w].startMs;
+            line.words[w].endMs = found[l].words[w].endMs;
+            line.words[w].confidence = found[l].words[w].confidence;
+        }
         line.manual = false;
-        line.section = lines[l].section;
         lines[l] = line;
         taken[l] = true;
     }

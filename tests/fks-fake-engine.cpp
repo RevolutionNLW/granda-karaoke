@@ -6,7 +6,9 @@
 //   as whisper.cpp (arguments contain -ojf): writes "<-of>.json" with a
 //   few timed words and prints "progress = 100%" to stderr.
 // FKS_FAKE_ENGINE chooses the behaviour: ok (default), error, crash, hang,
-// whisper-error, whisper-hang (the last two: only the listening step).
+// whisper-error, whisper-hang (the last two: only the listening step),
+// hallucinate (hears "Jack", a word that is not sung, in the middle and
+// after the last word).
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -81,6 +83,16 @@ int main(int argc, char** argv)
     }
     const std::string base = argAfter(args, "-of");
     std::ofstream json(base + ".json");
+    if (mode == "hallucinate") {
+        json << R"({"transcription":[{"tokens":[)"
+                R"({"text":" a","offsets":{"from":1000,"to":1200},"t_dtw":100},)"
+                R"({"text":" Jack","offsets":{"from":1200,"to":1300},"t_dtw":120},)"
+                R"({"text":" little","offsets":{"from":1300,"to":1600},"t_dtw":130},)"
+                R"({"text":" tune","offsets":{"from":1600,"to":2000},"t_dtw":160},)"
+                R"({"text":" Jack","offsets":{"from":2100,"to":2400},"t_dtw":210}]}]})";
+        std::cerr << "whisper_print_progress_callback: progress = 100%" << std::endl;
+        return 0;
+    }
     json << R"({"transcription":[{"tokens":[)"
             R"({"text":" a","offsets":{"from":1000,"to":1200},"t_dtw":100},)"
             R"({"text":" little","offsets":{"from":1200,"to":1600},"t_dtw":120},)"

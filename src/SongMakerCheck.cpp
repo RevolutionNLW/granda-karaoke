@@ -164,9 +164,12 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         maker::tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
     } else {
         report.note(QStringLiteral("Words"), QStringLiteral("typed (from %1), timed by listening").arg(QFileInfo(lyricsFile).fileName()));
-        project.lyrics.lines = maker::linesFromText(QString::fromUtf8(readAll(lyricsFile)));
+        const QList<maker::LyricLine> supplied = maker::linesFromText(QString::fromUtf8(readAll(lyricsFile)));
+        project.lyrics.lines = supplied;
         const maker::AlignmentReport aligned = maker::alignLyrics(project.lyrics.lines, heard);
         maker::tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
+        report.check(maker::wordsOf(project.lyrics.lines) == maker::wordsOf(supplied),
+                     QStringLiteral("The words given are kept exactly (only timed)"));
         int untimed = 0;
         for (const maker::LyricLine& line : project.lyrics.lines)
             untimed += line.startMs < 0;

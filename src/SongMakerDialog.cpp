@@ -38,6 +38,7 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QStringDecoder>
 #include <QTableWidget>
 #include <QTimer>
 #include <QUndoStack>
@@ -232,6 +233,8 @@ QWidget* SongMakerDialog::buildSongsPage()
         m_title->clear();
         m_artist->clear();
         m_lyricsText->clear();
+        m_advancedButton->setChecked(false);  // the words given, the choice hidden
+        m_typed->setChecked(true);
         setStatus({});
         showPage(Page::New);
     });
@@ -512,18 +515,46 @@ QWidget* SongMakerDialog::buildNewPage()
     names->addWidget(m_title, 1);
     names->addWidget(m_artist, 1);
     layout->addLayout(names);
-    m_typed = new QRadioButton(QStringLiteral("I will type or paste the words (best)"), page);
-    m_listen = new QRadioButton(QStringLiteral("Let the computer listen and write the words (check them afterwards)"),
-                                page);
+    // The words: given by the user, kept exactly as given (spelling, order,
+    // every repeat); the computer only finds when each one is sung.
+    layout->addWidget(label(QStringLiteral("The Words"), page, QStringLiteral("settingsSection")));
+    auto* wordsHint = label(QStringLiteral("Paste or type the words exactly as they are sung, one line of the song per "
+                                       "line, with every repeat of a verse or chorus. They are kept exactly as you "
+                                       "give them: the computer only finds when each word is sung, and asks you "
+                                       "to check anything it is not sure of."),
+                        page, QStringLiteral("settingsHint"));
+    wordsHint->setWordWrap(true);
+    layout->addWidget(wordsHint);
+    m_lyricsText = new QPlainTextEdit(page);
+    m_lyricsText->setPlaceholderText(QStringLiteral("One line of the song per line.\n[Chorus] on a line of its own "
+                                                    "names the part that starts on the next line."));
+    m_lyricsText->setAccessibleName(QStringLiteral("The words"));
+    layout->addWidget(m_lyricsText, 1);
+    auto* wordsRow = new QHBoxLayout;
+    m_wordsFile = button(QStringLiteral("Words from a File…"), page);
+    m_advancedButton = button(QStringLiteral("Advanced…"), page);
+    m_advancedButton->setCheckable(true);
+    wordsRow->addWidget(m_wordsFile);
+    wordsRow->addStretch();
+    wordsRow->addWidget(m_advancedButton);
+    layout->addLayout(wordsRow);
+    // Advanced (not needed when the words are given): the computer writes
+    // them from what it hears. It can mishear or invent words.
+    m_advanced = new QWidget(page);
+    auto* advanced = new QVBoxLayout(m_advanced);
+    advanced->setContentsMargins(0, 0, 0, 0);
+    m_typed = new QRadioButton(QStringLiteral("Use the words I give (recommended)"), m_advanced);
+    m_listen = new QRadioButton(QStringLiteral("Let the computer listen and write the words instead (it can mishear "
+                                               "or invent words: check every line)"),
+                                m_advanced);
     m_typed->setChecked(true);
     auto* group = new QButtonGroup(page);
     group->addButton(m_typed);
     group->addButton(m_listen);
-    layout->addWidget(m_typed);
-    layout->addWidget(m_listen);
-    m_lyricsText = new QPlainTextEdit(page);
-    m_lyricsText->setPlaceholderText(QStringLiteral("One line of the song per line."));
-    layout->addWidget(m_lyricsText, 1);
+    advanced->addWidget(m_typed);
+    advanced->addWidget(m_listen);
+    m_advanced->setVisible(false);
+    layout->addWidget(m_advanced);
     auto* row = new QHBoxLayout;
     auto* back = button(QStringLiteral("Back"), page);
     m_start = button(QStringLiteral("Make the Song"), page);
@@ -540,9 +571,39 @@ QWidget* SongMakerDialog::buildNewPage()
             setMusicFile(path);
     });
     connect(m_typed, &QRadioButton::toggled, m_lyricsText, &QWidget::setEnabled);
+    connect(m_typed, &QRadioButton::toggled, m_wordsFile, &QWidget::setEnabled);
+    connect(m_advancedButton, &QPushButton::toggled, this, [this](bool on) {
+        m_advanced->setVisible(on);
+        if (!on)
+            m_typed->setChecked(true);  // hidden again: back to the words given
+    });
+    connect(m_wordsFile, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Choose the words"), QDir::homePath(),
+                                                          QStringLiteral("Text files (*.txt *.text);;All files (*)"));
+        if (!path.isEmpty())
+            loadWordsFile(path);
+    });
     connect(back, &QPushButton::clicked, this, [this] { showPage(Page::Songs); });
     connect(m_start, &QPushButton::clicked, this, &SongMakerDialog::startMaking);
     return page;
+}
+
+bool SongMakerDialog::loadWordsFile(const QString& path)
+{
+    QFile file(path);
+    constexpr qint64 kMaxWordsFile = 512 * 1024;  // far more than any song's words
+    if (!file.open(QIODevice::ReadOnly) || file.size() > kMaxWordsFile) {
+        setStatus(QStringLiteral("The words could not be read from %1.").arg(QFileInfo(path).fileName()), true);
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    auto toUtf16 = QStringDecoder(QStringDecoder::Utf8);
+    QString text = toUtf16(bytes);
+    if (toUtf16.hasError())
+        text = QString::fromLatin1(bytes);  // an older text file
+    m_lyricsText->setPlainText(text);
+    setStatus(QStringLiteral("The words from %1: check they are all there.").arg(QFileInfo(path).fileName()));
+    return true;
 }
 
 void SongMakerDialog::setMusicFile(const QString& path)
@@ -569,7 +630,7 @@ void SongMakerDialog::startMaking()
         return;
     }
     if (m_typed->isChecked() && linesFromText(m_lyricsText->toPlainText()).isEmpty()) {
-        setStatus(QStringLiteral("Please type or paste the words, or let the computer listen."), true);
+        setStatus(QStringLiteral("Please paste or type the words first."), true);
         return;
     }
     // Every audio part the conversions need, before anything starts (not
@@ -588,6 +649,9 @@ void SongMakerDialog::startMaking()
         setStatus(why, true);
         return;
     }
+    // The words as given now (nothing typed later reaches this song).
+    m_computerWrites = m_listen->isChecked();
+    m_suppliedWords = m_computerWrites ? QString() : m_lyricsText->toPlainText();
     m_jobFolder = QDir(workFolder()).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces));
     m_job = new MakeJob(*setup, m_musicFile, m_jobFolder, this);
     connect(m_job, &MakeJob::changed, this, &SongMakerDialog::onJobChanged);
@@ -687,15 +751,22 @@ void SongMakerDialog::onJobFinished()
     m_project.separationModel = QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
     m_project.created = QDateTime::currentDateTimeUtc();
     m_project.heard = heard.mid(0, kMaxProjectHeardWords);
-    if (m_listen->isChecked()) {
+    if (m_computerWrites) {
         m_project.lyrics.lines = draftLinesFromHeard(heard);
         tidyTimes(m_project.lyrics.lines, m_project.lyrics.durationMs);
         m_project.transcriptionModel = QStringLiteral("written by the computer (draft)");
         m_reviewHint->setText(QStringLiteral("The computer wrote these words: please check every line."));
     } else {
-        m_project.lyrics.lines = linesFromText(m_lyricsText->toPlainText());
+        const QList<LyricLine> supplied = linesFromText(m_suppliedWords);
+        m_project.lyrics.lines = supplied;
         AlignmentReport report = alignLyrics(m_project.lyrics.lines, heard);
         tidyTimes(m_project.lyrics.lines, m_project.lyrics.durationMs);
+        // The words given are the song's words: only their times may have
+        // been found. (Never expected; if it happened, nothing heard is used.)
+        if (wordsOf(m_project.lyrics.lines) != wordsOf(supplied)) {
+            qCWarning(lcUi) << "Song Maker: timing changed the words given; they are kept untimed";
+            m_project.lyrics.lines = supplied;
+        }
         report.uncertainLines.clear();
         for (int i = 0; i < m_project.lyrics.lines.size(); ++i) {
             if (m_project.lyrics.lines[i].startMs < 0)

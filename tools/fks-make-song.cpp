@@ -47,7 +47,12 @@ int main(int argc, char** argv)
     parser.addOption({QStringLiteral("title"), QStringLiteral("song title"), QStringLiteral("title")});
     parser.addOption({QStringLiteral("artist"), QStringLiteral("artist"), QStringLiteral("artist")});
     parser.addOption({QStringLiteral("out"), QStringLiteral("where to save"), QStringLiteral("folder")});
-    parser.addOption({QStringLiteral("lyrics"), QStringLiteral("lyrics, one line per line"), QStringLiteral("file")});
+    parser.addOption({QStringLiteral("lyrics"),
+                      QStringLiteral("the song's words, one line per line (kept exactly; only timed)"),
+                      QStringLiteral("file")});
+    parser.addOption({QStringLiteral("computer-writes"),
+                      QStringLiteral("advanced: no --lyrics; the words are written from what is heard (a draft that "
+                                     "can mishear or invent words)")});
     parser.addOption({QStringLiteral("engine"), QStringLiteral("engine folder"), QStringLiteral("folder")});
     parser.addOption({QStringLiteral("work"), QStringLiteral("working folder"), QStringLiteral("folder")});
     parser.addHelpOption();
@@ -94,6 +99,11 @@ int main(int argc, char** argv)
         parser.showHelp(2);
     const QString music = QFileInfo(parser.positionalArguments().first()).absoluteFilePath();
 
+    if (!parser.isSet(QStringLiteral("beats")) && parser.isSet(QStringLiteral("lyrics"))
+        == parser.isSet(QStringLiteral("computer-writes"))) {
+        QTextStream(stderr) << "Give the words with --lyrics <file> (or, advanced, --computer-writes)." << Qt::endl;
+        return 1;
+    }
     const QString dataFolder = QDir::homePath() + QStringLiteral("/Library/Application Support/Granda/FrankiesKaraokeStudio");
     QString why;
     const auto setup = EngineSetup::load(parser.value(QStringLiteral("engine")).isEmpty()
@@ -155,9 +165,14 @@ int main(int argc, char** argv)
             out << "Cannot read the lyrics file" << Qt::endl;
             return 1;
         }
-        project.lyrics.lines = linesFromText(QString::fromUtf8(text.readAll()));
+        const QList<LyricLine> supplied = linesFromText(QString::fromUtf8(text.readAll()));
+        project.lyrics.lines = supplied;
         AlignmentReport report = alignLyrics(project.lyrics.lines, heard);
         tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
+        if (wordsOf(project.lyrics.lines) != wordsOf(supplied)) {
+            out << "Not saved: timing changed the words given (this must not happen)." << Qt::endl;
+            return 4;
+        }
         report.uncertainLines.clear();
         for (int i = 0; i < project.lyrics.lines.size(); ++i) {
             if (project.lyrics.lines[i].startMs < 0)

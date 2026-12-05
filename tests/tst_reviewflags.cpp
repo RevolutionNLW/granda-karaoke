@@ -84,6 +84,7 @@ private slots:
     void checkedProblemsStayChecked();
     void timingTheWordsAgainKeepsHandWork();
     void projectKeepsWhatWasHeard();
+    void suppliedWordsAreNeverChangedByWhatWasHeard();
 };
 
 void TestReviewFlags::typedLabelsNameTheParts()
@@ -422,6 +423,85 @@ void TestReviewFlags::projectKeepsWhatWasHeard()
     QCOMPARE(back.heard[0].text, QStringLiteral("ok"));
     QCOMPARE(back.heard[0].probability, -1.0);
     QCOMPARE(back.lyrics.lines[0].words[0].confidence, -1.0);
+}
+
+// The words the user gives are the song's words. What was heard (here with
+// "Jack", a word that is not in the song, heard in the middle of a line, in
+// place of a sung word, and after the last line) only times them: it is never
+// added, never put in place of a word, and a word not heard is flagged for a
+// look rather than replaced.
+void TestReviewFlags::suppliedWordsAreNeverChangedByWhatWasHeard()
+{
+    const QString supplied = QStringLiteral("[Verse]\nthe kettle sings\na merry tune\n[Chorus]\nthe kettle sings\n"
+                                            "a merry tune");
+    const QList<LyricLine> given = linesFromText(supplied);
+    QList<HeardWord> heard;
+    qint64 at = 1000;
+    const auto hear = [&](const QString& w, double p = 0.9) {
+        heard.append(HeardWord{w, at, at + 300, p});
+        at += 350;
+    };
+    for (const char* w : {"the", "Jack", "kettle", "sings"})
+        hear(QString::fromLatin1(w));
+    at += 1500;
+    for (const char* w : {"a", "Jack", "tune"})  // "merry" heard as "Jack"
+        hear(QString::fromLatin1(w), 0.4);
+    at += 1500;
+    for (const char* w : {"the", "kettle", "sings", "Jack", "Jack"})
+        hear(QString::fromLatin1(w));
+    at += 1500;
+    for (const char* w : {"a", "merry", "tune", "Jack"})
+        hear(QString::fromLatin1(w));
+
+    QList<LyricLine> lines = given;
+    const AlignmentReport report = alignLyrics(lines, heard);
+    QCOMPARE(wordsOf(lines), wordsOf(given));  // the same words, in the same order, every repeat kept
+    QVERIFY(report.matched > 0);
+    const auto noJack = [](const QList<LyricLine>& ls) {
+        for (const LyricLine& l : ls) {
+            for (const TimedWord& w : l.words) {
+                if (w.text.contains(QLatin1String("jack"), Qt::CaseInsensitive))
+                    return false;
+            }
+        }
+        return true;
+    };
+    QVERIFY(noJack(lines));
+    // The word heard as something else is not sure: it is asked about, not
+    // changed.
+    QCOMPARE(lines[1].words[1].text, QStringLiteral("merry"));
+    QVERIFY(lines[1].words[1].confidence < kNotSureConfidence);
+    KaraokeProject p;
+    p.lyrics.durationMs = 30000;
+    p.lyrics.lines = lines;
+    p.heard = heard;
+    p.transcriptionModel = QStringLiteral("typed; timed by listening");
+    updateAutomaticTiming(p);
+    const QList<ReviewFlag> flags = reviewFlags(p);
+    QVERIFY(std::any_of(flags.begin(), flags.end(),
+                        [](const ReviewFlag& f) { return f.kind == FlagKind::NotSure && f.line == 1; }));
+    QVERIFY(std::none_of(flags.begin(), flags.end(), [](const ReviewFlag& f) {
+        return f.kind == FlagKind::Repeated;  // only for words the computer wrote
+    }));
+
+    // Timed again, saved, read back and made into what the player shows:
+    // still only the words given.
+    QVERIFY(retimeUnmarkedLines(p.lyrics.lines, p.heard, p.lyrics.durationMs) >= 0);
+    QCOMPARE(wordsOf(p.lyrics.lines), wordsOf(given));
+    KaraokeProject back;
+    QString error;
+    QVERIFY2(projectFromJson(projectToJson(p), &back, &error), qPrintable(error));
+    QCOMPARE(wordsOf(back.lyrics.lines), wordsOf(given));
+    QVERIFY(completeTimes(back.lyrics, &error));
+    const lyrics::ModernLyrics shown = modernLyricsFor(back, {}, {});
+    QStringList shownWords;
+    for (const lyrics::Line& l : shown.lines) {
+        for (const lyrics::Word& w : l.words)
+            shownWords << w.text;
+    }
+    QVERIFY(!shownWords.join(QLatin1Char(' ')).contains(QLatin1String("Jack"), Qt::CaseInsensitive));
+    QCOMPARE(shownWords.size(), 12);
+    QVERIFY(noJack(back.lyrics.lines));
 }
 
 QTEST_MAIN(TestReviewFlags)
