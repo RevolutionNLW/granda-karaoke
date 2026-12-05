@@ -22,6 +22,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -80,6 +81,7 @@ private slots:
     void aLineNotHeardIsTimedByHand();
     void linesCanBeNudged();
     void playItUsesTheMainPlayer();
+    void savingWaitsForTheBeatBeingFound();
     void aSavedSongCanBeChanged();
     void severalSongsAreExported();
     void cancellingKeepsNothing();
@@ -104,6 +106,7 @@ private:
     std::unique_ptr<SongMakerDialog> m_dialog;
     SongMakerDialog::Context m_context;
     QStringList m_previews;
+    QStringList m_released;
     QStringList m_questions;
     QMessageBox::StandardButton m_answer = QMessageBox::Yes;
 };
@@ -121,12 +124,15 @@ void TestSongMakerDialog::init()
     m_data = std::make_unique<QTemporaryDir>();
     installFakeEngine(m_data->path());
     m_previews.clear();
+    m_released.clear();
+    m_answer = QMessageBox::Yes;
     SongMakerDialog::Context context;
     context.dataFolder = m_data->path();
     context.preview = [this](const QString& mp3) {
         m_previews << mp3;
         return resolveSongPair(mp3).pair.isValid();
     };
+    context.releasePreview = [this](const QString& mp3) { m_released << mp3; };
     context.ask = [this](const QString& text, QMessageBox::StandardButtons) {
         m_questions << text;
         return m_answer;
@@ -244,6 +250,45 @@ void TestSongMakerDialog::playItUsesTheMainPlayer()
     QVERIFY2(lyrics::loadFor(m_previews.first(), &modern, &why), qPrintable(why));
     QCOMPARE(modern.lines.size(), 1);
     QVERIFY(m_dialog->statusLabel()->text().isEmpty());
+    // Each time, the main window first lets go of the file if it is playing
+    // it (on Windows it could not be replaced while open).
+    QCOMPARE(m_released, QStringList{m_previews.first()});
+    QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);
+    QCOMPARE(m_previews.size(), 2);
+    QCOMPARE(m_released.size(), 2);
+    // Saved: let go of again before the work folder (and it) is removed.
+    const QString work = QFileInfo(m_previews.first()).absolutePath();
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QCOMPARE(m_released.size(), 3);
+    QCOMPARE(m_released.last(), m_previews.last());
+    QVERIFY(!QFileInfo::exists(work));
+}
+
+// Saving while the beat is still being found does not throw away what is
+// found: it waits. Leaving asks first.
+void TestSongMakerDialog::savingWaitsForTheBeatBeingFound()
+{
+    makeSong(QStringLiteral("Beat"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    SongEditor* editor = m_dialog->editor();
+    editor->findTheBeatAgain();
+    QVERIFY(editor->findingTheBeat());
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);
+    QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("beat")));
+    QVERIFY(editor->findingTheBeat());  // not cancelled
+    m_questions.clear();
+    m_answer = QMessageBox::No;
+    m_dialog->close();
+    QCOMPARE(m_questions.size(), 1);
+    QVERIFY(m_questions.first().contains(QStringLiteral("beat")));
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);
+    QVERIFY(editor->findingTheBeat());
+    // Found: now it saves.
+    QTRY_VERIFY_WITH_TIMEOUT(!editor->findingTheBeat(), 30000);
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
 }
 
 void TestSongMakerDialog::aSavedSongCanBeChanged()

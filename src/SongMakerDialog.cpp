@@ -16,6 +16,7 @@
 #include "maker/SoundLevel.h"
 #include "ui/Theme.h"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCloseEvent>
 #include <QCryptographicHash>
@@ -179,6 +180,7 @@ void SongMakerDialog::showPage(Page page)
     if (page != Page::Review && m_editor && m_editor->isOpen()) {
         m_autosave->stop();
         m_editor->releaseRecordings();  // nothing left reading files about to be removed
+        releasePreview();
         m_editor->close();  // the music stops; what can be undone is forgotten
         // Music made again for a saved song and not saved is not wanted (a
         // new song keeps it with its unfinished work).
@@ -808,9 +810,30 @@ void SongMakerDialog::onJobFinished()
 void SongMakerDialog::discardWork()
 {
     stopRemaking();  // first: it may be writing inside the job folder
-    if (!m_jobFolder.isEmpty())
-        QDir(m_jobFolder).removeRecursively();
+    releasePreview();
+    if (!m_jobFolder.isEmpty() && !QDir(m_jobFolder).removeRecursively())
+        qCWarning(lcUi).noquote() << "Song Maker: the work folder could not all be removed:" << m_jobFolder;
     m_jobFolder.clear();
+}
+
+void SongMakerDialog::releasePreview()
+{
+    if (!m_previewMp3.isEmpty() && m_context.releasePreview)
+        m_context.releasePreview(m_previewMp3);
+    m_previewMp3.clear();
+}
+
+// Saving or leaving while the editor is still finding the beat would lose
+// what it finds: saving waits; leaving asks first.
+bool SongMakerDialog::stillFindingTheBeat(const QString& wanted)
+{
+    if (!m_editor || !m_editor->isOpen() || !m_editor->findingTheBeat())
+        return false;
+    if (wanted.isEmpty()) {
+        setStatus(QStringLiteral("Still finding the beat: save again in a moment."), true);
+        return true;
+    }
+    return ask(wanted, QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes;
 }
 
 // ---- Review --------------------------------------------------------------------
@@ -939,7 +962,11 @@ void SongMakerDialog::stopRemaking()
     // Ended now, not later: the job waits for its conversion and ends its
     // process, so nothing writes into its folder after this, and what it
     // left half made (an MP3 cut short) is not taken for finished music.
+    // That takes a moment at most (the process is killed): a busy pointer
+    // meanwhile, rather than a window that seems stuck.
+    QApplication::setOverrideCursor(Qt::WaitCursor);
     delete job;
+    QApplication::restoreOverrideCursor();
     QDir(m_remakingFolder).removeRecursively();
     m_remakingFolder.clear();
 }
@@ -1165,6 +1192,9 @@ void SongMakerDialog::previewCurrent()
     QDir().mkpath(folder);
     const QString mp3 = QDir(folder).filePath(QStringLiteral("preview.mp3"));
     const QString source = currentInstrumental();
+    // The last one may still be playing (and so open) in the main window.
+    m_previewMp3 = mp3;
+    releasePreview();
     QFile::remove(mp3);
     // Exactly what will be saved and exported: the CD+G and the modern
     // lyrics, with the MP3's start-up delay allowed for.
@@ -1182,12 +1212,17 @@ void SongMakerDialog::previewCurrent()
         setStatus(QStringLiteral("The song could not be prepared for playing."), true);
         return;
     }
-    if (!m_context.preview || !m_context.preview(mp3))
+    if (!m_context.preview || !m_context.preview(mp3)) {
         setStatus(QStringLiteral("The song could not be played."), true);
+        return;
+    }
+    m_previewMp3 = mp3;
 }
 
 void SongMakerDialog::saveCurrent()
 {
+    if (stillFindingTheBeat({}))
+        return;
     QString error;
     SongLyrics check = m_project.lyrics;
     if (!completeTimes(check, &error)) {
@@ -1197,6 +1232,7 @@ void SongMakerDialog::saveCurrent()
     // Nothing may hold the song's files open while they are written or the
     // work folder is removed (on Windows an open file cannot be).
     stopRemaking();
+    releasePreview();
     if (m_editor->isOpen())
         m_editor->releaseRecordings();
     const auto failed = [this](const QString& why) {
@@ -1275,6 +1311,8 @@ bool SongMakerDialog::leaveReview()
 {
     if (page() != Page::Review)
         return true;
+    if (stillFindingTheBeat(QStringLiteral("The beat is still being found. Stop finding it and leave?")))
+        return false;
     if (m_projectPath.isEmpty()) {
         // A new song is kept as it is, to finish later.
         const bool kept = checkpoint();

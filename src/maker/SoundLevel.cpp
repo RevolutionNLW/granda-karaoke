@@ -59,7 +59,8 @@ bool measureLevel(const QString& wavPath, SoundLevel* level, QString* error, con
                 // WAVE_FORMAT_EXTENSIBLE: only PCM with all 16 bits used.
                 static const uchar pcmTail[14] = {0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80,
                                                   0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71};
-                if (size < 40 || qFromLittleEndian<quint16>(f + 16) < 22 || qFromLittleEndian<quint16>(f + 18) != 16
+                const quint16 extra = qFromLittleEndian<quint16>(f + 16);
+                if (size < 40 || extra < 22 || 18u + extra > size || qFromLittleEndian<quint16>(f + 18) != 16
                     || qFromLittleEndian<quint16>(f + 24) != 1 || memcmp(f + 26, pcmTail, sizeof pcmTail) != 0)
                     return fail(error, QStringLiteral("the music is not 16-bit PCM"));
             }
@@ -85,6 +86,7 @@ bool measureLevel(const QString& wavPath, SoundLevel* level, QString* error, con
     if (channels == 0 || dataSize < 0)
         return fail(error, QStringLiteral("the music's WAV header is damaged"));
 
+    // A last frame cut short (a byte or two) is left out, as players do.
     const qint64 frameBytes = 2LL * channels;
     const qint64 maxFrames = qint64(rate) * 2 * 60 * 60;
     const qint64 frames = std::min(dataSize / frameBytes, maxFrames);

@@ -684,6 +684,10 @@ SongMakerDialog* MainWindow::openSongMaker()
         SongMakerDialog::Context context;
         context.dataFolder = m_songMakerFolder;
         context.preview = [this](const QString& mp3) { return playSongFile(mp3); };
+        context.releasePreview = [this](const QString& mp3) {
+            if (m_player->hasSong() && QFileInfo(m_player->song().mp3Path) == QFileInfo(mp3))
+                m_player->stop();  // stopped, the player lets go of the file
+        };
         m_songMaker = new SongMakerDialog(std::move(context), this);
         m_songMaker->setAttribute(Qt::WA_DeleteOnClose);
     }

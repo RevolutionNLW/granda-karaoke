@@ -13,6 +13,7 @@
 #include "maker/ReviewFlags.h"
 
 #include <QCheckBox>
+#include <algorithm>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QLabel>
@@ -88,6 +89,7 @@ private slots:
     void timelineDragsAskForChanges();
     void changesAreUndoneAndRedone();
     void countInsSetByHandFollowTheirLine();
+    void aCountInStaysWithItsOwnLineNotANeighbour();
     void tappingSetsTheTempo();
     void previewShowsBothKindsOfLyrics();
     void problemsAreVisitedAndChecked();
@@ -460,6 +462,74 @@ void TestSongEditor::countInsSetByHandFollowTheirLine()
     for (const CountIn& c : p.countIns)
         off = off || (c.entranceMs == 10000 && !c.enabled && c.manual);
     QVERIFY(off);
+}
+
+// Two lines starting half a second apart (within a beat of each other): a
+// count-in set by hand belongs to its own line only. It moves with that
+// line, and goes when that line is deleted or merged away, even though the
+// other line is still near.
+void TestSongEditor::aCountInStaysWithItsOwnLineNotANeighbour()
+{
+    SongLyrics s;
+    s.durationMs = 20000;
+    s.lines = {timedLine(6000, {QStringLiteral("one")}, 400),
+               timedLine(6500, {QStringLiteral("two"), QStringLiteral("three")}),
+               timedLine(12000, {QStringLiteral("four")})};
+    const auto manualAt = [](const KaraokeProject& x, qint64 ms) {
+        return std::any_of(x.countIns.cbegin(), x.countIns.cend(),
+                           [ms](const CountIn& c) { return c.manual && c.entranceMs == ms; });
+    };
+    const auto manualCount = [](const KaraokeProject& x) {
+        return std::count_if(x.countIns.cbegin(), x.countIns.cend(), [](const CountIn& c) { return c.manual; });
+    };
+    const auto withCountInAt = [&](qint64 ms) {
+        KaraokeProject p = projectOf(s);
+        p.countIns.append(CountIn{ms, 4, true, true});
+        updateAutomaticTiming(p);
+        return p;
+    };
+
+    {   // The first line deleted: its count-in is not handed to the second.
+        KaraokeProject p = withCountInAt(6000);
+        SongEditor editor;
+        editor.open(&p, {}, {});
+        QVERIFY(manualAt(p, 6000));
+        QVERIFY(editor.edit(QStringLiteral("Delete"), [](KaraokeProject& x) { return deleteLine(x.lyrics, 0); }));
+        QCOMPARE(manualCount(p), 0);
+        editor.undoStack()->undo();
+        QVERIFY(manualAt(p, 6000));
+    }
+    {   // The second line merged into the first: its count-in goes with it.
+        KaraokeProject p = withCountInAt(6500);
+        SongEditor editor;
+        editor.open(&p, {}, {});
+        QVERIFY(manualAt(p, 6500));
+        QVERIFY(editor.edit(QStringLiteral("Merge"), [](KaraokeProject& x) { return mergeWithNext(x.lyrics, 0); }));
+        QCOMPARE(manualCount(p), 0);
+    }
+    {   // The first line's count-in stays when the second is deleted or merged.
+        KaraokeProject p = withCountInAt(6000);
+        SongEditor editor;
+        editor.open(&p, {}, {});
+        QVERIFY(editor.edit(QStringLiteral("Merge"), [](KaraokeProject& x) { return mergeWithNext(x.lyrics, 0); }));
+        QVERIFY(manualAt(p, 6000));
+        editor.undoStack()->undo();
+        QVERIFY(editor.edit(QStringLiteral("Delete"), [](KaraokeProject& x) { return deleteLine(x.lyrics, 1); }));
+        QVERIFY(manualAt(p, 6000));
+    }
+    {   // Both lines moved by different amounts in one change: the count-in
+        // follows its own line, not whichever was moved last.
+        KaraokeProject p = withCountInAt(6000);
+        SongEditor editor;
+        editor.open(&p, {}, {});
+        QVERIFY(editor.edit(QStringLiteral("Move both"), [](KaraokeProject& x) {
+            return moveLine(x.lyrics, 1, 8000) && moveLine(x.lyrics, 0, 5000);
+        }));
+        QCOMPARE(p.lyrics.lines[0].startMs, qint64(5000));
+        QCOMPARE(p.lyrics.lines[1].startMs, qint64(8000));
+        QVERIFY(manualAt(p, 5000));
+        QCOMPARE(manualCount(p), 1);
+    }
 }
 
 void TestSongEditor::tappingSetsTheTempo()

@@ -990,7 +990,7 @@ void TestSongMakerExport::soundLevelIsMeasured()
     testmedia::writeFile(work.filePath(QStringLiteral("cut.wav")), cut);
     QVERIFY(!measureLevel(work.filePath(QStringLiteral("cut.wav")), &level, &error));
     // WAVE_FORMAT_EXTENSIBLE: PCM is read, anything else (here float) is not.
-    const auto extensible = [&](const QString& name, quint8 subFormat) {
+    const auto extensible = [&](const QString& name, quint8 subFormat, quint16 extra = 22) {
         const auto u32 = [](quint32 v) { return QByteArray(reinterpret_cast<const char*>(&v), 4); };
         const auto u16 = [](quint16 v) { return QByteArray(reinterpret_cast<const char*>(&v), 2); };
         const QByteArray pcm(44100 * 4 / 10, '\x10');
@@ -998,13 +998,15 @@ void TestSongMakerExport::soundLevelIsMeasured()
         guid[0] = char(subFormat);
         QByteArray file("RIFF");
         file += u32(quint32(60 + pcm.size())) + "WAVE" + "fmt " + u32(40) + u16(0xFFFE) + u16(2) + u32(44100)
-                + u32(44100 * 4) + u16(4) + u16(16) + u16(22) + u16(16) + u32(3) + guid + "data"
+                + u32(44100 * 4) + u16(4) + u16(16) + u16(extra) + u16(16) + u32(3) + guid + "data"
                 + u32(quint32(pcm.size())) + pcm;
         testmedia::writeFile(work.filePath(name), file);
         return work.filePath(name);
     };
     QVERIFY2(measureLevel(extensible(QStringLiteral("ext-pcm.wav"), 1), &level, &error), qPrintable(error));
     QVERIFY(!measureLevel(extensible(QStringLiteral("ext-float.wav"), 3), &level, &error));
+    // An extension said to be longer than its header is damaged.
+    QVERIFY(!measureLevel(extensible(QStringLiteral("ext-long.wav"), 1, 1000), &level, &error));
     // A clipped song is worth checking; a clean one is not.
     KaraokeProject project;
     project.lyrics.durationMs = 2000;

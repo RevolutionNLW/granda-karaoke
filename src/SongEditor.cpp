@@ -75,39 +75,61 @@ int countInNear(const KaraokeProject& p, qint64 startMs)
     return best;
 }
 
-// A timed line starts near enough to this entrance (as countInNear) to
-// own its count-in.
-bool lineStartsNear(const KaraokeProject& p, qint64 entranceMs)
+// The line a count-in leads into: the timed line starting nearest its
+// entrance, within a beat (at least 0.6 s, as countInNear). -1: none.
+int ownerLine(const KaraokeProject& p, qint64 entranceMs)
 {
     const double bpm = p.timing.hasGrid() ? p.timing.bpmAt(entranceMs) : 0;
     const qint64 near = std::max<qint64>(600, bpm > 0 ? std::llround(60000.0 / bpm) : 0);
-    return std::any_of(p.lyrics.lines.cbegin(), p.lyrics.lines.cend(), [&](const LyricLine& line) {
-        return line.startMs >= 0 && std::llabs(line.startMs - entranceMs) <= near;
-    });
+    int best = -1;
+    for (int i = 0; i < p.lyrics.lines.size(); ++i) {
+        const qint64 start = p.lyrics.lines[i].startMs;
+        if (start < 0)
+            continue;
+        const qint64 d = std::llabs(start - entranceMs);
+        if (d <= near && (best < 0 || d < std::llabs(p.lyrics.lines[best].startMs - entranceMs)))
+            best = i;
+    }
+    return best;
 }
 
-// Count-ins set by hand stay with their line when it moves, and go with it
-// when it is deleted or merged into the line before (none is left leading
-// into nothing).
+// Count-ins set by hand stay with their own line (the one they lead into,
+// as it was before the change) when it moves, and go with it when it is
+// deleted, merged into the line before or untimed: none is left leading
+// into nothing, or handed to a neighbour.
 void countInsFollowLines(const KaraokeProject& before, KaraokeProject& after)
 {
+    // Count-ins added or removed by the change itself are as it left them.
+    if (before.countIns.size() != after.countIns.size())
+        return;
     const auto& was = before.lyrics.lines;
     const auto& now = after.lyrics.lines;
-    if (was.size() == now.size() && before.countIns.size() == after.countIns.size()) {
-        QList<qint64> moved(after.countIns.size(), 0);
-        for (int i = 0; i < was.size(); ++i) {
-            if (was[i].startMs < 0 || now[i].startMs < 0 || was[i].startMs == now[i].startMs)
-                continue;
-            const int c = countInNear(before, was[i].startMs);
-            if (c >= 0 && after.countIns[c].manual)
-                moved[c] = now[i].startMs - was[i].startMs;
+    const bool sameLines = was.size() == now.size();
+    QList<bool> gone(after.countIns.size(), false);
+    for (int c = 0; c < after.countIns.size(); ++c) {
+        CountIn& count = after.countIns[c];
+        // Moved by hand in this same change: where it was put.
+        if (!count.manual || count.entranceMs != before.countIns[c].entranceMs)
+            continue;
+        const int owner = ownerLine(before, count.entranceMs);
+        if (owner < 0)
+            continue;
+        const qint64 start = was[owner].startMs;
+        if (sameLines) {
+            if (now[owner].startMs < 0)
+                gone[c] = true;
+            else
+                count.entranceMs += now[owner].startMs - start;
+        } else {
+            // A line added, split, deleted or merged: every other line keeps
+            // its start, so the owner is still there only if its start is.
+            gone[c] = std::none_of(now.cbegin(), now.cend(), [start](const LyricLine& l) { return l.startMs == start; });
         }
-        for (int c = 0; c < moved.size(); ++c)
-            after.countIns[c].entranceMs += moved[c];
     }
-    after.countIns.removeIf([&](const CountIn& c) {
-        return c.manual && lineStartsNear(before, c.entranceMs) && !lineStartsNear(after, c.entranceMs);
-    });
+    for (int c = int(gone.size()) - 1; c >= 0; --c) {
+        if (gone[c])
+            after.countIns.removeAt(c);
+    }
 }
 
 constexpr int kMergeNudge = 1000;

@@ -35,6 +35,9 @@ public:
         QString dataFolder;  // the program's data folder
         // Plays an MP3 + CD+G pair in the main window (as a singer sees it).
         std::function<bool(const QString& mp3Path)> preview;
+        // Stops the main window playing this file, if it is, so that it can
+        // be replaced or removed (on Windows an open file cannot be).
+        std::function<void(const QString& mp3Path)> releasePreview;
         // Asks a question (tests answer without a window); default: a message box.
         std::function<QMessageBox::StandardButton(const QString& text, QMessageBox::StandardButtons buttons)> ask;
     };
@@ -133,6 +136,8 @@ private:
     void remakeMusic();
     void useMethod(const QString& method, const maker::SoundLevel& level);
     void stopRemaking();
+    void releasePreview();
+    bool stillFindingTheBeat(const QString& wanted);
     void removeAutosave();
 
     Context m_context;
@@ -187,6 +192,7 @@ private:
     QString m_voicePath;
     QPointer<maker::MakeJob> m_remakeJob;
     QString m_remakingFolder;  // where m_remakeJob writes
+    QString m_previewMp3;      // last given to the main window to play (Play It)
     maker::KaraokeProject m_project;
     QString m_projectPath;  // the saved song being edited (empty for a new one)
     bool m_filling = false;
