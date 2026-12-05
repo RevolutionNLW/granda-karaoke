@@ -10,6 +10,7 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <cstdlib>
 #include <vector>
 
 namespace maker {
@@ -52,6 +53,10 @@ int matchCost(const QString& typed, const QString& heard)
 
 // The least a sung word lasts when the line after needs its room.
 constexpr qint64 kHeldWordMs = 300;
+// Timing the words of a placed line: a word heard up to this much before
+// the start given still counts as the line's (it was placed a moment late);
+// anything earlier is the line before, heard only for context.
+constexpr qint64 kHeardEarlyMs = 200;
 
 bool lineTimed(const LyricLine& line)
 {
@@ -348,9 +353,9 @@ AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& hea
                     continue;
                 bool same = true;
                 for (std::size_t k = 0; same && k < len; ++k) {
-                    const std::size_t at = s + k;
+                    const std::size_t other = s + k;
                     // (Overlapping itself is fine: it is the run's own words.)
-                    same = typed[at].text == typed[a + k].text;
+                    same = typed[other].text == typed[a + k].text;
                 }
                 elsewhere = same;
             }
@@ -745,10 +750,55 @@ QList<HeardWord> heardInPart(const QByteArray& json, qint64 offsetMs, qint64 fro
 
 // ---- Timing the words of lines placed by hand --------------------------------------
 
+namespace {
+
+// Whether the gaps between word starts, from word `from` on (the last word
+// aside), are in proportion to the words' letters.
+bool spreadByLength(const LyricLine& line, int from)
+{
+    const int n = int(line.words.size());
+    const auto letters = [&](int k) { return std::max<qint64>(1, line.words[k].text.size()); };
+    qint64 gaps = 0, total = 0;
+    for (int k = from; k + 1 < n; ++k) {
+        gaps += line.words[k + 1].startMs - line.words[k].startMs;
+        total += letters(k);
+    }
+    if (total == 0)
+        return true;
+    const double perLetter = double(gaps) / double(total);
+    for (int k = from; k + 1 < n; ++k) {
+        const double gap = double(line.words[k + 1].startMs - line.words[k].startMs);
+        if (std::abs(gap - perLetter * double(letters(k))) > 2.0)
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
 bool wordsNeedTiming(const LyricLine& line)
 {
-    return line.manual && lineTimed(line) && !line.words.isEmpty()
-           && std::all_of(line.words.cbegin(), line.words.cend(), [](const TimedWord& w) { return w.confidence < 0; });
+    if (!line.manual || !lineTimed(line) || line.words.isEmpty()
+        || !std::all_of(line.words.cbegin(), line.words.cend(), [](const TimedWord& w) { return w.confidence < 0; }))
+        return false;
+    // Spread out by length, as placing the line spreads them: each word
+    // lasts in proportion to its letters (within rounding). The first gap
+    // may be longer (the start moved later) and the last word may be held
+    // (the end moved later); a word dragged by hand breaks the proportion.
+    return spreadByLength(line, 0) || spreadByLength(line, 1);
+}
+
+QList<HeardWord> withHeardAgain(const QList<HeardWord>& first, const QString& heardAgainPath, int* partsAgain)
+{
+    QList<TimeSpan> parts;
+    QList<HeardWord> again;
+    if (partsAgain)
+        *partsAgain = 0;
+    if (!readHeardAgain(heardAgainPath, &parts, &again))
+        return first;
+    if (partsAgain)
+        *partsAgain = int(parts.size());
+    return mergeHeard(first, again, parts);
 }
 
 WordTimingPlan wordTimingParts(const SongLyrics& lyrics, const QList<int>& lines)
@@ -790,9 +840,14 @@ bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard
     const TimeSpan window = listeningFor(lyrics, l);
     const qint64 start = line.startMs;  // where the user put it: it stays
     const qint64 limit = window.second;
+    const int n = int(line.words.size());
+    // Room for the line and every word in it, or nothing is changed.
+    if (n == 0 || limit - start < std::max<qint64>(kMinLineMs, qint64(n) * kMinWordMs))
+        return false;
     QList<HeardWord> near;
     for (HeardWord h : heard) {
-        if (h.startMs < window.first || h.startMs >= limit - 100)
+        // Not the line before (a repeated "oh" heard there is not this one).
+        if (h.startMs < start - kHeardEarlyMs || h.startMs >= limit - 100)
             continue;
         h.endMs = std::min(h.endMs, limit);
         near.append(h);
@@ -802,7 +857,6 @@ bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard
     const LyricLine& found = one.first();
     if (found.startMs < 0)
         return false;
-    const int n = int(line.words.size());
     *startOff = found.words.first().startMs >= 0 && found.words.first().startMs - start > 500;
     // Only the times: the words, and all else about the line, stay.
     LyricLine timedLine = line;
@@ -812,8 +866,9 @@ bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard
         w.startMs = f.startMs;
         w.endMs = f.startMs >= 0 ? f.endMs : -1;
         w.confidence = f.confidence;
-        // Bunched-up times are not to be trusted.
-        if (f.startMs >= 0 && f.endMs - f.startMs < kShortestHeardWordMs)
+        // Bunched-up times are not to be trusted, nor a word heard before
+        // where the line was put.
+        if (f.startMs >= 0 && (f.endMs - f.startMs < kShortestHeardWordMs || f.startMs < start))
             w.confidence = std::min(w.confidence, kNotSureConfidence / 2);
     }
     timedLine.startMs = start;
@@ -830,7 +885,10 @@ bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard
         w.startMs = std::clamp(w.startMs, floor + kMinWordMs, std::max(floor + kMinWordMs, limit - (n - k) * kMinWordMs));
         floor = w.startMs;
     }
-    timedLine.endMs = std::clamp(found.endMs, std::max(floor + kMinWordMs, start + kMinLineMs), limit);
+    const qint64 leastEnd = std::max(floor + kMinWordMs, start + kMinLineMs);
+    if (leastEnd > limit)
+        return false;  // the words heard do not fit before the next line
+    timedLine.endMs = std::clamp(found.endMs, leastEnd, limit);
     for (int k = 0; k < n; ++k) {
         TimedWord& w = timedLine.words[k];
         if (w.endMs >= 0)
@@ -838,8 +896,16 @@ bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard
     }
     completeLineWords(timedLine);
     timedLine.words.last().endMs = timedLine.endMs;
-    if (!lineTimed(timedLine) || timedLine.words.size() != line.words.size())
+    if (!lineTimed(timedLine) || timedLine.words.size() != line.words.size() || timedLine.startMs != start
+        || timedLine.endMs > limit)
         return false;
+    // Every word in the line, in order, each lasting a moment.
+    for (int k = 0; k < n; ++k) {
+        const TimedWord& w = timedLine.words[k];
+        if (w.startMs < start || w.endMs <= w.startMs || w.endMs > timedLine.endMs
+            || (k > 0 && w.startMs <= timedLine.words[k - 1].startMs))
+            return false;
+    }
     *result = timedLine;
     return true;
 }

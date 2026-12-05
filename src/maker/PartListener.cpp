@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QTimer>
 #include <QtEndian>
 
 #include <algorithm>
@@ -215,6 +216,19 @@ void PartListener::listenTo(int index)
         process->deleteLater();
         end(m_cancelled->load() ? QString() : QStringLiteral("part of the Song Maker engine could not be started"));
     });
+    // A part the engine gets stuck on is given up (the rest still count).
+    const qint64 length = m_parts[index].second - m_parts[index].first;
+    const qint64 deadline = m_deadlineMs > 0 ? m_deadlineMs : std::min<qint64>(60000 + 4 * length, 600000);
+    auto* timer = new QTimer(process);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, this, [this, process] {
+        if (process != m_process || process->state() == QProcess::NotRunning)
+            return;
+        ++m_timedOut;
+        qWarning("Song Maker: listening to a part took too long; it was stopped");
+        process->kill();  // finished follows: no words from this part
+    });
+    timer->start(int(deadline));
     process->start(m_setup.whisperCli, arguments);
 }
 

@@ -33,6 +33,11 @@ public:
     ~PartListener() override;
 
     void start();
+    // How long the engine may take over one part before it is stopped and
+    // the next part listened to (default: a minute plus four times the
+    // part's length, at most ten minutes).
+    void setPartDeadlineMs(qint64 ms) { m_deadlineMs = ms; }
+    int partsTimedOut() const { return m_timedOut; }
     // Stops at once; finished() follows (wasCancelled()).
     void cancel();
 
@@ -65,6 +70,8 @@ private:
     bool m_running = false;
     int m_current = -1;
     int m_listened = 0;
+    int m_timedOut = 0;
+    qint64 m_deadlineMs = -1;
     QString m_error;
     QList<QList<HeardWord>> m_heardByPart;
     QPointer<QProcess> m_process;
