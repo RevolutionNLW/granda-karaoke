@@ -11,6 +11,8 @@
 
 namespace maker {
 
+static_assert(kDraftLineLetters <= kLongLineLetters, "lines the computer writes are not flagged as long");
+
 namespace {
 
 QString clockText(qint64 ms)

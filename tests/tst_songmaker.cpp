@@ -407,8 +407,17 @@ void TestSongMaker::draftLinesFollowThePauses()
     QCOMPARE(lines.size(), 4);
     QCOMPARE(lines[0].text(), QStringLiteral("the kettle sings"));
     QCOMPARE(lines[1].startMs, qint64(3000));
-    QCOMPARE(lines[2].words.size(), 8);
+    // Split where a CD+G screen's two rows are full ("one ... seven" is 33
+    // letters), or at eight words.
+    QCOMPARE(lines[2].text(), QStringLiteral("one two three four five six seven"));
     QVERIFY(lines[0].endMs <= lines[1].startMs);
+    const auto words = draftLinesFromHeard(heard(QStringLiteral("a b c d e f g h i j k"), 1000, 100, 20));
+    QCOMPARE(words.first().words.size(), 8);
+    const auto longWords = draftLinesFromHeard(
+        heard(QStringLiteral("extraordinary wonderful magnificent beautiful remarkable"), 1000, 100, 20));
+    for (const LyricLine& line : longWords)
+        QVERIFY2(line.text().size() <= kDraftLineLetters, qPrintable(line.text()));
+    QCOMPARE(longWords.size(), 2);  // 23 letters, then 32
 }
 
 void TestSongMaker::automaticTimesAreMadeConsistent()

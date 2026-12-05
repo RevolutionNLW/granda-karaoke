@@ -30,8 +30,11 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
 
 // Lyric lines from the same result, for when the user lets the computer
 // write the words: one line per recognised phrase, split where the singer
-// pauses (gapMs) or the line grows long (maxWords).
-QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs = 700, int maxWords = 8);
+// pauses (gapMs) or the line grows long (maxWords, or more letters than
+// maxLetters, which is what two rows of a CD+G screen hold).
+inline constexpr int kDraftLineLetters = 34;
+QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs = 700, int maxWords = 8,
+                                     int maxLetters = kDraftLineLetters);
 
 // Lower case letters, digits and apostrophes only ("Don't!" -> "don't").
 QString normaliseWord(const QString& word);

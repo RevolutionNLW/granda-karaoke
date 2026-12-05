@@ -166,7 +166,7 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
     return words;
 }
 
-QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs, int maxWords)
+QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs, int maxWords, int maxLetters)
 {
     QList<LyricLine> lines;
     LyricLine current;
@@ -177,13 +177,16 @@ QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs
         const QString previous = current.words.isEmpty() || i == 0 ? QString() : heard[i - 1].text;
         const bool sentence = previous.endsWith(QLatin1Char('.')) || previous.endsWith(QLatin1Char('?'))
                               || previous.endsWith(QLatin1Char('!'));
-        if (!current.words.isEmpty() && (pause || sentence || current.words.size() >= maxWords)) {
-            lines.append(current);
-            current = LyricLine{};
-        }
         QString text = w.text;
         while (!text.isEmpty() && QStringLiteral(",.;:").contains(text.back()))
             text.chop(1);
+        const bool full = !current.words.isEmpty()
+                          && (current.words.size() >= maxWords
+                              || current.text().size() + 1 + text.trimmed().size() > maxLetters);
+        if (!current.words.isEmpty() && (pause || sentence || full)) {
+            lines.append(current);
+            current = LyricLine{};
+        }
         current.words.append(TimedWord{text, w.startMs, w.endMs, w.probability >= 0 ? w.probability : 1.0});
     }
     if (!current.words.isEmpty())
