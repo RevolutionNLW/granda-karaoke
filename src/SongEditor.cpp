@@ -650,6 +650,11 @@ SongEditor::SongEditor(QWidget* parent)
 
 SongEditor::~SongEditor()
 {
+    // The undo history goes first, while the editor is whole: clearing it
+    // signals a change, and the editor must not answer that half-destroyed.
+    m_undo->disconnect(this);
+    delete m_undo;
+    m_undo = nullptr;
     m_stop->store(true);
     m_audio->unload();
     for (const QPointer<QThread>& thread : std::as_const(m_threads)) {
