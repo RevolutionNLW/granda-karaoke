@@ -17,6 +17,8 @@
 #include "maker/KaraokeProject.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
+#include "maker/ReviewFlags.h"
+#include "maker/SoundLevel.h"
 #include "maker/SongSaver.h"
 
 #include <QCommandLineParser>
@@ -25,6 +27,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QMap>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextStream>
@@ -49,6 +52,9 @@ int main(int argc, char** argv)
     parser.addOption({QStringLiteral("work"), QStringLiteral("working folder"), QStringLiteral("folder")});
     parser.addHelpOption();
     parser.addOption({QStringLiteral("beats"), QStringLiteral("only find the beat of the music file")});
+    parser.addOption({QStringLiteral("music-way"),
+                      QStringLiteral("how the music without the voice is made: difference (default) or stems"),
+                      QStringLiteral("way")});
     parser.process(app);
     if (parser.isSet(QStringLiteral("beats")) && parser.positionalArguments().size() == 1) {
         QTemporaryDir temp;
@@ -102,6 +108,12 @@ int main(int argc, char** argv)
     const QString work = parser.value(QStringLiteral("work")).isEmpty() ? scratch.filePath(QStringLiteral("job"))
                                                                          : parser.value(QStringLiteral("work"));
     MakeJob job(*setup, music, work);
+    const QString way = parser.value(QStringLiteral("music-way"));
+    if (!way.isEmpty() && way != QLatin1String("difference") && way != QLatin1String("stems")) {
+        out << "--music-way is difference or stems" << Qt::endl;
+        return 1;
+    }
+    job.setInstrumentalMethod(way.isEmpty() ? QStringLiteral("difference") : way);
     QElapsedTimer clock;
     clock.start();
     QString lastStage;
@@ -179,6 +191,31 @@ int main(int argc, char** argv)
     updateAutomaticTiming(project);
     SavedSong saved;
     project.level = readLevelFile(job.levelJson());
+    if (way == QLatin1String("stems")) {
+        project.instrumentalMethod = way;
+        project.separationModel = setup->separationModel + QStringLiteral("; instrumental = the model's own");
+    }
+    if (project.level.measured)
+        out << QStringLiteral("Music: peak %1 dBFS, average %2 dBFS, clipped in %3 place(s) (%4 ms)")
+                   .arg(project.level.peakDb, 0, 'f', 1)
+                   .arg(project.level.loudnessDb, 0, 'f', 1)
+                   .arg(project.level.clips)
+                   .arg(project.level.clippedMs)
+            << Qt::endl;
+    // What the editor would ask to be checked (kinds and counts only: no words).
+    {
+        QMap<int, int> kinds;
+        const QList<ReviewFlag> flags = reviewFlags(project);
+        for (const ReviewFlag& f : flags)
+            ++kinds[int(f.kind)];
+        QStringList parts;
+        static const char* names[] = {"no time", "not sure", "repeated", "odd timing", "no voice", "missing words",
+                                      "long line", "short line", "beat", "count-in", "sound"};
+        for (auto it = kinds.begin(); it != kinds.end(); ++it)
+            parts << QStringLiteral("%1 %2").arg(it.value()).arg(QLatin1String(names[it.key()]));
+        out << QStringLiteral("To check: %1 (%2)").arg(flags.size()).arg(parts.join(QStringLiteral(", ")))
+            << Qt::endl;
+    }
     if (!saveNewSong(project, job.instrumentalMp3(), parser.value(QStringLiteral("out")), &saved, &why,
                      job.voiceMp3())) {
         out << "Not saved: " << why << Qt::endl;
