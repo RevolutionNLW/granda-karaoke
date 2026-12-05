@@ -88,6 +88,7 @@ private slots:
     void aProblemIsExplained();
     void closingWhileMakingAsksThenStops();
     void anUnfinishedSongIsKeptAndFinishedLater();
+    void workThatCannotBeRemovedAtOnceIsNeverListed();
     void unfinishedWorkCanBeDeleted();
     void changesToASavedSongAreNotLostByClosing();
     void unsavedChangesComeBackAfterACrash();
@@ -394,6 +395,51 @@ void TestSongMakerDialog::anUnfinishedSongIsKeptAndFinishedLater()
     QVERIFY(!again.songList()->item(0)->text().startsWith(QStringLiteral("Unfinished")));
     // (On Windows a work file may be held a moment.)
     QTRY_VERIFY_WITH_TIMEOUT(QDir(again.workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
+}
+
+// Work files held a moment (as on Windows) after saving: the work is moved
+// aside and removed when it can be; it is never offered as an unfinished
+// song meanwhile.
+void TestSongMakerDialog::workThatCannotBeRemovedAtOnceIsNeverListed()
+{
+#ifdef Q_OS_WIN
+    QSKIP("a folder is held differently on Windows");
+#else
+    makeSong(QStringLiteral("Held"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    m_dialog->lineTable()->selectRow(0);
+    QTest::mouseClick(m_dialog->laterButton(), Qt::LeftButton);
+    m_dialog->close();
+    SongMakerDialog::Context context;
+    context.dataFolder = m_data->path();
+    context.ask = [](const QString&, QMessageBox::StandardButtons) { return QMessageBox::Yes; };
+    SongMakerDialog again(context);
+    again.show();
+    QCOMPARE(again.songList()->count(), 1);
+    const QString draft = again.songList()->item(0)->data(Qt::UserRole).toString();
+    const QString job = QFileInfo(draft).absolutePath();
+    QVERIFY(again.editSong(draft));
+    // A folder whose files cannot be removed (yet).
+    const QString held = QDir(job).filePath(QStringLiteral("held"));
+    QVERIFY(QDir().mkpath(held));
+    QFile file(QDir(held).filePath(QStringLiteral("part.wav")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("RIFF");
+    file.close();
+    QVERIFY(QFile::setPermissions(held, QFile::ReadOwner | QFile::ExeOwner));
+    QTest::mouseClick(again.saveButton(), Qt::LeftButton);
+    QCOMPARE(again.page(), SongMakerDialog::Page::Songs);
+    QVERIFY(!QFileInfo::exists(job));  // moved aside at once
+    const QStringList aside = QDir(again.workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    QCOMPARE(aside.size(), 1);
+    QVERIFY(aside.first().startsWith(QStringLiteral("removing-")));
+    QCOMPARE(again.songList()->count(), 1);  // the saved song only
+    QVERIFY(!again.songList()->item(0)->text().startsWith(QStringLiteral("Unfinished")));
+    // Freed: it is removed.
+    QVERIFY(QFile::setPermissions(QDir(QDir(again.workFolder()).filePath(aside.first())).filePath(QStringLiteral("held")),
+                                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(again.workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
+#endif
 }
 
 void TestSongMakerDialog::unfinishedWorkCanBeDeleted()

@@ -210,7 +210,6 @@ private:
     maker::WordTimingPlan m_wordTimingPlan;
     QList<maker::LyricLine> m_wordTimingBefore;     // the lines as they were when asked
     QString m_wordTimingFolder;
-    int m_wordTimingRuns = 0;  // each run listens in its own folder
     QPointer<maker::MakeJob> m_remakeJob;
     QString m_remakingFolder;  // where m_remakeJob writes
     QString m_previewMp3;      // last given to the main window to play (Play It)

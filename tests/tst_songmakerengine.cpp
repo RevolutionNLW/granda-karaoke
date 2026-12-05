@@ -270,6 +270,11 @@ void TestSongMakerEngine::wordsMissedAreListenedForAgain()
     for (int i = 1; i < run.progress.size(); ++i)
         QVERIFY2(run.progress[i] >= run.progress[i - 1], "progress went backwards");
     QCOMPARE(job.listenedAgain(), MakeJob::Again::Done);
+    QString againError;
+    int againParts = 0;
+    QCOMPARE(heardWithListeningAgain(job, {}, &againParts, &againError).size(), 3);
+    QVERIFY(againError.isEmpty());
+    QCOMPARE(againParts, 1);
     QList<TimeSpan> parts;
     QList<HeardWord> heard;
     QVERIFY(readHeardAgain(job.heardAgainJson(), &parts, &heard));
@@ -285,6 +290,10 @@ void TestSongMakerEngine::wordsMissedAreListenedForAgain()
     failing.setWordsToTime(linesFromText(QStringLiteral("a little tune\nsing it again")));
     QCOMPARE(runJob(failing).stage, MakeJob::Stage::Done);
     QCOMPARE(failing.listenedAgain(), MakeJob::Again::Failed);
+    // The packaged check takes this as a failure.
+    const QList<HeardWord> firstHeard = {HeardWord{QStringLiteral("a"), 1000, 1200, 0.9}};
+    QCOMPARE(heardWithListeningAgain(failing, firstHeard, nullptr, &againError).size(), 1);
+    QVERIFY(!againError.isEmpty());
     QVERIFY(!readHeardAgain(failing.heardAgainJson(), &parts, &heard) || heard.isEmpty());
 }
 

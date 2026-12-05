@@ -622,4 +622,16 @@ void MakeJob::onProcessFinished(int exitCode, QProcess::ExitStatus status)
     }
 }
 
+QList<HeardWord> heardWithListeningAgain(const MakeJob& job, const QList<HeardWord>& first, int* parts,
+                                         QString* error)
+{
+    QString problem;
+    const QList<HeardWord> heard = withHeardAgain(first, job.heardAgainJson(), parts, &problem);
+    if (job.listenedAgain() == MakeJob::Again::Failed && problem.isEmpty())
+        problem = QStringLiteral("listening again where words were missed failed");
+    if (error)
+        *error = problem;
+    return problem.isEmpty() ? heard : first;
+}
+
 } // namespace maker

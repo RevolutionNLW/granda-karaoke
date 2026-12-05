@@ -22,6 +22,8 @@
 // by packaging/maker/setup-maker-engine.sh.
 namespace maker {
 
+struct HeardWord;
+
 class PartListener;
 
 struct EngineSetup {
@@ -151,5 +153,12 @@ private:
     QElapsedTimer m_clock;
     QElapsedTimer m_stageClock;
 };
+
+// What was heard, with what the job heard again where words were missed
+// merged in. *error says why that cannot be trusted: the heard-again file
+// is damaged, or listening again was needed and failed (then what was
+// first heard is returned). *parts: how many parts were heard again.
+QList<HeardWord> heardWithListeningAgain(const MakeJob& job, const QList<HeardWord>& first, int* parts,
+                                         QString* error);
 
 } // namespace maker

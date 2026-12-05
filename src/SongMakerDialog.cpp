@@ -43,6 +43,7 @@
 #include <QStackedWidget>
 #include <QStringDecoder>
 #include <QTableWidget>
+#include <QSet>
 #include <QTimer>
 #include <QUndoStack>
 #include <QUuid>
@@ -110,21 +111,47 @@ void guessNames(const QString& path, QString* title, QString* artist)
     }
 }
 
-// Removes a folder of work files. On Windows a file just written (by the
-// engine, or scanned by antivirus) can be held for a moment: removal is
-// tried again a few times before giving up (and saying what was left).
-// Each run works in its own folder, so a late retry never touches newer work.
-void removeWorkFolder(const QString& folder, int triesLeft = 15)
+// Work folders still being removed (by path): never listed or reopened.
+QSet<QString>& beingRemoved()
 {
-    if (folder.isEmpty() || QDir(folder).removeRecursively() || !QDir(folder).exists())
+    static QSet<QString> folders;
+    return folders;
+}
+
+const QLatin1String kRemovingPrefix("removing-");
+
+void retryRemoving(const QString& folder, int triesLeft)
+{
+    if (QDir(folder).removeRecursively() || !QDir(folder).exists()) {
+        beingRemoved().remove(folder);
         return;
+    }
     if (triesLeft <= 0) {
-        qCWarning(lcUi).noquote() << "Song Maker: work files could not be removed:"
+        beingRemoved().remove(folder);
+        qCWarning(lcUi).noquote() << "Song Maker: work files could not be removed from" << folder << ":"
                                   << QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).join(
                                          QStringLiteral(", "));
         return;
     }
-    QTimer::singleShot(200, qApp, [folder, triesLeft] { removeWorkFolder(folder, triesLeft - 1); });
+    QTimer::singleShot(200, qApp, [folder, triesLeft] { retryRemoving(folder, triesLeft - 1); });
+}
+
+// Removes a folder of work files. On Windows a file just written (by the
+// engine, or scanned by antivirus) can be held for a moment: removal is
+// tried again a few times before giving up (and saying what was left).
+// What is left is first moved out of the way under a name of its own, so
+// that a late retry can never touch newer work; if even that is refused,
+// the folder is kept off the song list until it is gone.
+void removeWorkFolder(const QString& folder)
+{
+    if (folder.isEmpty() || QDir(folder).removeRecursively() || !QDir(folder).exists())
+        return;
+    const QFileInfo info(folder);
+    const QString aside =
+        info.dir().filePath(kRemovingPrefix + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QString target = QDir().rename(folder, aside) ? aside : folder;
+    beingRemoved().insert(target);
+    QTimer::singleShot(200, qApp, [target] { retryRemoving(target, 15); });
 }
 
 } // namespace
@@ -154,7 +181,11 @@ SongMakerDialog::SongMakerDialog(Context context, QWidget* parent)
     const QStringList problems = recoverSongsFolder(songsFolder());
     const QDateTime old = QDateTime::currentDateTime().addDays(-1);
     for (const QFileInfo& entry : QDir(workFolder()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        if (entry.lastModified() < old && !QFileInfo::exists(QDir(entry.absoluteFilePath()).filePath(QStringLiteral("draft.fksproj"))))
+        if (beingRemoved().contains(entry.absoluteFilePath()))
+            continue;
+        if (entry.fileName().startsWith(kRemovingPrefix)
+            || (entry.lastModified() < old
+                && !QFileInfo::exists(QDir(entry.absoluteFilePath()).filePath(QStringLiteral("draft.fksproj")))))
             QDir(entry.absoluteFilePath()).removeRecursively();
     }
     refreshSongs();
@@ -290,6 +321,8 @@ void SongMakerDialog::refreshSongs()
     }
     // Unfinished songs (made, not yet saved): their drafts in the work area.
     for (const QFileInfo& entry : QDir(workFolder()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (beingRemoved().contains(entry.absoluteFilePath()) || entry.fileName().startsWith(kRemovingPrefix))
+            continue;  // being removed
         const QDir job(entry.absoluteFilePath());
         KaraokeProject project;
         if (!job.exists(QStringLiteral("instrumental.mp3"))
@@ -903,8 +936,9 @@ void SongMakerDialog::timeWords(const QList<int>& lines)
     }
     m_wordTimingPlan = plan;
     m_wordTimingBefore = m_project.lyrics.lines;
-    m_wordTimingFolder = QDir(workFolder()).filePath(QStringLiteral("listening-%1").arg(++m_wordTimingRuns));
-    removeWorkFolder(m_wordTimingFolder);
+    // A folder of its own (never one waiting to be removed).
+    m_wordTimingFolder = QDir(workFolder()).filePath(QStringLiteral("listening-")
+                                                     + QUuid::createUuid().toString(QUuid::WithoutBraces));
     // The singing is the MP3 the song keeps: it plays a little late.
     const qint64 late = m_voicePath.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive) ? kMp3LyricsOffsetMs : 0;
     m_wordTimer = new PartListener(*setup, m_voicePath, plan.parts, m_wordTimingFolder, late, this);

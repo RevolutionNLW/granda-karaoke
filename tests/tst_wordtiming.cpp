@@ -271,13 +271,19 @@ void TestWordTiming::whatWasHeardAgainIsKeptAndMerged()
             return false;
         f.write(json);
         f.close();
-        QList<TimeSpan> ps;
-        QList<HeardWord> ws;
+        // What the caller had is left exactly as it was.
+        QList<TimeSpan> ps = {{1, 2}};
+        QList<HeardWord> ws = {HeardWord{QStringLiteral("kept"), 5, 6, 0.5}};
         QString error;
         const QList<HeardWord> first = heard(QStringLiteral("a morning tune"), 1000);
         const bool refused = !readHeardAgain(bad, &ps, &ws);
+        const bool untouched = ps == QList<TimeSpan>{{1, 2}} && ws.size() == 1 && ws[0].text == QStringLiteral("kept");
         const QList<HeardWord> kept = withHeardAgain(first, bad, nullptr, &error);
-        return refused && !error.isEmpty() && kept.size() == first.size();
+        bool same = kept.size() == first.size();
+        for (qsizetype i = 0; same && i < kept.size(); ++i)
+            same = kept[i].text == first[i].text && kept[i].startMs == first[i].startMs
+                   && kept[i].endMs == first[i].endMs && kept[i].probability == first[i].probability;
+        return refused && untouched && !error.isEmpty() && same;
     };
     QVERIFY(damaged("{not json"));
     QVERIFY(damaged(R"({"parts":{},"words":[]})"));
@@ -285,6 +291,8 @@ void TestWordTiming::whatWasHeardAgainIsKeptAndMerged()
     QVERIFY(damaged(R"({"parts":[[10000,20000]],"words":[["river",12000]]})"));
     QVERIFY(damaged(R"({"parts":[[10000,20000]],"words":[["river","x",12400,0.9]]})"));
     QVERIFY(damaged(R"({"parts":[[20000,10000]],"words":[]})"));
+    // A good entry before a damaged one: still none of it.
+    QVERIFY(damaged(R"({"parts":[[10000,20000]],"words":[["river",12000,12400,0.9],["runs",-5,12800,0.9]]})"));
     // No file: nothing was listened to again (not a problem).
     QString none;
     int partsAgain = -1;
@@ -478,6 +486,7 @@ void TestWordTiming::wordTimesToCheckAreFlaggedUntilChecked()
     const QList<ReviewFlag> spreadFlags = lineFlags(q);
     QCOMPARE(spreadFlags.size(), 1);
     QVERIFY(markChecked(q, spreadFlags.first()));
+    QVERIFY(!q.lyrics.lines[0].wordsSpread);
     QVERIFY(!wordsNeedTiming(q.lyrics.lines[0]));
     QVERIFY(lineFlags(q).isEmpty());
     // Lines without a time come first in the summary.
