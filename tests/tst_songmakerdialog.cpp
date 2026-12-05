@@ -670,6 +670,31 @@ void TestSongMakerDialog::theWordsGivenAreTheFirstChoice()
     QVERIFY(m_dialog->loadWordsFile(file));
     QCOMPARE(m_dialog->lyricsEdit()->toPlainText(), QStringLiteral("[Chorus]\nA Little Tune\nA Little Tune\n"));
     QVERIFY(!m_dialog->loadWordsFile(m_media.filePath(QStringLiteral("missing.txt"))));
+    // The page fits a 1366x768 laptop at every text size, the advanced
+    // choice open.
+    m_dialog->advancedButton()->click();
+    const QString snapshots = qEnvironmentVariable("FKS_SNAPSHOT_DIR");
+    for (const int percent : {80, 100, 125, 150}) {
+        theme::setScalePercent(percent);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::ApplicationFontChange);
+        QCoreApplication::processEvents();
+        const QString at = QStringLiteral("at %1%").arg(percent);
+        const QSize least = m_dialog->minimumSizeHint().expandedTo(m_dialog->minimumSize());
+        QVERIFY2(least.width() <= 1366 && least.height() <= 705,
+                 qPrintable(at + QStringLiteral(" %1x%2").arg(least.width()).arg(least.height())));
+        m_dialog->resize(1366, 705);
+        QCoreApplication::processEvents();
+        for (QWidget* w : std::initializer_list<QWidget*>{m_dialog->lyricsEdit(), m_dialog->listenChoice(),
+                                                          m_dialog->wordsFileButton(), m_dialog->startButton()})
+            QVERIFY2(w->isVisible() && w->width() > 0 && w->height() > 0, qPrintable(at));
+        QVERIFY2(m_dialog->lyricsEdit()->height() >= theme::px(80), qPrintable(at));
+        if (!snapshots.isEmpty())
+            m_dialog->grab().save(QDir(snapshots).filePath(QStringLiteral("new-1366x705-%1.png").arg(percent)));
+    }
+    theme::setScalePercent(100);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::ApplicationFontChange);
+    QCoreApplication::processEvents();
+    m_dialog->advancedButton()->click();
     // Nothing to time: refused before anything is made.
     m_dialog->lyricsEdit()->clear();
     m_dialog->setMusicFile(m_song);
