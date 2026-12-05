@@ -32,6 +32,8 @@
 #include <QRadioButton>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QScopeGuard>
+#include <QDirIterator>
 #include <QTest>
 #include <QUndoStack>
 
@@ -427,6 +429,14 @@ void TestSongMakerDialog::workThatCannotBeRemovedAtOnceIsNeverListed()
     file.write("RIFF");
     file.close();
     QVERIFY(QFile::setPermissions(held, QFile::ReadOwner | QFile::ExeOwner));
+    // Whatever happens below, the held folder is freed again (where it was,
+    // or where it was moved), so the test's files can be removed.
+    const QString workFolder = again.workFolder();
+    const auto freeAll = qScopeGuard([workFolder] {
+        QDirIterator it(workFolder, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (it.hasNext())
+            QFile::setPermissions(it.next(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    });
     QTest::mouseClick(again.saveButton(), Qt::LeftButton);
     QCOMPARE(again.page(), SongMakerDialog::Page::Songs);
     QVERIFY(!QFileInfo::exists(job));  // moved aside at once

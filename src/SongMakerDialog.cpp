@@ -120,20 +120,40 @@ QSet<QString>& beingRemoved()
 
 const QLatin1String kRemovingPrefix("removing-");
 
+// Moves a folder out of the way under a name of its own (its new path), or
+// returns it as it is if that is refused.
+QString moveAside(const QString& folder)
+{
+    if (QFileInfo(folder).fileName().startsWith(kRemovingPrefix))
+        return folder;
+    const QString aside = QFileInfo(folder).dir().filePath(kRemovingPrefix
+                                                            + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    return QDir().rename(folder, aside) ? aside : folder;
+}
+
 void retryRemoving(const QString& folder, int triesLeft)
 {
     if (QDir(folder).removeRecursively() || !QDir(folder).exists()) {
         beingRemoved().remove(folder);
         return;
     }
-    if (triesLeft <= 0) {
+    // Still there: moved aside if it can be by now.
+    const QString target = moveAside(folder);
+    if (target != folder) {
         beingRemoved().remove(folder);
-        qCWarning(lcUi).noquote() << "Song Maker: work files could not be removed from" << folder << ":"
-                                  << QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).join(
+        beingRemoved().insert(target);
+    }
+    if (triesLeft <= 0) {
+        // Given up for now. A folder moved aside is removed at the next
+        // start; one that could not be stays off the song list meanwhile.
+        if (QFileInfo(target).fileName().startsWith(kRemovingPrefix))
+            beingRemoved().remove(target);
+        qCWarning(lcUi).noquote() << "Song Maker: work files could not be removed from" << target << ":"
+                                  << QDir(target).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).join(
                                          QStringLiteral(", "));
         return;
     }
-    QTimer::singleShot(200, qApp, [folder, triesLeft] { retryRemoving(folder, triesLeft - 1); });
+    QTimer::singleShot(200, qApp, [target, triesLeft] { retryRemoving(target, triesLeft - 1); });
 }
 
 // Removes a folder of work files. On Windows a file just written (by the
@@ -141,15 +161,12 @@ void retryRemoving(const QString& folder, int triesLeft)
 // tried again a few times before giving up (and saying what was left).
 // What is left is first moved out of the way under a name of its own, so
 // that a late retry can never touch newer work; if even that is refused,
-// the folder is kept off the song list until it is gone.
+// the folder is kept off the song list (for as long as the program runs).
 void removeWorkFolder(const QString& folder)
 {
     if (folder.isEmpty() || QDir(folder).removeRecursively() || !QDir(folder).exists())
         return;
-    const QFileInfo info(folder);
-    const QString aside =
-        info.dir().filePath(kRemovingPrefix + QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QString target = QDir().rename(folder, aside) ? aside : folder;
+    const QString target = moveAside(folder);
     beingRemoved().insert(target);
     QTimer::singleShot(200, qApp, [target] { retryRemoving(target, 15); });
 }
