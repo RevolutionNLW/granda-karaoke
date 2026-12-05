@@ -36,6 +36,7 @@ public:
     void setPosition(qint64 ms, bool follow = false);
     qint64 position() const { return m_positionMs; }
     void setLoop(qint64 fromMs, qint64 toMs);
+    bool showsLoop() const { return m_loopTo > m_loopFrom; }
     void setSelectedLine(int line);
     int selectedLine() const { return m_selectedLine; }
 

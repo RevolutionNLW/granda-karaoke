@@ -105,8 +105,10 @@ int main(int argc, char** argv)
         return 1;
     }
     QTemporaryDir scratch;
-    const QString work = parser.value(QStringLiteral("work")).isEmpty() ? scratch.filePath(QStringLiteral("job"))
-                                                                         : parser.value(QStringLiteral("work"));
+    // Absolute: the engine's processes do not run in this folder.
+    const QString work = parser.value(QStringLiteral("work")).isEmpty()
+                             ? scratch.filePath(QStringLiteral("job"))
+                             : QFileInfo(parser.value(QStringLiteral("work"))).absoluteFilePath();
     MakeJob job(*setup, music, work);
     const QString way = parser.value(QStringLiteral("music-way"));
     if (!way.isEmpty() && way != QLatin1String("difference") && way != QLatin1String("stems")) {

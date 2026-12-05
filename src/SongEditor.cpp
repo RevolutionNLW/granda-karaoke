@@ -346,6 +346,10 @@ SongEditor::SongEditor(QWidget* parent)
     connect(m_play, &QPushButton::clicked, m_audio, &PreviewAudio::toggle);
     connect(m_audio, &PreviewAudio::playingChanged, this, [this](bool playing) {
         m_play->setText(playing ? tr("Pause") : tr("Play"));
+        // The player ends a part to repeat that lies past the song's end:
+        // it is no longer shown either.
+        if (!playing && !m_audio->looping() && m_timeline->showsLoop())
+            clearLoop();
     });
     connect(m_audio, &PreviewAudio::positionChanged, this, &SongEditor::onPosition);
     connect(m_audio, &PreviewAudio::problem, this, [this](const QString& text) {
