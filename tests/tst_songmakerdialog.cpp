@@ -9,7 +9,10 @@
 #include "SongSettings.h"
 #include "SongPair.h"
 #include "TestMedia.h"
+#include "KaraokePlayer.h"
 #include "maker/KaraokeProject.h"
+#include "maker/LyricsEditing.h"
+#include "maker/PlaybackLyrics.h"
 #include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
 #include "SongPreview.h"
@@ -88,6 +91,7 @@ private slots:
     void theEditorFitsALaptopScreen();
     void openedFromSettingsOnlyWhereSongsAreMade();
     void theMusicCanBeMadeAgainTheOtherWay();
+    void aSongGoesAllTheWayFromMakingToPlaying();
 
 private:
     void makeSong(const QString& title, const QString& words);
@@ -584,6 +588,60 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     QVERIFY(QDir(m_dialog->workFolder()).entryList({QStringLiteral("remake-*")}, QDir::Dirs).isEmpty());
     QVERIFY(loadProject(projectPath, &saved, nullptr));
     QVERIFY(saved.instrumentalMethod.isEmpty());
+}
+
+// The whole way, as the owner does it: made, corrected by hand, saved,
+// opened again (the correction is still there), exported as three files,
+// and played by Frankie's player with its modern lyrics where they were put.
+void TestSongMakerDialog::aSongGoesAllTheWayFromMakingToPlaying()
+{
+    makeSong(QStringLiteral("All The Way"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    SongEditor* editor = m_dialog->editor();
+    const qint64 made = m_dialog->project().lyrics.lines[0].startMs;
+    QVERIFY(made >= 0);
+    // Corrected: the line put 0.4 s later, and its part named.
+    QVERIFY(editor->edit(QStringLiteral("Move"), [made](KaraokeProject& p) { return moveLine(p.lyrics, 0, made + 400); }));
+    QVERIFY(editor->nameSection(0, QStringLiteral("Verse")));
+    const qint64 corrected = m_dialog->project().lyrics.lines[0].startMs;
+    QCOMPARE(corrected, made + 400);
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    const QString projectPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+
+    // Opened again: the hand work is there, and kept as hand work.
+    QVERIFY(m_dialog->editSong(projectPath));
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);
+    QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, corrected);
+    QVERIFY(m_dialog->project().lyrics.lines[0].manual);
+    QCOMPARE(m_dialog->project().lyrics.lines[0].section, QStringLiteral("Verse"));
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+
+    // Exported: the MP3, the CD+G and the modern lyrics, matching.
+    QTemporaryDir drive;
+    const QString summary = m_dialog->exportTo({projectPath}, drive.path());
+    QVERIFY2(summary.startsWith(QStringLiteral("1 song(s)")), qPrintable(summary));
+    const QString mp3 = drive.filePath(QStringLiteral("Test Band - All The Way.mp3"));
+    QVERIFY(QFile::exists(drive.filePath(QStringLiteral("Test Band - All The Way.cdg"))));
+    QVERIFY(QFile::exists(drive.filePath(QStringLiteral("Test Band - All The Way.fkslyrics"))));
+    const SongPairResult pair = resolveSongPair(mp3);
+    QVERIFY2(pair.pair.isValid(), qPrintable(pair.error));
+
+    // Played as on Frankie's laptop: the modern lyrics are shown, the line
+    // where it was put (in the MP3's own time), on the audio's clock.
+    KaraokePlayer player(nullptr, QStringLiteral("fakesink"));
+    QString failure;
+    connect(&player, &KaraokePlayer::errorOccurred, this, [&failure](const QString& m) { failure = m; });
+    QVERIFY(player.load(pair.pair));
+    player.play();
+    QTRY_VERIFY_WITH_TIMEOUT(player.positionMs() >= 1500, 15000);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    const auto modern = player.modernLyrics();
+    QVERIFY(modern);
+    QCOMPARE(modern->lines.size(), 1);
+    QCOMPARE(modern->lines[0].startMs, corrected + kMp3LyricsOffsetMs);
+    player.stop();
 }
 
 QTEST_MAIN(TestSongMakerDialog)
