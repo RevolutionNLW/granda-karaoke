@@ -750,12 +750,11 @@ void SongMakerDialog::onJobFinished()
     if (!error.isEmpty())
         qCWarning(lcUi).noquote() << "Song Maker:" << error;
     // Parts where singing was missed the first time, listened to again.
-    QList<TimeSpan> againParts;
-    QList<HeardWord> again;
-    if (!m_computerWrites && error.isEmpty() && readHeardAgain(job->heardAgainJson(), &againParts, &again)) {
-        qCInfo(lcUi).noquote() << "Song Maker: listened again to" << againParts.size() << "part(s), heard"
-                               << again.size() << "more word(s)";
-        heard = mergeHeard(heard, again, againParts);
+    if (!m_computerWrites && error.isEmpty()) {
+        int againParts = 0;
+        heard = withHeardAgain(heard, job->heardAgainJson(), &againParts);
+        if (againParts > 0)
+            qCInfo(lcUi).noquote() << "Song Maker: listened again to" << againParts << "part(s)";
     }
     m_project = KaraokeProject{};
     m_project.lyrics.title = m_title->text().trimmed();
@@ -905,12 +904,18 @@ void SongMakerDialog::timeWords(const QList<int>& lines)
 
 namespace {
 
+// Everything about a line that is kept (a line checked, or changed in any
+// way, while its words were being listened to is the user's: left alone).
 bool sameLine(const LyricLine& a, const LyricLine& b)
 {
-    if (a.text() != b.text() || a.startMs != b.startMs || a.endMs != b.endMs || a.words.size() != b.words.size())
+    if (a.startMs != b.startMs || a.endMs != b.endMs || a.manual != b.manual
+        || a.wordsTimedByListening != b.wordsTimedByListening || a.section != b.section
+        || a.words.size() != b.words.size())
         return false;
     for (int w = 0; w < a.words.size(); ++w) {
-        if (a.words[w].startMs != b.words[w].startMs || a.words[w].endMs != b.words[w].endMs)
+        const TimedWord& x = a.words[w];
+        const TimedWord& y = b.words[w];
+        if (x.text != y.text || x.startMs != y.startMs || x.endMs != y.endMs || x.confidence != y.confidence)
             return false;
     }
     return true;
@@ -941,10 +946,19 @@ void SongMakerDialog::onWordsTimed()
     // is the user's, and kept).
     WordTimingPlan plan = m_wordTimingPlan;
     const auto& now = m_project.lyrics.lines;
+    // Lines added, removed, split, joined or retyped meanwhile: the lines
+    // asked for may no longer be where they were, so none is timed.
+    if (now.size() != m_wordTimingBefore.size() || wordsOf(now) != wordsOf(m_wordTimingBefore)) {
+        qCInfo(lcUi) << "Song Maker: the lines changed while their words were being timed; nothing applied";
+        setStatus(QStringLiteral("The lines were changed while their words were being timed, so nothing was changed. "
+                                 "Choose Again > Time the Words again if you want."),
+                  true);
+        return;
+    }
     int changedMeanwhile = 0;
     for (auto it = plan.partsOfLine.begin(); it != plan.partsOfLine.end();) {
         const int l = it.key();
-        if (now.size() != m_wordTimingBefore.size() || l >= now.size() || !sameLine(now[l], m_wordTimingBefore[l])) {
+        if (l >= now.size() || !sameLine(now[l], m_wordTimingBefore[l])) {
             ++changedMeanwhile;
             it = plan.partsOfLine.erase(it);
         } else {

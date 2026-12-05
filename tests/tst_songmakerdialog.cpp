@@ -101,6 +101,7 @@ private slots:
     void whenListeningAgainFailsTheLinesWaitForTheUser();
     void wordsOfAPlacedLineAreTimedKeptAndExported();
     void leavingWhileTimingWordsAsksAndStops();
+    void whatTheUserDoesWhileListeningIsKept();
 
 private:
     void makeSong(const QString& title, const QString& words);
@@ -942,6 +943,39 @@ void TestSongMakerDialog::leavingWhileTimingWordsAsksAndStops()
     QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
     QVERIFY(!m_dialog->timingWords());
     QCOMPARE(projectToJson(m_dialog->project()), placed);
+}
+
+// While the words are being listened to, the user goes on working: a line
+// they check or change meanwhile is theirs, and a change to the lines
+// themselves sets the whole result aside.
+void TestSongMakerDialog::whatTheUserDoesWhileListeningIsKept()
+{
+    qputenv("FKS_FAKE_PART_WORDS", "error");
+    makeSong(QStringLiteral("Busy User"), QStringLiteral("a little tune\nsing it again"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    m_dialog->lineTable()->item(1, 0)->setText(QStringLiteral("0:03"));
+    SongEditor* editor = m_dialog->editor();
+    qputenv("FKS_FAKE_PART_WORDS", "sing:600:900,it:900:1100,again:1300:1800");
+
+    // "It Is Right" on the line while it is listened to.
+    QVERIFY(editor->timeWordsOfPlacedLines());
+    editor->setCurrentLine(1);
+    QVERIFY(editor->looksRight());
+    const QByteArray checked = projectToJson(m_dialog->project());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    QCOMPARE(projectToJson(m_dialog->project()), checked);
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("changed while listening")),
+             qPrintable(m_dialog->statusLabel()->text()));
+
+    // A line added meanwhile: nothing is applied.
+    editor->undoStack()->undo();  // the line waits again
+    QVERIFY(wordsNeedTiming(m_dialog->project().lyrics.lines[1]));
+    QVERIFY(editor->timeWordsOfPlacedLines());
+    QVERIFY(editor->edit(QStringLiteral("Copy"), [](KaraokeProject& p) { return duplicateLine(p.lyrics, 0) >= 0; }));
+    const QByteArray copied = projectToJson(m_dialog->project());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    QCOMPARE(projectToJson(m_dialog->project()), copied);
+    QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("nothing was changed")));
 }
 
 QTEST_MAIN(TestSongMakerDialog)

@@ -128,6 +128,9 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         return 1;
     const QString work = scratch.filePath(QStringLiteral("job"));
     maker::MakeJob job(*setup, musicFile, work);
+    // The words given: where they are missed, the job listens again.
+    if (!lyricsFile.isEmpty())
+        job.setWordsToTime(maker::linesFromText(QString::fromUtf8(readAll(lyricsFile))));
     QElapsedTimer clock;
     clock.start();
     QString stage;
@@ -149,7 +152,12 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
     if (job.stage() != maker::MakeJob::Stage::Done)
         return 1;
 
-    const QList<maker::HeardWord> heard = maker::heardWordsFromWhisperJson(readAll(job.heardJson()), &error);
+    QList<maker::HeardWord> heard = maker::heardWordsFromWhisperJson(readAll(job.heardJson()), &error);
+    if (!lyricsFile.isEmpty() && error.isEmpty()) {
+        int again = 0;
+        heard = maker::withHeardAgain(heard, job.heardAgainJson(), &again);
+        report.note(QStringLiteral("Listened again"), QStringLiteral("%1 part(s) where words were missed").arg(again));
+    }
     report.check(!heard.isEmpty(), QStringLiteral("Words heard with their times"),
                  heard.isEmpty() ? error : QStringLiteral("%1 words").arg(heard.size()));
     if (heard.isEmpty())

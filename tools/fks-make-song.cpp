@@ -150,12 +150,25 @@ int main(int argc, char** argv)
                 out << "the words changed: refused" << Qt::endl;
                 return 4;
             }
-            for (int l = 0; l < second.size(); ++l)
-                out << "  line " << l + 1 << ": " << (first[l].startMs >= 0 ? QString::number(first[l].startMs / 1000.0)
-                                                                              : QStringLiteral("-"))
-                    << " -> " << (second[l].startMs >= 0 ? QString::number(second[l].startMs / 1000.0) : QStringLiteral("-"))
-                    << Qt::endl;
-            project.lyrics.lines = second;
+            // Written back: lines set by hand exactly as they were (only the
+            // others take the times found), and every part name kept.
+            const auto at = [](qint64 ms) { return ms >= 0 ? QString::number(ms / 1000.0) : QStringLiteral("-"); };
+            QList<LyricLine> written = project.lyrics.lines;
+            for (int l = 0; l < second.size(); ++l) {
+                const LyricLine& original = project.lyrics.lines[l];
+                out << "  line " << l + 1 << ": project " << at(original.startMs)
+                    << (original.manual ? " (by hand, kept)" : "") << ", first " << at(first[l].startMs)
+                    << ", again " << at(second[l].startMs) << Qt::endl;
+                if (!original.manual) {
+                    written[l] = second[l];
+                    written[l].section = original.section;
+                }
+            }
+            if (wordsOf(written) != wordsOf(project.lyrics.lines)) {
+                out << "the words changed: refused" << Qt::endl;
+                return 4;
+            }
+            project.lyrics.lines = written;
             project.heard = heard;
         } else {
             const QString which = parser.value(QStringLiteral("time-words"));
@@ -250,7 +263,20 @@ int main(int argc, char** argv)
     const QString work = parser.value(QStringLiteral("work")).isEmpty()
                              ? scratch.filePath(QStringLiteral("job"))
                              : QFileInfo(parser.value(QStringLiteral("work"))).absoluteFilePath();
+    // The words given, read first: where the first listening missed them,
+    // the job listens again (as in the program).
+    QList<LyricLine> supplied;
+    if (parser.isSet(QStringLiteral("lyrics"))) {
+        QFile text(parser.value(QStringLiteral("lyrics")));
+        if (!text.open(QIODevice::ReadOnly)) {
+            out << "Cannot read the lyrics file" << Qt::endl;
+            return 1;
+        }
+        supplied = linesFromText(QString::fromUtf8(text.readAll()));
+    }
     MakeJob job(*setup, music, work);
+    if (!supplied.isEmpty())
+        job.setWordsToTime(supplied);
     const QString way = parser.value(QStringLiteral("music-way"));
     if (!way.isEmpty() && way != QLatin1String("difference") && way != QLatin1String("stems")) {
         out << "--music-way is difference or stems" << Qt::endl;
@@ -280,7 +306,13 @@ int main(int argc, char** argv)
         out << "Failed: no transcription" << Qt::endl;
         return 1;
     }
-    const QList<HeardWord> heard = heardWordsFromWhisperJson(heardFile.readAll(), &why);
+    QList<HeardWord> heard = heardWordsFromWhisperJson(heardFile.readAll(), &why);
+    if (parser.isSet(QStringLiteral("lyrics")) && why.isEmpty()) {
+        int again = 0;
+        heard = withHeardAgain(heard, job.heardAgainJson(), &again);
+        if (again > 0)
+            out << "Listened again to " << again << " part(s) where words were missed" << Qt::endl;
+    }
     KaraokeProject project;
     project.lyrics.title = parser.value(QStringLiteral("title"));
     project.lyrics.artist = parser.value(QStringLiteral("artist"));
@@ -291,12 +323,6 @@ int main(int argc, char** argv)
     project.separationModel = setup->separationModel + QStringLiteral(" (vocals); instrumental = original - vocals");
     project.heard = heard.mid(0, kMaxProjectHeardWords);
     if (parser.isSet(QStringLiteral("lyrics"))) {
-        QFile text(parser.value(QStringLiteral("lyrics")));
-        if (!text.open(QIODevice::ReadOnly)) {
-            out << "Cannot read the lyrics file" << Qt::endl;
-            return 1;
-        }
-        const QList<LyricLine> supplied = linesFromText(QString::fromUtf8(text.readAll()));
         project.lyrics.lines = supplied;
         AlignmentReport report = alignLyrics(project.lyrics.lines, heard);
         tidyTimes(project.lyrics.lines, project.lyrics.durationMs);

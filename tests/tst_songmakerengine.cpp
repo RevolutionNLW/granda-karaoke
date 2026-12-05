@@ -4,6 +4,8 @@
 #include "maker/LyricsAlignment.h"
 #include "maker/BeatTracker.h"
 #include "maker/MakerEngine.h"
+#include <QProcess>
+#include "maker/PartListener.h"
 #include "maker/SoundLevel.h"
 
 #include <QDir>
@@ -96,6 +98,8 @@ private slots:
     void listeningProblemIsReported();
     void theMusicIsMadeAgainOnItsOwn();
     void wordsMissedAreListenedForAgain();
+    void theToolListensAgainToo();
+    void aPartTheEngineIsStuckOnIsGivenUp();
 
 private:
     QTemporaryDir m_dir;
@@ -279,6 +283,61 @@ void TestSongMakerEngine::wordsMissedAreListenedForAgain()
     failing.setWordsToTime(linesFromText(QStringLiteral("a little tune\nsing it again")));
     QCOMPARE(runJob(failing).stage, MakeJob::Stage::Done);
     QVERIFY(!readHeardAgain(failing.heardAgainJson(), &parts, &heard) || heard.isEmpty());
+}
+
+// fks-make-song makes songs the way the program does: words it gives that
+// the first listening missed are listened for again.
+void TestSongMakerEngine::theToolListensAgainToo()
+{
+    QTemporaryDir out;
+    const QString lyrics = out.filePath(QStringLiteral("words.txt"));
+    {
+        QFile f(lyrics);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("a little tune\nsing it again\n");
+    }
+    const auto run = [&](const QByteArray& partWords, QString* output) {
+        QProcess tool;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("FKS_FAKE_ENGINE"), QStringLiteral("ok"));
+        env.insert(QStringLiteral("FKS_FAKE_PART_WORDS"), QString::fromUtf8(partWords));
+        tool.setProcessEnvironment(env);
+        tool.setProcessChannelMode(QProcess::MergedChannels);
+        tool.start(QStringLiteral(FKS_MAKE_SONG),
+                   {QStringLiteral("--engine"), m_engine, QStringLiteral("--lyrics"), lyrics, QStringLiteral("--title"),
+                    QStringLiteral("Tool Song"), QStringLiteral("--artist"), QStringLiteral("Test Band"),
+                    QStringLiteral("--out"), out.filePath(QStringLiteral("songs")), m_song});
+        if (!tool.waitForFinished(120000))
+            tool.kill();
+        *output = QString::fromUtf8(tool.readAll());
+        return tool.exitStatus() == QProcess::NormalExit ? tool.exitCode() : -1;
+    };
+    QString output;
+    QCOMPARE(run("sing:300:600,it:600:800,again:800:1200", &output), 0);
+    QVERIFY2(output.contains(QStringLiteral("Listened again to 1 part(s)")), qPrintable(output));
+    QVERIFY2(output.contains(QStringLiteral("0 line(s) to check by hand")), qPrintable(output));
+    // Not heard even then: the line is never guessed, and nothing is saved.
+    QCOMPARE(run("error", &output), 3);
+    QVERIFY2(output.contains(QStringLiteral("1 line(s) to check by hand")), qPrintable(output));
+}
+
+// The engine stuck on a part is stopped after a while; the rest still runs.
+void TestSongMakerEngine::aPartTheEngineIsStuckOnIsGivenUp()
+{
+    qputenv("FKS_FAKE_PART_WORDS", "hang");
+    QTemporaryDir work;
+    PartListener listener(*EngineSetup::load(m_engine, nullptr), m_song, {{0, 1500}, {2000, 3500}},
+                          work.filePath(QStringLiteral("parts")));
+    listener.setPartDeadlineMs(800);
+    QSignalSpy finished(&listener, &PartListener::finished);
+    QElapsedTimer clock;
+    clock.start();
+    listener.start();
+    QVERIFY(finished.wait(30000));
+    QVERIFY(clock.elapsed() < 20000);
+    QCOMPARE(listener.partsTimedOut(), 2);
+    QVERIFY(listener.heard().isEmpty());
+    QVERIFY(!listener.error().isEmpty());  // said plainly, nothing changed
 }
 
 QTEST_GUILESS_MAIN(TestSongMakerEngine)

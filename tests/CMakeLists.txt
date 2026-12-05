@@ -34,7 +34,9 @@ target_compile_definitions(tst_songmakerexport PRIVATE FKS_SOURCE_DIR="${CMAKE_S
 add_executable(fks-fake-engine fks-fake-engine.cpp)
 fks_add_test(tst_songmakerengine LIBS fks_maker)
 add_dependencies(tst_songmakerengine fks-fake-engine)
-target_compile_definitions(tst_songmakerengine PRIVATE FKS_FAKE_ENGINE="$<TARGET_FILE:fks-fake-engine>")
+target_compile_definitions(tst_songmakerengine PRIVATE FKS_FAKE_ENGINE="$<TARGET_FILE:fks-fake-engine>"
+                           FKS_MAKE_SONG="$<TARGET_FILE:fks-make-song>")
+add_dependencies(tst_songmakerengine fks-make-song)
 fks_add_test(tst_songmakerdialog LIBS fks_core ENV "QT_QPA_PLATFORM=offscreen;FKS_MAKER_AUDIO_SINK=fakesink")
 fks_add_test(tst_songeditor LIBS fks_core fks_maker ENV "QT_QPA_PLATFORM=offscreen;FKS_MAKER_AUDIO_SINK=fakesink")
 add_dependencies(tst_songmakerdialog fks-fake-engine)
