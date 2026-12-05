@@ -75,21 +75,39 @@ int countInNear(const KaraokeProject& p, qint64 startMs)
     return best;
 }
 
-// Count-ins set by hand stay with their line when it moves.
+// A timed line starts near enough to this entrance (as countInNear) to
+// own its count-in.
+bool lineStartsNear(const KaraokeProject& p, qint64 entranceMs)
+{
+    const double bpm = p.timing.hasGrid() ? p.timing.bpmAt(entranceMs) : 0;
+    const qint64 near = std::max<qint64>(600, bpm > 0 ? std::llround(60000.0 / bpm) : 0);
+    return std::any_of(p.lyrics.lines.cbegin(), p.lyrics.lines.cend(), [&](const LyricLine& line) {
+        return line.startMs >= 0 && std::llabs(line.startMs - entranceMs) <= near;
+    });
+}
+
+// Count-ins set by hand stay with their line when it moves, and go with it
+// when it is deleted or merged into the line before (none is left leading
+// into nothing).
 void countInsFollowLines(const KaraokeProject& before, KaraokeProject& after)
 {
     const auto& was = before.lyrics.lines;
     const auto& now = after.lyrics.lines;
-    if (was.size() != now.size())
-        return;
-    for (int i = 0; i < was.size(); ++i) {
-        if (was[i].startMs < 0 || now[i].startMs < 0 || was[i].startMs == now[i].startMs)
-            continue;
-        for (CountIn& c : after.countIns) {
-            if (c.manual && c.entranceMs == was[i].startMs)
-                c.entranceMs = now[i].startMs;
+    if (was.size() == now.size() && before.countIns.size() == after.countIns.size()) {
+        QList<qint64> moved(after.countIns.size(), 0);
+        for (int i = 0; i < was.size(); ++i) {
+            if (was[i].startMs < 0 || now[i].startMs < 0 || was[i].startMs == now[i].startMs)
+                continue;
+            const int c = countInNear(before, was[i].startMs);
+            if (c >= 0 && after.countIns[c].manual)
+                moved[c] = now[i].startMs - was[i].startMs;
         }
+        for (int c = 0; c < moved.size(); ++c)
+            after.countIns[c].entranceMs += moved[c];
     }
+    after.countIns.removeIf([&](const CountIn& c) {
+        return c.manual && lineStartsNear(before, c.entranceMs) && !lineStartsNear(after, c.entranceMs);
+    });
 }
 
 constexpr int kMergeNudge = 1000;
@@ -407,15 +425,24 @@ SongEditor::SongEditor(QWidget* parent)
                          false);
             return;
         }
+        const qint64 now = m_audio->positionNow();
+        if (now < 0)
+            return;  // the music is still on its way to where it was moved
         if (along)
-            tapAlong(m_audio->positionNow(), m_wall.elapsed());
+            tapAlong(now, m_wall.elapsed());
         else
-            tapTempo(m_audio->positionNow(), m_wall.elapsed());
+            tapTempo(now, m_wall.elapsed());
     };
     connect(m_tapTempo, &QPushButton::clicked, this, [tap] { tap(false); });
     connect(m_tapAlong, &QPushButton::clicked, this, [tap] { tap(true); });
-    connect(m_beatHere, &QPushButton::clicked, this, [this] { beatHere(m_audio->positionNow()); });
-    connect(m_barHere, &QPushButton::clicked, this, [this] { barStartsHere(m_audio->positionNow()); });
+    connect(m_beatHere, &QPushButton::clicked, this, [this] {
+        if (const qint64 now = m_audio->positionNow(); now >= 0)
+            beatHere(now);
+    });
+    connect(m_barHere, &QPushButton::clicked, this, [this] {
+        if (const qint64 now = m_audio->positionNow(); now >= 0)
+            barStartsHere(now);
+    });
     connect(m_findBeat, &QPushButton::clicked, this, &SongEditor::findTheBeatAgain);
 
     // The count-in.
@@ -568,7 +595,10 @@ SongEditor::SongEditor(QWidget* parent)
     key(QKeySequence(Qt::Key_Space), [this] { m_audio->toggle(); });
     key(QKeySequence(Qt::Key_T), [tap] { tap(false); });
     key(QKeySequence(Qt::Key_A), [tap] { tap(true); });
-    key(QKeySequence(Qt::Key_B), [this] { beatHere(m_audio->positionNow()); });
+    key(QKeySequence(Qt::Key_B), [this] {
+        if (const qint64 now = m_audio->positionNow(); now >= 0)
+            beatHere(now);
+    });
     key(QKeySequence(Qt::Key_L), [this] { m_audio->looping() ? clearLoop() : loopLine(); });
     key(QKeySequence(Qt::Key_N), [this] { nextFlag(); });
     key(QKeySequence(Qt::Key_BracketLeft), [this] { nudge(-50); });
@@ -651,9 +681,11 @@ void SongEditor::close()
     showFlags();
     m_undo->clear();
     m_waveforms.clear();
+    m_waveLoading.clear();
     m_taps.clear();
     m_finding = false;
     m_line = -1;
+    onPosition(0);  // nothing loaded: no playhead left where the last song was
     updateButtons();
 }
 
@@ -1338,6 +1370,7 @@ void SongEditor::loadRecording()
     const bool looping = m_audio->looping();
     const qint64 loopFrom = m_audio->loopFromMs(), loopTo = m_audio->loopToMs();
     if (!m_audio->load(path, offset, at)) {
+        onPosition(0);
         updateButtons();
         return;
     }
@@ -1358,6 +1391,9 @@ void SongEditor::loadWaveform()
         m_timeline->setWaveform(known);
         return;
     }
+    if (m_waveLoading.contains(path))
+        return;  // already on its way (shown when it comes, if still wanted)
+    m_waveLoading.insert(path);
     // The Song Maker's own MP3s (the music, the voice) come that much late;
     // the original recording does not.
     const qint64 offset = path == m_original ? 0 : kMp3LyricsOffsetMs;
@@ -1368,7 +1404,10 @@ void SongEditor::loadWaveform()
         QString error;
         const bool ok = maker::loadWaveform(path, offset, outline.get(), &error, [stop] { return stop->load(); });
         QMetaObject::invokeMethod(qApp, [self, path, outline, ok, stop] {
-            if (!self || stop->load() || !ok)
+            if (!self || stop->load())
+                return;
+            self->m_waveLoading.remove(path);
+            if (!ok)
                 return;
             self->m_waveforms.insert(path, outline);
             if (self->m_recording->currentData().toString() == path)

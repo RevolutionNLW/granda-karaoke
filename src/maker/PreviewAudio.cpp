@@ -80,6 +80,9 @@ void PreviewAudio::unload()
     m_path.clear();
     m_ready = false;
     m_pendingSeek = m_seekHoldMs = -1;
+    // Nothing loaded: nothing of the last recording's place or length is kept.
+    m_positionMs = m_durationMs = m_offsetMs = 0;
+    m_atEnd = false;
     if (m_playing) {
         m_playing = false;
         emit playingChanged(false);
@@ -140,12 +143,15 @@ bool PreviewAudio::seekFile(qint64 songMs)
 
 qint64 PreviewAudio::positionNow() const
 {
-    if (!m_pipeline || !m_ready || !m_playing || m_seekHoldMs >= 0 || m_pendingSeek >= 0)
+    if (m_pipeline && m_playing && (!m_ready || m_seekHoldMs >= 0 || m_pendingSeek >= 0))
+        return -1;
+    if (!m_pipeline || !m_ready || !m_playing)
         return m_positionMs;
     gint64 position = 0;
     if (!gst_element_query_position(m_pipeline, GST_FORMAT_TIME, &position) || position < 0)
         return m_positionMs;
-    return std::max<qint64>(0, position / GST_MSECOND - m_offsetMs);
+    const qint64 songMs = std::max<qint64>(0, position / GST_MSECOND - m_offsetMs);
+    return m_durationMs > 0 ? std::min(songMs, m_durationMs) : songMs;
 }
 
 void PreviewAudio::setLoop(qint64 fromMs, qint64 toMs)
@@ -183,12 +189,17 @@ void PreviewAudio::tick()
             }
             break;
         case GST_MESSAGE_EOS:
-            if (looping()) {
-                seekFile(m_loopFrom);
+            // Round the loop again only if it starts before the end (and the
+            // audio can go there); otherwise the loop is over and so is the song.
+            if (looping() && (m_durationMs <= 0 || m_loopFrom < m_durationMs) && seekFile(m_loopFrom)) {
+                m_positionMs = m_loopFrom;
+                emit positionChanged(m_positionMs);
             } else {
+                clearLoop();
                 gst_element_set_state(m_pipeline, GST_STATE_PAUSED);
                 m_atEnd = true;
-                m_positionMs = std::max(m_positionMs, m_durationMs);
+                if (m_durationMs > 0)
+                    m_positionMs = m_durationMs;
                 if (m_playing) {
                     m_playing = false;
                     emit playingChanged(false);
@@ -228,7 +239,9 @@ void PreviewAudio::tick()
     gint64 position = 0;
     if (!gst_element_query_position(m_pipeline, GST_FORMAT_TIME, &position) || position < 0)
         return;
-    const qint64 songMs = std::max<qint64>(0, position / GST_MSECOND - m_offsetMs);
+    qint64 songMs = std::max<qint64>(0, position / GST_MSECOND - m_offsetMs);
+    if (m_durationMs > 0)
+        songMs = std::min(songMs, m_durationMs);
     if (m_playing && looping() && songMs >= m_loopTo) {
         seek(m_loopFrom);
         return;

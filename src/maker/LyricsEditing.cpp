@@ -111,9 +111,10 @@ bool setLineStart(SongLyrics& lyrics, int index, qint64 ms)
         return false;
     LyricLine& line = lyrics.lines[index];
     completeLineWords(line);
-    const qint64 start = std::clamp(ms, roomFrom(lyrics, index), line.endMs - kMinLineMs);
-    if (start < roomFrom(lyrics, index))
+    const qint64 lo = roomFrom(lyrics, index), hi = line.endMs - kMinLineMs;
+    if (hi < lo)
         return false;
+    const qint64 start = std::clamp(ms, lo, hi);
     line.startMs = start;
     line.words.first().startMs = start;
     fitWords(line);
@@ -127,9 +128,10 @@ bool setLineEnd(SongLyrics& lyrics, int index, qint64 ms)
         return false;
     LyricLine& line = lyrics.lines[index];
     completeLineWords(line);
-    const qint64 end = std::clamp(ms, line.startMs + kMinLineMs, roomTo(lyrics, index));
-    if (end > roomTo(lyrics, index))
+    const qint64 lo = line.startMs + kMinLineMs, hi = roomTo(lyrics, index);
+    if (hi < lo)
         return false;
+    const qint64 end = std::clamp(ms, lo, hi);
     line.endMs = end;
     fitWords(line);
     line.manual = true;
@@ -188,17 +190,22 @@ bool splitLine(SongLyrics& lyrics, int index, int word)
     LyricLine& line = lyrics.lines[index];
     if (word <= 0 || word >= line.words.size())
         return false;
-    completeLineWords(line);
+    LyricLine first = line;
+    completeLineWords(first);
     LyricLine second;
-    second.words = line.words.mid(word);
-    line.words = line.words.mid(0, word);
-    if (timed(line)) {
+    second.words = first.words.mid(word);
+    first.words = first.words.mid(0, word);
+    if (timed(first)) {
         second.startMs = second.words.first().startMs;
-        second.endMs = line.endMs;
-        line.endMs = std::max(line.startMs + 1, std::min(line.words.last().endMs, second.startMs));
-        line.words.last().endMs = line.endMs;
+        second.endMs = first.endMs;
+        first.endMs = std::max(first.startMs + 1, std::min(first.words.last().endMs, second.startMs));
+        first.words.last().endMs = first.endMs;
+        // Each half must still be long enough to be edited (and shown).
+        if (first.endMs - first.startMs < kMinLineMs || second.endMs - second.startMs < kMinLineMs)
+            return false;
     }
-    line.manual = second.manual = true;
+    first.manual = second.manual = true;
+    line = first;
     lyrics.lines.insert(index + 1, second);
     return true;
 }

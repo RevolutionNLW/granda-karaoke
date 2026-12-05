@@ -207,6 +207,23 @@ void TestSongEditor::linesAreSplitMergedDuplicatedAndPlaced()
     QVERIFY(consistent(s));
     QVERIFY(!splitLine(s, 0, 0));
     QVERIFY(!splitLine(s, 0, 1));  // one word: nothing to split
+    // A half shorter than the least a line lasts is not made.
+    SongLyrics quick = song();
+    quick.lines[1] = timedLine(5000, {QStringLiteral("a"), QStringLiteral("tune")}, 120);
+    const SongLyrics unsplit = quick;
+    QVERIFY(!splitLine(quick, 1, 1));
+    QCOMPARE(quick.lines.size(), unsplit.lines.size());
+    QCOMPARE(quick.lines[1].text(), unsplit.lines[1].text());
+    QCOMPARE(quick.lines[1].endMs, unsplit.lines[1].endMs);
+    // A line already that short (from an old file) cannot be dragged into
+    // nonsense: its edges are refused rather than clamped the wrong way.
+    quick.lines[0] = timedLine(3000, {QStringLiteral("the"), QStringLiteral("kettle")}, 1000);
+    quick.lines[1] = timedLine(5000, {QStringLiteral("a")}, 100);
+    QVERIFY(!setLineStart(quick, 1, 4000));
+    QCOMPARE(quick.lines[1].startMs, qint64(5000));
+    quick.lines[2] = timedLine(5100, {QStringLiteral("down")}, 500);
+    QVERIFY(!setLineEnd(quick, 1, 9000));
+    QCOMPARE(quick.lines[1].endMs, qint64(5100));
     QVERIFY(mergeWithNext(s, 0));
     QCOMPARE(s.lines.size(), 3);
     QCOMPARE(s.lines[0].text(), QStringLiteral("the kettle sings"));
@@ -267,6 +284,10 @@ void TestSongEditor::thePlayerSeeksAndRepeats()
     audio.play();
     QTest::qWait(400);
     QVERIFY2(audio.positionMs() > 2150 && audio.positionMs() < 2800, qPrintable(QString::number(audio.positionMs())));
+    // A tap while the music is still on its way somewhere else is not taken.
+    audio.seek(3000);
+    QCOMPARE(audio.positionNow(), qint64(-1));
+    QTRY_VERIFY_WITH_TIMEOUT(audio.positionNow() >= 3000, 2000);
     // Repeating: it goes to the start of the part and never past its end.
     audio.setLoop(1000, 1500);
     QVERIFY(audio.positionMs() <= 1100);
@@ -290,7 +311,20 @@ void TestSongEditor::thePlayerSeeksAndRepeats()
     audio.seek(audio.durationMs() - 200);
     audio.play();
     QTRY_VERIFY_WITH_TIMEOUT(!audio.isPlaying(), 3000);
+    QVERIFY(audio.positionMs() <= audio.durationMs());
+    // A part to repeat that starts past the end is not gone round forever:
+    // the song ends.
+    audio.setLoop(audio.durationMs() + 500, audio.durationMs() + 2000);
+    audio.play();
+    QTRY_VERIFY_WITH_TIMEOUT(!audio.isPlaying(), 3000);
+    QVERIFY(!audio.looping());
+    QVERIFY(audio.positionMs() <= audio.durationMs());
     QCOMPARE(problems.count(), 0);
+    // Nothing loaded: nothing is kept of the last recording.
+    audio.unload();
+    QCOMPARE(audio.positionMs(), qint64(0));
+    QCOMPARE(audio.durationMs(), qint64(0));
+    QCOMPARE(audio.positionNow(), qint64(0));
 }
 
 void TestSongEditor::timelineDragsAskForChanges()
@@ -411,6 +445,16 @@ void TestSongEditor::countInsSetByHandFollowTheirLine()
         off = off || (c.entranceMs == 10000 && !c.enabled);
     QVERIFY(off);
     QVERIFY(countInsForPlayback(p).size() < p.countIns.size());
+    // The line merged into the one before: its count-in goes too (none is
+    // left leading into nothing, and a line put there later gets its own).
+    QVERIFY(editor.edit(QStringLiteral("Merge"), [](KaraokeProject& x) { return mergeWithNext(x.lyrics, 1); }));
+    for (const CountIn& c : p.countIns)
+        QVERIFY2(std::llabs(c.entranceMs - 10000) > 600, qPrintable(QString::number(c.entranceMs)));
+    editor.undoStack()->undo();
+    off = false;
+    for (const CountIn& c : p.countIns)
+        off = off || (c.entranceMs == 10000 && !c.enabled && c.manual);
+    QVERIFY(off);
 }
 
 void TestSongEditor::tappingSetsTheTempo()

@@ -44,8 +44,10 @@ private:
     Mode m_mode = Mode::Modern;
     qint64 m_songMs = 0;
     bool m_hasLyrics = false;
-    bool m_stale = false;           // made again when next shown
-    maker::KaraokeProject m_project;
+    bool m_stale = false;           // the project changed: checked again when next shown
+    bool m_modernStale = false;     // each kind is made only when it is shown
+    bool m_cdgStale = false;
+    maker::KaraokeProject m_project;  // every line with its time (once checked)
     QString m_why;                  // why there is nothing to show
     lyrics::ModernLyrics m_modern;
     cdg::CdgDecoder m_cdg;

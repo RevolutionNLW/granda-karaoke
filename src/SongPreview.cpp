@@ -27,7 +27,7 @@ void SongPreview::clear()
 {
     m_project = {};
     m_hasLyrics = false;
-    m_stale = false;
+    m_stale = m_modernStale = m_cdgStale = false;
     m_modern = {};
     m_cdg.clear();
     m_cdgImage = {};
@@ -60,29 +60,39 @@ qint64 SongPreview::playerMs() const
 
 void SongPreview::rebuild()
 {
-    m_stale = false;
-    m_hasLyrics = false;
-    maker::KaraokeProject project = m_project;
-    if (project.lyrics.lines.isEmpty()) {
-        m_why = tr("No lyrics yet");
-        return;
+    if (m_stale) {
+        m_stale = false;
+        m_hasLyrics = false;
+        if (m_project.lyrics.lines.isEmpty()) {
+            m_why = tr("No lyrics yet");
+            return;
+        }
+        QString error;
+        if (!maker::completeTimes(m_project.lyrics, &error)) {
+            m_why = tr("Every line needs a time before the lyrics can be shown (%1)").arg(error);
+            return;
+        }
+        m_hasLyrics = true;
+        m_modernStale = m_cdgStale = true;
     }
-    QString error;
-    if (!maker::completeTimes(project.lyrics, &error)) {
-        m_why = tr("Every line needs a time before the lyrics can be shown (%1)").arg(error);
+    if (!m_hasLyrics)
         return;
+    // Only what is shown: the CD+G (the slower) is not made again on every
+    // change while the modern lyrics are being looked at.
+    if (m_mode == Mode::Modern && m_modernStale) {
+        m_modern = maker::modernLyricsFor(m_project, {}, {});
+        m_modernStale = false;
+    } else if (m_mode == Mode::Cdg && m_cdgStale) {
+        const QByteArray cdg = maker::cdgFor(m_project);
+        m_cdg.setData(std::vector<std::uint8_t>(cdg.begin(), cdg.end()));
+        m_cdgRevision = ~std::uint64_t(0);
+        m_cdgStale = false;
     }
-    m_modern = maker::modernLyricsFor(project, {}, {});
-    const QByteArray cdg = maker::cdgFor(project);
-    m_cdg.setData(std::vector<std::uint8_t>(cdg.begin(), cdg.end()));
-    m_cdgRevision = ~std::uint64_t(0);
-    m_hasLyrics = true;
 }
 
 void SongPreview::paintEvent(QPaintEvent*)
 {
-    if (m_stale)
-        rebuild();
+    rebuild();  // nothing to do unless the project or the mode changed
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);

@@ -41,7 +41,9 @@ public:
     void seek(qint64 songMs);
     qint64 positionMs() const { return m_positionMs; }
     // The position this moment (asked of the audio now, not at the last
-    // tick): for taps on the beat.
+    // tick): for taps on the beat. -1 while playing and a seek has not yet
+    // reached the audio (what is heard is not where the music is going):
+    // a tap then is not taken.
     qint64 positionNow() const;
     // 0 until known; for an MP3 without a Xing header, an estimate.
     qint64 durationMs() const { return m_durationMs; }

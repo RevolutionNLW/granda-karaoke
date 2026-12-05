@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QList>
 #include <QPointer>
+#include <QSet>
 #include <QWidget>
 
 #include <atomic>
@@ -212,6 +213,7 @@ private:
     QList<maker::ReviewFlag> m_flags;
     int m_flag = -1;
     QHash<QString, std::shared_ptr<const maker::Waveform>> m_waveforms;  // by recording
+    QSet<QString> m_waveLoading;  // recordings whose outline is being made
 
     QList<qint64> m_taps;
     qint64 m_lastTapWall = -1;
