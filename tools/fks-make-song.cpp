@@ -12,16 +12,29 @@
 //
 // Only finds the beat of a music file (as is done for a song's music without
 // the voice) and prints it: tempo, time signature, how sure, the grid.
+//
+//   fks-make-song --project <copy.fksproj> --voice <voice audio> --out <new.fksproj>
+//                 (--listen-again | --time-words hand|all)
+//
+// For checking the timing on a song already made, on a COPY of its project
+// (the copy is only read; the result is written to --out): --listen-again
+// times the project's words from what was heard as making it would, then
+// listens again to the parts it missed; --time-words times the words of the
+// lines placed by hand (or of all timed lines) from their starts. Prints
+// what was timed (line numbers and times only).
 #include "maker/AudioConvert.h"
 #include "maker/BeatTracker.h"
 #include "maker/KaraokeProject.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
+#include "maker/PartListener.h"
+#include "maker/PlaybackLyrics.h"
 #include "maker/ReviewFlags.h"
 #include "maker/SoundLevel.h"
 #include "maker/SongSaver.h"
 
 #include <QCommandLineParser>
+#include <QEventLoop>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -60,7 +73,125 @@ int main(int argc, char** argv)
     parser.addOption({QStringLiteral("music-way"),
                       QStringLiteral("how the music without the voice is made: difference (default) or stems"),
                       QStringLiteral("way")});
+    parser.addOption({QStringLiteral("project"), QStringLiteral("a copy of a song's project (only read)"),
+                      QStringLiteral("file")});
+    parser.addOption({QStringLiteral("voice"), QStringLiteral("the song's voice alone"), QStringLiteral("file")});
+    parser.addOption({QStringLiteral("listen-again"), QStringLiteral("time as making would, listening again where missed")});
+    parser.addOption({QStringLiteral("time-words"), QStringLiteral("time the words of lines placed by hand (hand) or of "
+                                                                   "every timed line (all)"),
+                      QStringLiteral("which")});
     parser.process(app);
+    if (parser.isSet(QStringLiteral("project"))) {
+        QString error;
+        KaraokeProject project;
+        if (!loadProject(parser.value(QStringLiteral("project")), &project, &error)) {
+            out << "cannot read the project: " << error << Qt::endl;
+            return 1;
+        }
+        const QString dataFolder =
+            QDir::homePath() + QStringLiteral("/Library/Application Support/Granda/FrankiesKaraokeStudio");
+        QString why;
+        const auto setup = EngineSetup::load(parser.value(QStringLiteral("engine")).isEmpty()
+                                                 ? EngineSetup::defaultFolder(dataFolder)
+                                                 : parser.value(QStringLiteral("engine")),
+                                             &why);
+        const QString voice = parser.value(QStringLiteral("voice"));
+        if (!setup || voice.isEmpty() || !parser.isSet(QStringLiteral("out"))) {
+            out << "needs the engine (" << why << "), --voice and --out" << Qt::endl;
+            return 1;
+        }
+        // The voice MP3 the Song Maker keeps plays that much late; a WAV does not.
+        const qint64 late = voice.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive) ? kMp3LyricsOffsetMs : 0;
+        QTemporaryDir scratch;
+        QList<QList<HeardWord>> byPart;
+        const auto listen = [&](const QList<TimeSpan>& parts) {
+            PartListener listener(*setup, voice, parts, scratch.filePath(QStringLiteral("parts")), late);
+            QEventLoop loop;
+            QObject::connect(&listener, &PartListener::finished, &loop, &QEventLoop::quit);
+            QElapsedTimer clock;
+            clock.start();
+            listener.start();
+            if (listener.isRunning())
+                loop.exec();
+            out << "listened to " << listener.partsListenedTo() << " of " << parts.size() << " part(s) in "
+                << clock.elapsed() / 1000.0 << " s; heard " << listener.heard().size() << " word(s)"
+                << (listener.error().isEmpty() ? QString() : QStringLiteral(" (") + listener.error() + QLatin1Char(')'))
+                << Qt::endl;
+            byPart = listener.heardByPart();
+            return listener.heard();
+        };
+        const auto summary = [&](const QList<LyricLine>& lines) {
+            int timed = 0;
+            for (const LyricLine& l : lines)
+                timed += l.startMs >= 0 ? 1 : 0;
+            out << timed << " of " << lines.size() << " line(s) timed" << Qt::endl;
+        };
+        if (parser.isSet(QStringLiteral("listen-again"))) {
+            QStringList text;
+            for (const LyricLine& l : std::as_const(project.lyrics.lines))
+                text << l.text();
+            const QList<LyricLine> supplied = linesFromText(text.join(QLatin1Char('\n')));
+            QList<LyricLine> first = supplied;
+            alignLyrics(first, project.heard);
+            tidyTimes(first, project.lyrics.durationMs);
+            out << "first listening: ";
+            summary(first);
+            const QList<TimeSpan> parts =
+                partsToListenAgain(first, project.voiceHeard, project.heard, project.lyrics.durationMs);
+            for (const TimeSpan& p : parts)
+                out << "  again: " << p.first / 1000.0 << " - " << p.second / 1000.0 << " s" << Qt::endl;
+            const QList<HeardWord> heard = mergeHeard(project.heard, listen(parts), parts);
+            QList<LyricLine> second = supplied;
+            alignLyrics(second, heard);
+            tidyTimes(second, project.lyrics.durationMs);
+            out << "listening again: ";
+            summary(second);
+            if (wordsOf(second) != wordsOf(supplied)) {
+                out << "the words changed: refused" << Qt::endl;
+                return 4;
+            }
+            for (int l = 0; l < second.size(); ++l)
+                out << "  line " << l + 1 << ": " << (first[l].startMs >= 0 ? QString::number(first[l].startMs / 1000.0)
+                                                                              : QStringLiteral("-"))
+                    << " -> " << (second[l].startMs >= 0 ? QString::number(second[l].startMs / 1000.0) : QStringLiteral("-"))
+                    << Qt::endl;
+            project.lyrics.lines = second;
+            project.heard = heard;
+        } else {
+            const QString which = parser.value(QStringLiteral("time-words"));
+            QList<int> lines;
+            for (int l = 0; l < project.lyrics.lines.size(); ++l) {
+                const LyricLine& line = project.lyrics.lines[l];
+                if (which == QLatin1String("all") ? line.startMs >= 0 : wordsNeedTiming(line))
+                    lines << l;
+            }
+            out << lines.size() << " line(s) to time the words of" << Qt::endl;
+            const WordTimingPlan plan = wordTimingParts(project.lyrics, lines);
+            listen(plan.parts);
+            const QList<LyricLine> before = project.lyrics.lines;
+            const WordTimingReport report = timeWordsFromStarts(project.lyrics, plan, byPart);
+            out << "timed " << report.timed.size() << ", not heard " << report.notHeard.size() << ", words to check "
+                << report.wordsToCheck << " of " << report.words << ", starts that seem early " << report.startsOff
+                << Qt::endl;
+            if (wordsOf(project.lyrics.lines) != wordsOf(before)) {
+                out << "the words changed: refused" << Qt::endl;
+                return 4;
+            }
+            for (const int l : lines) {
+                const LyricLine& line = project.lyrics.lines[l];
+                QStringList times;
+                for (const TimedWord& w : line.words)
+                    times << QStringLiteral("%1%2").arg(w.startMs / 1000.0, 0, 'f', 2).arg(w.confidence < kNotSureConfidence ? "?" : "");
+                out << "  line " << l + 1 << " (start " << before[l].startMs / 1000.0 << (line.startMs == before[l].startMs ? ", kept" : ", MOVED")
+                    << "): " << times.join(QLatin1Char(' ')) << Qt::endl;
+            }
+        }
+        if (!saveProject(project, parser.value(QStringLiteral("out")), &error)) {
+            out << "cannot save: " << error << Qt::endl;
+            return 1;
+        }
+        return 0;
+    }
     if (parser.isSet(QStringLiteral("beats")) && parser.positionalArguments().size() == 1) {
         QTemporaryDir temp;
         const QString wav = temp.filePath(QStringLiteral("music.wav"));
