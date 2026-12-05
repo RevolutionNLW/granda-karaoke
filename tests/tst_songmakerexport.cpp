@@ -15,6 +15,7 @@
 #include "maker/SongLyrics.h"
 #include "maker/SongSaver.h"
 #include <cmath>
+#include <numbers>
 #include <QJsonObject>
 #include "maker/ReviewFlags.h"
 #include "maker/SoundLevel.h"
@@ -933,7 +934,7 @@ void TestSongMakerExport::soundLevelIsMeasured()
         QByteArray pcm;
         pcm.reserve(frames * channels * 2);
         for (int f = 0; f < frames; ++f) {
-            const double v = gain * std::sin(2 * M_PI * 220 * f / rate);
+            const double v = gain * std::sin(2 * std::numbers::pi * 220 * f / rate);
             const qint16 s = qint16(std::clamp(std::lround(v * 32767), -32768L, 32767L));
             for (int c = 0; c < channels; ++c)
                 pcm.append(reinterpret_cast<const char*>(&s), 2);
