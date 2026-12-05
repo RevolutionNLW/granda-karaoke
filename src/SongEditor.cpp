@@ -1311,6 +1311,23 @@ void SongEditor::barStartsHere(qint64 songMs)
     });
 }
 
+void SongEditor::releaseRecordings()
+{
+    m_stop->store(true);
+    m_audio->unload();
+    for (const QPointer<QThread>& thread : std::as_const(m_threads)) {
+        if (thread)
+            thread->wait();
+    }
+    m_threads.clear();
+    // What they would have sent back is not wanted (it sees the old flag).
+    m_stop = std::make_shared<std::atomic_bool>(false);
+    m_waveLoading.clear();
+    m_finding = false;
+    onPosition(0);
+    updateButtons();
+}
+
 void SongEditor::runInBackground(std::function<void()> work)
 {
     QThread* thread = QThread::create(std::move(work));

@@ -177,6 +177,7 @@ void SongMakerDialog::showPage(Page page)
 {
     if (page != Page::Review && m_editor && m_editor->isOpen()) {
         m_autosave->stop();
+        m_editor->releaseRecordings();  // nothing left reading files about to be removed
         m_editor->close();  // the music stops; what can be undone is forgotten
         // Music made again for a saved song and not saved is not wanted (a
         // new song keeps it with its unfinished work).
@@ -1122,12 +1123,22 @@ void SongMakerDialog::saveCurrent()
         setStatus(QStringLiteral("Not ready to save: %1.").arg(error), true);
         return;
     }
+    // Nothing may hold the song's files open while they are written or the
+    // work folder is removed (on Windows an open file cannot be).
+    stopRemaking();
+    if (m_editor->isOpen())
+        m_editor->releaseRecordings();
+    const auto failed = [this](const QString& why) {
+        setStatus(QStringLiteral("The song could not be saved: %1").arg(why), true);
+        if (m_editor->isOpen())
+            m_editor->reloadRecording();
+    };
     if (m_projectPath.isEmpty()) {
         SavedSong saved;
         const QString voice = QDir(m_jobFolder).filePath(QStringLiteral("voice.mp3"));
         if (!saveNewSong(m_project, currentInstrumental(), songsFolder(), &saved, &error,
                          QFileInfo::exists(voice) ? voice : QString())) {
-            setStatus(QStringLiteral("The song could not be saved: %1").arg(error), true);
+            failed(error);
             return;
         }
         qCInfo(lcUi).noquote() << "Song Maker: saved" << saved.mp3Path;
@@ -1139,7 +1150,7 @@ void SongMakerDialog::saveCurrent()
     } else {
         const bool newMusic = m_project.instrumentalMethod != m_baseMethod;
         if (!updateSavedSong(m_project, m_projectPath, &error, newMusic ? currentInstrumental() : QString())) {
-            setStatus(QStringLiteral("The song could not be saved: %1").arg(error), true);
+            failed(error);
             return;
         }
         removeAutosave();

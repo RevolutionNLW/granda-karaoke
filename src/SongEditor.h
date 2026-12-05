@@ -64,6 +64,12 @@ public:
     QString instrumental() const { return m_instrumental; }
     // Stops the music and forgets the project (and what can be undone).
     void close();
+    // Lets go of every recording file (Windows cannot replace or remove a
+    // file that is open): the music stops, and waveforms and beats being
+    // found are stopped and waited for. reloadRecording() opens the
+    // recording again (after a save that failed).
+    void releaseRecordings();
+    void reloadRecording() { loadRecording(); }
     bool isOpen() const { return m_project != nullptr; }
 
     // Changes the project undoably; the automatic count-ins and sections are
