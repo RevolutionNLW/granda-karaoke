@@ -84,6 +84,7 @@ private slots:
     void aRepeatBeforeThePlacedStartIsNotThisLine();
     void aLineWithNoRoomIsLeftAsPlaced();
     void wordsDraggedByHandInAnOlderProjectAreKept();
+    void wordsBetweenTwoHeardWordsHaveRoom();
 };
 
 // The first listening heard the first half only (as speech detection did
@@ -504,13 +505,23 @@ void TestWordTiming::aRepeatBeforeThePlacedStartIsNotThisLine()
     QCOMPARE(report.timed, QList<int>{1});
     QCOMPARE(b.lines[1].startMs, qint64(4000));
     QVERIFY(b.lines[1].endMs <= 5000);
-    // Heard a moment before where it was put (placed a little late): its
-    // time is used, but marked to check.
+    // Heard only a moment before where it was put: it may be the line
+    // before's, so nothing is taken.
     const QList<HeardWord> early = heard(QStringLiteral("oh"), 3900, 300);
     SongLyrics c = song;
     report = timeWordsFromStarts(c, plan, QList<QList<HeardWord>>(plan.parts.size(), early));
+    QCOMPARE(report.notHeard, QList<int>{1});
+    // A longer line placed a little late, heard going on after its start:
+    // its first word, heard before the start, is used and marked to check.
+    SongLyrics late = placedByHand(QStringLiteral("the kettle sings\nhold the lantern near"), {1000, 4000}, 30000);
+    const WordTimingPlan latePlan = wordTimingParts(late, {1});
+    const QList<HeardWord> sung = heard(QStringLiteral("hold"), 3700, 250)
+                                  + heard(QStringLiteral("the lantern near"), 4100, 250, 100);
+    report = timeWordsFromStarts(late, latePlan, QList<QList<HeardWord>>(latePlan.parts.size(), sung));
     QCOMPARE(report.timed, QList<int>{1});
-    QCOMPARE(report.wordsToCheck, 1);
+    QCOMPARE(late.lines[1].startMs, qint64(4000));
+    QCOMPARE(late.lines[1].words[1].startMs, qint64(4100));
+    QVERIFY(late.lines[1].words[0].confidence < kNotSureConfidence);
 }
 
 // No room for the words heard (an older project's very short line, or a
@@ -568,11 +579,56 @@ void TestWordTiming::wordsDraggedByHandInAnOlderProjectAreKept()
     SongLyrics later = song;
     QVERIFY(setLineStart(later, 0, 1200));
     QVERIFY(wordsNeedTiming(later.lines[0]));
-    // As an older version saved a word dragged by hand (not marked sure).
-    SongLyrics dragged = song;
+    // As an older version saved a word dragged by hand (not marked sure,
+    // nor marked spread).
+    const auto older = [](SongLyrics s) {
+        for (LyricLine& l : s.lines)
+            l.wordsSpread = false;
+        return s;
+    };
+    QVERIFY(wordsNeedTiming(older(song).lines[0]));
+    QVERIFY(wordsNeedTiming(older(moved).lines[0]));
+    QVERIFY(wordsNeedTiming(older(longer).lines[0]));
+    QVERIFY(wordsNeedTiming(older(later).lines[0]));
+    SongLyrics dragged = older(song);
     dragged.lines[0].words[3].startMs += 180;
     dragged.lines[0].words[2].endMs = dragged.lines[0].words[3].startMs;
     QVERIFY(!wordsNeedTiming(dragged.lines[0]));
+    // Two words: a dragged boundary cannot be told from a spread one, so
+    // an older line of two words is kept; one word has nothing to drag.
+    QVERIFY(!wordsNeedTiming(older(placedByHand(QStringLiteral("down there"), {1000}, 30000)).lines[0]));
+    QVERIFY(wordsNeedTiming(older(placedByHand(QStringLiteral("oh"), {1000}, 30000)).lines[0]));
+    // Lines placed now are marked, however short; dragging a word (now
+    // marked sure) ends the wait.
+    SongLyrics two = placedByHand(QStringLiteral("down there"), {1000}, 30000);
+    QVERIFY(two.lines[0].wordsSpread && wordsNeedTiming(two.lines[0]));
+    QVERIFY(setWordStart(two, 0, 1, two.lines[0].words[1].startMs + 100));
+    QVERIFY(!wordsNeedTiming(two.lines[0]));
+    // Kept when saved.
+    KaraokeProject p;
+    p.lyrics = placedByHand(QStringLiteral("down there"), {1000}, 30000);
+    QTemporaryDir dir;
+    QVERIFY(saveProject(p, dir.filePath(QStringLiteral("p.fksproj")), nullptr));
+    KaraokeProject back;
+    QVERIFY(loadProject(dir.filePath(QStringLiteral("p.fksproj")), &back, nullptr));
+    QVERIFY(back.lyrics.lines[0].wordsSpread);
+}
+
+// Only the first and last words heard: the words between are sung after
+// the first, so they share its time rather than being pushed onto the last.
+void TestWordTiming::wordsBetweenTwoHeardWordsHaveRoom()
+{
+    SongLyrics song = placedByHand(QStringLiteral("hold the lantern near\nby the stone"), {2000, 9000}, 30000);
+    const WordTimingPlan plan = wordTimingParts(song, {0});
+    const QList<HeardWord> sung = {HeardWord{QStringLiteral("hold"), 2000, 3500, 0.9},  // held to "near"
+                                   HeardWord{QStringLiteral("near"), 3500, 4200, 0.9}};
+    const WordTimingReport report = timeWordsFromStarts(song, plan, QList<QList<HeardWord>>(plan.parts.size(), sung));
+    QCOMPARE(report.timed, QList<int>{0});
+    const LyricLine& line = song.lines[0];
+    QCOMPARE(line.words[3].startMs, qint64(3500));
+    QVERIFY(line.words[1].startMs > 2000 && line.words[2].startMs > line.words[1].startMs
+            && line.words[2].startMs < 3500);
+    QCOMPARE(report.wordsToCheck, 2);  // the two not heard
 }
 
 QTEST_GUILESS_MAIN(TestWordTiming)

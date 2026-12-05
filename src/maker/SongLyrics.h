@@ -31,6 +31,9 @@ struct LyricLine {
     // Time the Words of ...): those times are the computer's, to check, until
     // the line is changed or checked by hand.
     bool wordsTimedByListening = false;
+    // Its words were spread out by the program when it was placed (not heard,
+    // not set one by one): waiting to be timed to the singing.
+    bool wordsSpread = false;
 
     QString text() const;
 };

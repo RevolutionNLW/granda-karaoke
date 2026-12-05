@@ -439,8 +439,8 @@ void MakeJob::listenAgain()
                 // is used as it is.
                 if (!listener->error().isEmpty())
                     qWarning().noquote() << "Song Maker: listening again:" << listener->error();
-                else
-                    writeHeardAgain(self->heardAgainJson(), listener->parts(), listener->heard());
+                else if (!writeHeardAgain(self->heardAgainJson(), listener->parts(), listener->heard()))
+                    qWarning().noquote() << "Song Maker: what was heard again could not be kept";
                 QDir(QDir(self->m_work).filePath(QStringLiteral("again"))).removeRecursively();
                 self->encode();
             });

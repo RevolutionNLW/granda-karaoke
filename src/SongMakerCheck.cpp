@@ -128,9 +128,16 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         return 1;
     const QString work = scratch.filePath(QStringLiteral("job"));
     maker::MakeJob job(*setup, musicFile, work);
-    // The words given: where they are missed, the job listens again.
-    if (!lyricsFile.isEmpty())
-        job.setWordsToTime(maker::linesFromText(QString::fromUtf8(readAll(lyricsFile))));
+    // The words given, read once: where they are missed, the job listens
+    // again; they are then timed and must come back exactly.
+    const QList<maker::LyricLine> supplied =
+        lyricsFile.isEmpty() ? QList<maker::LyricLine>{} : maker::linesFromText(QString::fromUtf8(readAll(lyricsFile)));
+    if (!lyricsFile.isEmpty()) {
+        report.check(!supplied.isEmpty(), QStringLiteral("Words given"), QFileInfo(lyricsFile).fileName());
+        if (supplied.isEmpty())
+            return 1;
+        job.setWordsToTime(supplied);
+    }
     QElapsedTimer clock;
     clock.start();
     QString stage;
@@ -155,8 +162,12 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
     QList<maker::HeardWord> heard = maker::heardWordsFromWhisperJson(readAll(job.heardJson()), &error);
     if (!lyricsFile.isEmpty() && error.isEmpty()) {
         int again = 0;
-        heard = maker::withHeardAgain(heard, job.heardAgainJson(), &again);
-        report.note(QStringLiteral("Listened again"), QStringLiteral("%1 part(s) where words were missed").arg(again));
+        QString againError;
+        heard = maker::withHeardAgain(heard, job.heardAgainJson(), &again, &againError);
+        report.check(againError.isEmpty(), QStringLiteral("Listened again where words were missed"),
+                     againError.isEmpty() ? QStringLiteral("%1 part(s)").arg(again) : againError);
+        if (!againError.isEmpty())
+            return 1;
     }
     report.check(!heard.isEmpty(), QStringLiteral("Words heard with their times"),
                  heard.isEmpty() ? error : QStringLiteral("%1 words").arg(heard.size()));
@@ -172,12 +183,13 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         maker::tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
     } else {
         report.note(QStringLiteral("Words"), QStringLiteral("typed (from %1), timed by listening").arg(QFileInfo(lyricsFile).fileName()));
-        const QList<maker::LyricLine> supplied = maker::linesFromText(QString::fromUtf8(readAll(lyricsFile)));
         project.lyrics.lines = supplied;
         const maker::AlignmentReport aligned = maker::alignLyrics(project.lyrics.lines, heard);
         maker::tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
-        report.check(maker::wordsOf(project.lyrics.lines) == maker::wordsOf(supplied),
-                     QStringLiteral("The words given are kept exactly (only timed)"));
+        const bool kept = maker::wordsOf(project.lyrics.lines) == maker::wordsOf(supplied);
+        report.check(kept, QStringLiteral("The words given are kept exactly (only timed)"));
+        if (!kept)
+            return 1;  // nothing is saved
         int untimed = 0;
         for (const maker::LyricLine& line : project.lyrics.lines)
             untimed += line.startMs < 0;

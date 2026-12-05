@@ -309,7 +309,10 @@ int main(int argc, char** argv)
     QList<HeardWord> heard = heardWordsFromWhisperJson(heardFile.readAll(), &why);
     if (parser.isSet(QStringLiteral("lyrics")) && why.isEmpty()) {
         int again = 0;
-        heard = withHeardAgain(heard, job.heardAgainJson(), &again);
+        QString againError;
+        heard = withHeardAgain(heard, job.heardAgainJson(), &again, &againError);
+        if (!againError.isEmpty())
+            out << "Listening again: " << againError << Qt::endl;
         if (again > 0)
             out << "Listened again to " << again << " part(s) where words were missed" << Qt::endl;
     }

@@ -112,10 +112,12 @@ QList<HeardWord> heardInPart(const QByteArray& json, qint64 offsetMs, qint64 fro
 
 // What the first listening heard with what listening again heard (the
 // job's heard-again file, when there is one) put in its parts; *partsAgain:
-// how many parts were listened to again. Used wherever a song is made (the
-// window, fks-make-song, the packaged check), so all time the same words.
+// how many parts were listened to again. No file: nothing was listened to
+// again. A file that cannot be read: *error, and the first words alone.
+// Used wherever a song is made (the window, fks-make-song, the packaged
+// check), so all time the same words.
 QList<HeardWord> withHeardAgain(const QList<HeardWord>& first, const QString& heardAgainPath,
-                                int* partsAgain = nullptr);
+                                int* partsAgain = nullptr, QString* error = nullptr);
 
 // ---- Timing the words of lines placed by hand ------------------------------
 //
@@ -128,11 +130,8 @@ QList<HeardWord> withHeardAgain(const QList<HeardWord>& first, const QString& he
 // (confidence 0); a line too little of which was heard is left as it was.
 
 // A line placed by hand whose words have never been timed to the singing:
-// none heard or set one by one, and the words spread out by their length
-// (as placing a line does; the start or end may have been moved since).
-// Word times dragged by hand in a project from before such words were
-// marked break that proportion, so they are not taken for waiting (a line
-// of one to three words cannot show it).
+// none heard or set one by one, and spread out by the program when it was
+// placed (LyricLine::wordsSpread; for older projects, see the .cpp).
 bool wordsNeedTiming(const LyricLine& line);
 
 // What to listen to for timing the words of `lines` (timed ones only).

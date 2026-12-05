@@ -752,7 +752,10 @@ void SongMakerDialog::onJobFinished()
     // Parts where singing was missed the first time, listened to again.
     if (!m_computerWrites && error.isEmpty()) {
         int againParts = 0;
-        heard = withHeardAgain(heard, job->heardAgainJson(), &againParts);
+        QString againError;
+        heard = withHeardAgain(heard, job->heardAgainJson(), &againParts, &againError);
+        if (!againError.isEmpty())
+            qCWarning(lcUi).noquote() << "Song Maker:" << againError;
         if (againParts > 0)
             qCInfo(lcUi).noquote() << "Song Maker: listened again to" << againParts << "part(s)";
     }

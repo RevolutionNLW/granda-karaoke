@@ -168,6 +168,7 @@ bool setWordStart(SongLyrics& lyrics, int index, int word, qint64 ms)
         before.endMs = at;
     line.words[word].startMs = at;
     line.words[word].confidence = 1.0;  // set by hand: sure
+    line.wordsSpread = false;
     fitWords(line);
     setByHand(line);
     return true;
@@ -188,6 +189,7 @@ bool placeLine(SongLyrics& lyrics, int index, qint64 startMs)
     line.startMs = start;
     line.endMs = end;
     completeLineWords(line);
+    line.wordsSpread = true;  // to be timed to the singing
     setByHand(line);
     return true;
 }
@@ -202,6 +204,7 @@ bool splitLine(SongLyrics& lyrics, int index, int word)
     LyricLine first = line;
     completeLineWords(first);
     LyricLine second;
+    second.wordsSpread = first.wordsSpread;
     second.words = first.words.mid(word);
     first.words = first.words.mid(0, word);
     if (timed(first)) {
@@ -230,6 +233,8 @@ bool mergeWithNext(SongLyrics& lyrics, int index)
         return false;
     LyricLine& line = lyrics.lines[index];
     LyricLine next = lyrics.lines[index + 1];
+    // Spread out only if every timed half was (an untimed half is spread).
+    const bool spread = (!timed(line) || line.wordsSpread) && (!timed(next) || next.wordsSpread);
     completeLineWords(line);
     completeLineWords(next);
     if (timed(line) && timed(next)) {
@@ -244,6 +249,7 @@ bool mergeWithNext(SongLyrics& lyrics, int index)
             w.startMs = w.endMs = -1;
     }
     line.words += next.words;
+    line.wordsSpread = spread;
     setByHand(line);
     lyrics.lines.removeAt(index + 1);
     if (timed(line)) {
@@ -262,6 +268,7 @@ int duplicateLine(SongLyrics& lyrics, int index)
         return -1;
     LyricLine copy = lyrics.lines[index];
     untime(copy);
+    copy.wordsSpread = false;
     setByHand(copy);
     copy.section.clear();  // the part's label stays where the part begins
     lyrics.lines.insert(index + 1, copy);
@@ -302,6 +309,8 @@ bool setLineText(SongLyrics& lyrics, int index, const QString& text)
             words[k].endMs = line.words[k].endMs;
             words[k].confidence = line.words[k].confidence;  // still timed as before
         }
+    } else if (timed(line)) {
+        line.wordsSpread = true;  // the new words are spread out over the line
     }
     line.words = words;
     completeLineWords(line);

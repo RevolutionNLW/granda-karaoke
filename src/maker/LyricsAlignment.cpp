@@ -4,6 +4,7 @@
 #include "maker/ReviewFlags.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -54,9 +55,10 @@ int matchCost(const QString& typed, const QString& heard)
 // The least a sung word lasts when the line after needs its room.
 constexpr qint64 kHeldWordMs = 300;
 // Timing the words of a placed line: a word heard up to this much before
-// the start given still counts as the line's (it was placed a moment late);
-// anything earlier is the line before, heard only for context.
-constexpr qint64 kHeardEarlyMs = 200;
+// the start given may still be the line's (it was placed a moment late), if
+// the line goes on being heard after the start; anything earlier is the
+// line before, heard only for context.
+constexpr qint64 kHeardEarlyMs = 400;
 
 bool lineTimed(const LyricLine& line)
 {
@@ -537,6 +539,7 @@ int retimeUnmarkedLines(QList<LyricLine>& lines, const QList<HeardWord>& heard, 
         }
         line.manual = false;
         line.wordsTimedByListening = false;
+        line.wordsSpread = false;
         lines[l] = line;
         taken[l] = true;
     }
@@ -781,21 +784,33 @@ bool wordsNeedTiming(const LyricLine& line)
     if (!line.manual || !lineTimed(line) || line.words.isEmpty()
         || !std::all_of(line.words.cbegin(), line.words.cend(), [](const TimedWord& w) { return w.confidence < 0; }))
         return false;
-    // Spread out by length, as placing the line spreads them: each word
-    // lasts in proportion to its letters (within rounding). The first gap
-    // may be longer (the start moved later) and the last word may be held
-    // (the end moved later); a word dragged by hand breaks the proportion.
-    return spreadByLength(line, 0) || spreadByLength(line, 1);
+    if (line.wordsSpread)
+        return true;
+    // A project from before lines were marked: spread out by length, as
+    // placing the line spreads them (each word lasting in proportion to its
+    // letters; the first gap may be longer, the start moved later, and the
+    // last word held, the end moved later). A word dragged by hand breaks the
+    // proportion; it takes at least two gaps to show, so a line of two words
+    // (or three with a moved start) is kept as it is. A one-word line has
+    // no word times of its own.
+    const int n = int(line.words.size());
+    return n == 1 || (n >= 3 && spreadByLength(line, 0)) || (n >= 4 && spreadByLength(line, 1));
 }
 
-QList<HeardWord> withHeardAgain(const QList<HeardWord>& first, const QString& heardAgainPath, int* partsAgain)
+QList<HeardWord> withHeardAgain(const QList<HeardWord>& first, const QString& heardAgainPath, int* partsAgain,
+                                QString* error)
 {
     QList<TimeSpan> parts;
     QList<HeardWord> again;
     if (partsAgain)
         *partsAgain = 0;
-    if (!readHeardAgain(heardAgainPath, &parts, &again))
+    if (!QFileInfo::exists(heardAgainPath))
+        return first;  // nothing needed listening to again (or it could not be)
+    if (!readHeardAgain(heardAgainPath, &parts, &again)) {
+        if (error)
+            *error = QStringLiteral("what was heard again could not be read");
         return first;
+    }
     if (partsAgain)
         *partsAgain = int(parts.size());
     return mergeHeard(first, again, parts);
@@ -857,6 +872,15 @@ bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard
     const LyricLine& found = one.first();
     if (found.startMs < 0)
         return false;
+    // Heard only before where it was put (a repeat of the line before, say):
+    // not this line.
+    int lastHeard = -1;
+    for (int k = 0; k < n; ++k) {
+        if (found.words[k].startMs >= 0)
+            lastHeard = k;
+    }
+    if (lastHeard < 0 || found.words[lastHeard].startMs < start)
+        return false;
     *startOff = found.words.first().startMs >= 0 && found.words.first().startMs - start > 500;
     // Only the times: the words, and all else about the line, stay.
     LyricLine timedLine = line;
@@ -876,6 +900,7 @@ bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard
     // Its start is the user's (kept); its word times are to check.
     timedLine.manual = true;
     timedLine.wordsTimedByListening = true;
+    timedLine.wordsSpread = false;
     // Heard words in order after the start, each with room for the rest.
     qint64 floor = start;
     for (int k = 1; k < n; ++k) {
@@ -893,6 +918,14 @@ bool timeLineFrom(const SongLyrics& lyrics, int l, const QList<HeardWord>& heard
         TimedWord& w = timedLine.words[k];
         if (w.endMs >= 0)
             w.endMs = std::clamp(w.endMs, w.startMs, timedLine.endMs);
+        if (w.endMs == w.startMs)
+            w.endMs = -1;  // heard ending before where it now starts: until the next word
+    }
+    // A heard word followed by words not heard shares its time with them
+    // (by length) rather than keeping it all: they are sung after it.
+    for (int k = 0; k + 1 < n; ++k) {
+        if (timedLine.words[k].startMs >= 0 && timedLine.words[k + 1].startMs < 0)
+            timedLine.words[k].endMs = -1;
     }
     completeLineWords(timedLine);
     timedLine.words.last().endMs = timedLine.endMs;
