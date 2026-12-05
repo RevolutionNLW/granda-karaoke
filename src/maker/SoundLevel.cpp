@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace maker {
@@ -44,17 +45,36 @@ bool measureLevel(const QString& wavPath, SoundLevel* level, QString* error, con
             if (size < 16 || size > 1024 || qint64(size) > left)
                 return fail(error, QStringLiteral("the music's WAV header is damaged"));
             const QByteArray fmt = file.read(size);
-            const quint16 format = qFromLittleEndian<quint16>(fmt.constData());
-            channels = qFromLittleEndian<quint16>(fmt.constData() + 2);
-            rate = int(qFromLittleEndian<quint32>(fmt.constData() + 4));
-            bits = qFromLittleEndian<quint16>(fmt.constData() + 14);
+            const auto* f = reinterpret_cast<const uchar*>(fmt.constData());
+            const quint16 format = qFromLittleEndian<quint16>(f);
+            channels = qFromLittleEndian<quint16>(f + 2);
+            rate = int(qFromLittleEndian<quint32>(f + 4));
+            const quint32 byteRate = qFromLittleEndian<quint32>(f + 8);
+            const quint16 blockAlign = qFromLittleEndian<quint16>(f + 12);
+            bits = qFromLittleEndian<quint16>(f + 14);
             if ((format != 1 && format != 0xFFFE) || bits != 16 || channels < 1 || channels > 8 || rate < 8000
-                || rate > 192000)
+                || rate > 192000 || blockAlign != 2 * channels || byteRate != quint32(rate) * blockAlign)
                 return fail(error, QStringLiteral("the music is not 16-bit PCM"));
+            if (format == 0xFFFE) {
+                // WAVE_FORMAT_EXTENSIBLE: only PCM with all 16 bits used.
+                static const uchar pcmTail[14] = {0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80,
+                                                  0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71};
+                if (size < 40 || qFromLittleEndian<quint16>(f + 16) < 22 || qFromLittleEndian<quint16>(f + 18) != 16
+                    || qFromLittleEndian<quint16>(f + 24) != 1 || memcmp(f + 26, pcmTail, sizeof pcmTail) != 0)
+                    return fail(error, QStringLiteral("the music is not 16-bit PCM"));
+            }
             if (size % 2)
                 file.read(1);
         } else if (qstrncmp(header, "data", 4) == 0) {
-            dataSize = std::min<qint64>(size, left);
+            // A file cut short is not measured as if it were the whole song
+            // (a size left unset by a writer that could not go back, ~0, runs
+            // to the end).
+            if (size == 0xFFFFFFFFu)
+                dataSize = left;
+            else if (qint64(size) > left)
+                return fail(error, QStringLiteral("the music's WAV file is cut short"));
+            else
+                dataSize = size;
             break;
         } else {
             if (qint64(size) > left)
@@ -71,6 +91,7 @@ bool measureLevel(const QString& wavPath, SoundLevel* level, QString* error, con
     const qint64 apart = std::max<qint64>(1, rate / 10);  // clips 0.1 s apart are separate places
     std::vector<int> run(channels, 0);
     qint64 clippedFrames = 0;
+    qint64 countedTo = 0;  // frames before this are already counted as clipped (once, whatever the channels)
     qint64 lastClip = -apart - 1;
     int peak = 0;
     long double power = 0;
@@ -87,6 +108,7 @@ bool measureLevel(const QString& wavPath, SoundLevel* level, QString* error, con
         const auto* samples = reinterpret_cast<const uchar*>(block.constData());
         for (qint64 f = 0; f < got; ++f) {
             bool clippedHere = false;
+            bool runStarts = false;  // a channel's run just became long enough: its first frames count too
             for (int c = 0; c < channels; ++c) {
                 const int s = qFromLittleEndian<qint16>(samples + 2 * (f * channels + c));
                 const int a = std::abs(s);
@@ -95,16 +117,17 @@ bool measureLevel(const QString& wavPath, SoundLevel* level, QString* error, con
                 if (a >= 32767) {
                     if (++run[c] >= kClipRunSamples) {
                         clippedHere = true;
-                        if (run[c] == kClipRunSamples)
-                            clippedFrames += kClipRunSamples - 1;  // the run's first samples count too
+                        runStarts = runStarts || run[c] == kClipRunSamples;
                     }
                 } else {
                     run[c] = 0;
                 }
             }
             if (clippedHere) {
-                ++clippedFrames;
                 const qint64 at = done + f;
+                const qint64 from = std::max(countedTo, runStarts ? at - (kClipRunSamples - 1) : at);
+                clippedFrames += at + 1 - from;
+                countedTo = at + 1;
                 if (at - lastClip > apart)
                     ++level->clips;
                 lastClip = at;

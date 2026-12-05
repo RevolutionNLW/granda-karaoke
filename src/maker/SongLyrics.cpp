@@ -17,11 +17,16 @@ QString sectionLabel(const QString& text)
 {
     // "[Verse 2]", "[Chorus: both]": square brackets around the whole line.
     static const QRegularExpression square(QStringLiteral("^\\s*\\[\\s*([^\\[\\]]{1,40}?)\\s*\\]\\s*:?\\s*$"));
-    // "(Chorus)", "(Repeat chorus x2)": round brackets only around a part's
-    // name (a whole line in round brackets is often sung: "(Ooh, ooh)").
+    // "(Chorus)", "(Repeat chorus x2)", "(Verse 2)", "(Chorus: both)": round
+    // brackets only around a part's name, with no more than a number, how
+    // many times, or who sings it (a whole line in round brackets is often
+    // sung: "(Ooh, ooh)", "(Chorus, we sing all night)").
     static const QRegularExpression round(
-        QStringLiteral("^\\s*\\(\\s*((?:repeat\\s+)?(?:verse|chorus|pre-?chorus|bridge|intro|outro|hook|refrain|"
-                       "instrumental|solo|interlude|break|coda|tag|ending)\\b[^()]{0,30}?)\\s*\\)\\s*:?\\s*$"),
+        QStringLiteral("^\\s*\\(\\s*((?:repeat\\s+(?:the\\s+)?)?%1(?:\\s+%1)?(?:\\s*\\d{1,2})?"
+                       "(?:\\s*[x\\x{00d7}]\\s*\\d{1,2}|\\s+\\d{1,2}\\s*[x\\x{00d7}])?"
+                       "(?:\\s*[:\\-\\x{2013}]\\s*[^():]{1,30}?)?)\\s*\\)\\s*:?\\s*$")
+            .arg(QStringLiteral("(?:verse|chorus|pre-?chorus|bridge|intro|outro|hook|refrain|instrumental|solo|"
+                                "interlude|break|coda|tag|ending)")),
         QRegularExpression::CaseInsensitiveOption);
     QRegularExpressionMatch match = square.match(text);
     if (!match.hasMatch())

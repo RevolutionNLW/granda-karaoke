@@ -200,6 +200,14 @@ QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs
 AlignmentReport alignLyrics(QList<LyricLine>& lines, const QList<HeardWord>& heard)
 {
     AlignmentReport report;
+    qint64 typedWords = 0;
+    for (const LyricLine& line : std::as_const(lines))
+        typedWords += line.words.size();
+    if ((typedWords + 1) * (qint64(heard.size()) + 1) > kMaxAlignmentPairs) {
+        report.words = static_cast<int>(typedWords);
+        report.tooLong = true;
+        return report;
+    }
     struct Typed {
         int line;
         int word;
@@ -365,7 +373,8 @@ int retimeUnmarkedLines(QList<LyricLine>& lines, const QList<HeardWord>& heard, 
     // The whole song is matched again (the hand-set lines' words help keep
     // the others in their places); only the other lines take the result.
     QList<LyricLine> found = lines;
-    alignLyrics(found, heard);
+    if (alignLyrics(found, heard).tooLong)
+        return -1;
     tidyTimes(found, durationMs);
     const QList<LyricLine> before = lines;
     QList<bool> taken(lines.size(), false);

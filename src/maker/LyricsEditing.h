@@ -36,7 +36,8 @@ bool placeLine(SongLyrics& lyrics, int line, qint64 startMs);
 
 // Words from `word` on become a new line after it (each keeps its time).
 bool splitLine(SongLyrics& lyrics, int line, int word);
-// The line and the next become one.
+// The line and the next become one (not when the next starts a named part:
+// the part would start earlier).
 bool mergeWithNext(SongLyrics& lyrics, int line);
 // A copy of the line inserted after it, untimed (to be placed); its index,
 // or -1.

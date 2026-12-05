@@ -708,7 +708,10 @@ void SongMakerDialog::onJobFinished()
                            : QStringLiteral("%1 line(s) could not be heard clearly: type the time each one starts "
                                             "(minutes:seconds), then play the song to check.")
                                  .arg(report.uncertainLines.size());
-        if (report.coverage() < 0.5)
+        if (report.tooLong)
+            hint = QStringLiteral("There are too many words to time by listening: type the time each line starts "
+                                  "(minutes:seconds), then play the song to check.");
+        else if (report.coverage() < 0.5)
             hint = QStringLiteral("Only %1 % of the words could be heard, so the timing may be wrong: please play "
                                   "the song and check every line. ")
                        .arg(qRound(report.coverage() * 100))
@@ -732,6 +735,7 @@ void SongMakerDialog::onJobFinished()
 
 void SongMakerDialog::discardWork()
 {
+    stopRemaking();  // first: it may be writing inside the job folder
     if (!m_jobFolder.isEmpty())
         QDir(m_jobFolder).removeRecursively();
     m_jobFolder.clear();
@@ -860,8 +864,12 @@ void SongMakerDialog::stopRemaking()
     MakeJob* job = m_remakeJob;
     m_remakeJob = nullptr;
     job->disconnect(this);
-    job->cancel();
-    job->deleteLater();
+    // Ended now, not later: the job waits for its conversion and ends its
+    // process, so nothing writes into its folder after this, and what it
+    // left half made (an MP3 cut short) is not taken for finished music.
+    delete job;
+    QDir(m_remakingFolder).removeRecursively();
+    m_remakingFolder.clear();
 }
 
 void SongMakerDialog::useMethod(const QString& method, const SoundLevel& level)
@@ -871,6 +879,8 @@ void SongMakerDialog::useMethod(const QString& method, const SoundLevel& level)
                    [&](KaraokeProject& p) {
                        p.instrumentalMethod = method;
                        p.level = level;
+                       // Other music: what was said of the sound is asked again.
+                       p.checked.removeAll(QStringLiteral("sound"));
                        p.separationModel = method == QLatin1String("stems")
                                                ? QStringLiteral("htdemucs_ft; instrumental = the model's own")
                                                : QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
@@ -929,6 +939,7 @@ void SongMakerDialog::remakeMusic()
     auto* job = new MakeJob(*setup, source, folder, this);
     job->setInstrumentalMethod(other.isEmpty() ? QStringLiteral("difference") : other, true);
     m_remakeJob = job;
+    m_remakingFolder = folder;
     connect(job, &MakeJob::changed, this, [this, job] {
         if (job == m_remakeJob && job->stage() != MakeJob::Stage::Done)
             setStatus(QStringLiteral("Making the music again the other way (%1 %): you can carry on checking.")
@@ -938,6 +949,7 @@ void SongMakerDialog::remakeMusic()
         if (job != m_remakeJob)
             return;
         m_remakeJob = nullptr;
+        m_remakingFolder.clear();
         job->deleteLater();
         if (job->stage() != MakeJob::Stage::Done) {
             QDir(folder).removeRecursively();

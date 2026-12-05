@@ -176,6 +176,7 @@ private:
     maker::SoundLevel m_baseLevel;
     QString m_voicePath;
     QPointer<maker::MakeJob> m_remakeJob;
+    QString m_remakingFolder;  // where m_remakeJob writes
     maker::KaraokeProject m_project;
     QString m_projectPath;  // the saved song being edited (empty for a new one)
     bool m_filling = false;

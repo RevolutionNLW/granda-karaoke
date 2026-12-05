@@ -214,6 +214,10 @@ bool mergeWithNext(SongLyrics& lyrics, int index)
 {
     if (!valid(lyrics, index) || !valid(lyrics, index + 1))
         return false;
+    // The next line starts a named part: joined, the part would start
+    // earlier (or its name be lost). Its name is taken off first.
+    if (!lyrics.lines[index + 1].section.isEmpty())
+        return false;
     LyricLine& line = lyrics.lines[index];
     LyricLine next = lyrics.lines[index + 1];
     completeLineWords(line);

@@ -2,6 +2,8 @@
 
 #include "maker/LyricsAlignment.h"
 
+#include <QSet>
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -68,7 +70,8 @@ QList<ReviewFlag> reviewFlags(const KaraokeProject& project)
     QList<ReviewFlag> songFlags;
     QList<ReviewFlag> flags;
     const auto& lines = project.lyrics.lines;
-    const auto checked = [&project](const QString& key) { return project.checked.contains(key); };
+    const QSet<QString> checkedKeys(project.checked.cbegin(), project.checked.cend());
+    const auto checked = [&checkedKeys](const QString& key) { return checkedKeys.contains(key); };
 
     // ---- The beat ----
     const TimingMap& timing = project.timing;
@@ -223,13 +226,24 @@ QList<ReviewFlag> reviewFlags(const KaraokeProject& project)
                 covered.emplace_back(line.startMs - 300, line.endMs + 300);
         }
         std::sort(covered.begin(), covered.end());
+        // Joined, so both ends ascend: one pass over the lines and the voice
+        // together (a long song does not cost lines times spans).
+        std::vector<std::pair<qint64, qint64>> merged;
+        for (const auto& c : covered) {
+            if (!merged.empty() && c.first <= merged.back().second)
+                merged.back().second = std::max(merged.back().second, c.second);
+            else
+                merged.push_back(c);
+        }
+        std::size_t first = 0;
         int reported = 0;
         for (const auto& [from, to] : voice) {
             // The parts of the span no line covers.
+            while (first < merged.size() && merged[first].second <= from)
+                ++first;
             qint64 at = from;
-            for (const auto& [cFrom, cTo] : covered) {
-                if (cTo <= at)
-                    continue;
+            for (std::size_t k = first; k < merged.size(); ++k) {
+                const auto& [cFrom, cTo] = merged[k];
                 if (cFrom >= to)
                     break;
                 if (cFrom - at >= kMissingWordsMs && reported < 500) {

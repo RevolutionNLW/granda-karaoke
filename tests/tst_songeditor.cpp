@@ -224,6 +224,11 @@ void TestSongEditor::linesAreSplitMergedDuplicatedAndPlaced()
     quick.lines[2] = timedLine(5100, {QStringLiteral("down")}, 500);
     QVERIFY(!setLineEnd(quick, 1, 9000));
     QCOMPARE(quick.lines[1].endMs, qint64(5100));
+    // Not into a named part (it would start earlier).
+    s.lines[1].section = QStringLiteral("Chorus");
+    QVERIFY(!mergeWithNext(s, 0));
+    QCOMPARE(s.lines.size(), 4);
+    s.lines[1].section.clear();
     QVERIFY(mergeWithNext(s, 0));
     QCOMPARE(s.lines.size(), 3);
     QCOMPARE(s.lines[0].text(), QStringLiteral("the kettle sings"));

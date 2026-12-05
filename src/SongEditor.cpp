@@ -531,6 +531,14 @@ SongEditor::SongEditor(QWidget* parent)
         });
     });
     connect(m_join, &QPushButton::clicked, this, [this] {
+        if (m_project && m_line >= 0 && m_line + 1 < m_project->lyrics.lines.size()
+            && !m_project->lyrics.lines[m_line + 1].section.isEmpty()) {
+            emit message(tr("The next line starts the part “%1”, so the two cannot be joined (the part would "
+                            "start earlier). Clear the part's name first (right-click the line, Name the Part Starting Here, and leave it empty).")
+                             .arg(m_project->lyrics.lines[m_line + 1].section),
+                         true);
+            return;
+        }
         lineTool(tr("Join two lines"), [](KaraokeProject& p, int line) -> std::optional<int> {
             if (mergeWithNext(p.lyrics, line))
                 return line;
@@ -774,12 +782,13 @@ void SongEditor::markLines()
     const QColor warn(0xF0, 0xC8, 0x40, 90);
     // Only how rows look changes: not an edit of their words or times.
     const QSignalBlocker quiet(m_table);
+    QHash<int, QStringList> byLine;  // one pass over the flags, not one per row
+    for (const ReviewFlag& f : std::as_const(m_flags)) {
+        if (f.line >= 0)
+            byLine[f.line] << f.text;
+    }
     for (int row = 0; row < m_table->rowCount(); ++row) {
-        QStringList texts;
-        for (const ReviewFlag& f : std::as_const(m_flags)) {
-            if (f.line == row)
-                texts << f.text;
-        }
+        const QStringList texts = byLine.value(row);
         const QString section = m_project->lyrics.lines[row].section;
         for (int column = 0; column < m_table->columnCount(); ++column) {
             QTableWidgetItem* item = m_table->item(row, column);
@@ -872,6 +881,10 @@ bool SongEditor::timeWordsAgain()
         changed = retimeUnmarkedLines(p.lyrics.lines, p.heard, p.lyrics.durationMs);
         return changed > 0;
     });
+    if (changed < 0) {
+        emit message(tr("There are too many words to time again all at once: time the lines by hand."), true);
+        return false;
+    }
     emit message(done ? tr("%1 line(s) timed again (the lines you changed or checked are kept).").arg(changed)
                       : tr("The words were timed again: nothing changed."),
                  false);

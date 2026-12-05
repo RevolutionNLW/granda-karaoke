@@ -976,6 +976,35 @@ void TestSongMakerExport::soundLevelIsMeasured()
     QVERIFY(!measureLevel(work.filePath(QStringLiteral("bad.wav")), &level, &error));
     QVERIFY(!level.measured);
     QVERIFY(!measureLevel(work.filePath(QStringLiteral("missing.wav")), &level, &error));
+    // How long it was clipped is time, the same however many channels clip.
+    QVERIFY(measureLevel(wav(QStringLiteral("clipped1.wav"), 1.5, 1), &level, &error));
+    const qint64 mono = level.clippedMs;
+    for (const int channels : {2, 4}) {
+        QVERIFY(measureLevel(wav(QStringLiteral("clipped%1.wav").arg(channels), 1.5, channels), &level, &error));
+        QVERIFY2(qAbs(level.clippedMs - mono) <= 1,
+                 qPrintable(QStringLiteral("%1 vs %2 ms").arg(level.clippedMs).arg(mono)));
+    }
+    // A file cut short is refused, not measured as if it were the song.
+    QByteArray cut = readAll(wav(QStringLiteral("whole.wav"), 0.5));
+    cut.chop(cut.size() / 2);
+    testmedia::writeFile(work.filePath(QStringLiteral("cut.wav")), cut);
+    QVERIFY(!measureLevel(work.filePath(QStringLiteral("cut.wav")), &level, &error));
+    // WAVE_FORMAT_EXTENSIBLE: PCM is read, anything else (here float) is not.
+    const auto extensible = [&](const QString& name, quint8 subFormat) {
+        const auto u32 = [](quint32 v) { return QByteArray(reinterpret_cast<const char*>(&v), 4); };
+        const auto u16 = [](quint16 v) { return QByteArray(reinterpret_cast<const char*>(&v), 2); };
+        const QByteArray pcm(44100 * 4 / 10, '\x10');
+        QByteArray guid("\x00\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xAA\x00\x38\x9B\x71", 16);
+        guid[0] = char(subFormat);
+        QByteArray file("RIFF");
+        file += u32(quint32(60 + pcm.size())) + "WAVE" + "fmt " + u32(40) + u16(0xFFFE) + u16(2) + u32(44100)
+                + u32(44100 * 4) + u16(4) + u16(16) + u16(22) + u16(16) + u32(3) + guid + "data"
+                + u32(quint32(pcm.size())) + pcm;
+        testmedia::writeFile(work.filePath(name), file);
+        return work.filePath(name);
+    };
+    QVERIFY2(measureLevel(extensible(QStringLiteral("ext-pcm.wav"), 1), &level, &error), qPrintable(error));
+    QVERIFY(!measureLevel(extensible(QStringLiteral("ext-float.wav"), 3), &level, &error));
     // A clipped song is worth checking; a clean one is not.
     KaraokeProject project;
     project.lyrics.durationMs = 2000;

@@ -101,6 +101,16 @@ void TestReviewFlags::typedLabelsNameTheParts()
     QCOMPARE(lines[4].section, QStringLiteral("Bridge: both"));
     QVERIFY(sectionLabel(QStringLiteral("(repeat chorus x2)")) == QStringLiteral("repeat chorus x2"));
     QVERIFY(sectionLabel(QStringLiteral("(we all sing)")).isEmpty());
+    for (const char* label : {"(Chorus)", "(Verse 2)", "(Chorus x3)", "(Repeat the chorus)", "(Instrumental break)",
+                              "(Guitar solo)", "(Chorus: everyone)", "(Pre-chorus 2)", "(Outro - fade)"}) {
+        const bool isPart = QLatin1String(label) != QLatin1String("(Guitar solo)");
+        QVERIFY2(sectionLabel(QString::fromUtf8(label)).isEmpty() != isPart, label);
+    }
+    // Sung lines that only start with a part's name stay sung.
+    for (const char* sung : {"(Chorus, we sing all night)", "(Verse by verse)", "(Break it down)",
+                             "(Bridge over the water)", "(Hook, line and sinker)", "(Tag, you're it)",
+                             "(Ending all the same)", "(Solo in the moonlight)"})
+        QVERIFY2(sectionLabel(QString::fromUtf8(sung)).isEmpty(), sung);
 
     // Timed, they become parts of the song (in the editor), never sung
     // and never shown to the singer.
@@ -357,6 +367,21 @@ void TestReviewFlags::timingTheWordsAgainKeepsHandWork()
     QCOMPARE(retimeUnmarkedLines(lines, heard, 30000), 0);
     // Nothing heard kept: nothing done.
     QCOMPARE(retimeUnmarkedLines(lines, {}, 30000), 0);
+    // Far too many words to match (memory and time stay bounded): refused,
+    // nothing changed.
+    QList<LyricLine> huge;
+    for (int l = 0; l < 600; ++l)
+        huge.append(timedLine(l * 3000, words(QStringLiteral("one two three four five")), 300));
+    QList<HeardWord> heardLots;
+    for (int w = 0; w < 2000; ++w)
+        heardLots.append(HeardWord{QStringLiteral("one"), w * 900, w * 900 + 300, 0.9});
+    const QList<LyricLine> hugeBefore = huge;
+    QCOMPARE(retimeUnmarkedLines(huge, heardLots, 600 * 3000), -1);
+    QCOMPARE(huge[5].startMs, hugeBefore[5].startMs);
+    const AlignmentReport refused = alignLyrics(huge, heardLots);
+    QVERIFY(refused.tooLong);
+    QVERIFY(!refused.confident());
+    QCOMPARE(huge[5].startMs, hugeBefore[5].startMs);
 }
 
 void TestReviewFlags::projectKeepsWhatWasHeard()

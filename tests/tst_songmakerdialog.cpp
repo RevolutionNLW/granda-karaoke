@@ -524,10 +524,16 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     QVERIFY(m_dialog->project().level.measured);
     QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
 
+    // What was said of the first music's sound is not taken for the other's.
+    QVERIFY(editor->edit(QStringLiteral("Sound is right"), [](KaraokeProject& p) {
+        p.checked << QStringLiteral("sound");
+        return true;
+    }));
     // Made again the other way (only the music: the words are kept).
     const auto lines = m_dialog->project().lyrics.lines;
     emit editor->remakeMusicRequested();
     QTRY_COMPARE_WITH_TIMEOUT(m_dialog->project().instrumentalMethod, QStringLiteral("stems"), 30000);
+    QVERIFY(!m_dialog->project().checked.contains(QStringLiteral("sound")));
     const QString other = editor->instrumental();
     QVERIFY(other != first);
     QVERIFY(QFile::exists(other));
@@ -537,6 +543,7 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     // Undo goes back to the first music, redo to the other.
     editor->undoStack()->undo();
     QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
+    QVERIFY(m_dialog->project().checked.contains(QStringLiteral("sound")));
     QCOMPARE(editor->instrumental(), first);
     editor->undoStack()->redo();
     QCOMPARE(editor->instrumental(), other);
