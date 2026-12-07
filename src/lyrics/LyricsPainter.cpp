@@ -26,7 +26,7 @@ QFont lyricFont(double pixelSize, bool bold = true)
     QFont font;
     font.setFamilies({QStringLiteral("Avenir Next"), QStringLiteral("Segoe UI"), QStringLiteral("Helvetica Neue"),
                       QStringLiteral("Arial")});
-    font.setPixelSize(std::max(int(kMinPixels), int(std::lround(pixelSize))));
+    font.setPixelSize(std::max(3, int(std::lround(pixelSize))));
     font.setWeight(bold ? QFont::DemiBold : QFont::Normal);
     font.setStyleStrategy(QFont::PreferAntialias);
     return font;
@@ -47,7 +47,9 @@ qint64 sungEnd(const Line& line)
 // When a line's singing starts: its first word (or its own start).
 qint64 sungStart(const Line& line)
 {
-    qint64 start = line.startMs;
+    if (line.words.isEmpty())
+        return line.startMs;
+    qint64 start = line.words.first().startMs;
     for (const Word& w : line.words)
         start = std::min(start, w.startMs);
     return start;
@@ -153,28 +155,38 @@ double rowWidth(const QList<double>& widths, const QList<double>& gapBefore, con
     return w;
 }
 
-// Where a text too wide for maxWidth is cut, between letters (as the eye
-// sees them): each part as wide as fits. (from, length) of each part.
-QList<QPair<int, int>> partsOf(const QString& text, const QFontMetricsF& fm, double maxWidth)
+// Where a text too wide for maxWidth is cut, between letters as the eye
+// sees them (an accented letter or an emoji is one letter): each part as
+// wide as fits.
+struct Part {
+    int from = 0;         // in the text's characters (UTF-16)
+    int length = 0;
+    int firstLetter = 0;  // in letters
+    int letters = 0;
+};
+
+QList<Part> partsOf(const QString& text, const QFontMetricsF& fm, double maxWidth)
 {
-    if (text.size() <= 1 || fm.horizontalAdvance(text) <= maxWidth)
-        return {{0, int(text.size())}};
-    QList<QPair<int, int>> parts;
-    QTextBoundaryFinder letters(QTextBoundaryFinder::Grapheme, text);
-    int start = 0;
-    int lastFit = -1;  // the furthest boundary after start that fits
-    for (qsizetype b = letters.toNextBoundary(); b != -1; b = letters.toNextBoundary()) {
-        const int at = int(b);
-        if (fm.horizontalAdvance(text.mid(start, at - start)) <= maxWidth || lastFit < 0) {
-            lastFit = at;
-            continue;
+    if (fm.horizontalAdvance(text) <= maxWidth)
+        return {Part{0, int(text.size()), 0, letterCount(text)}};
+    // Every letter's end.
+    QList<int> ends;
+    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, text);
+    for (qsizetype b = finder.toNextBoundary(); b != -1; b = finder.toNextBoundary())
+        ends.append(int(b));
+    QList<Part> parts;
+    Part part;
+    for (int i = 0; i < ends.size(); ++i) {
+        const int end = ends[i];
+        if (part.letters > 0 && fm.horizontalAdvance(text.mid(part.from, end - part.from)) > maxWidth) {
+            parts.append(part);
+            part = Part{part.from + part.length, 0, part.firstLetter + part.letters, 0};
         }
-        parts.append({start, lastFit - start});
-        start = lastFit;
-        lastFit = at;
+        part.length = end - part.from;  // a letter wider than the row still makes a part
+        ++part.letters;
     }
-    if (start < text.size())
-        parts.append({start, int(text.size()) - start});
+    if (part.letters > 0)
+        parts.append(part);
     return parts;
 }
 
@@ -229,8 +241,11 @@ Metrics metricsAt(double pixels)
 // is shown over several rows, turning gold across them in turn).
 struct Piece {
     int word = -1;
-    int from = 0;
+    int from = 0;         // characters (UTF-16) of the word
     int length = 0;
+    int firstLetter = 0;  // letters of the word
+    int letters = 0;
+    int wordLetters = 0;
     QString text;
     double width = 0;
     double x = 0;  // once placed
@@ -249,13 +264,16 @@ LineRows rowsOfLine(const Line& line, const Metrics& m, double maxWidth)
     bool split = false;
     for (int i = 0; i < line.words.size(); ++i) {
         const QString& text = line.words[i].text;
-        const QList<QPair<int, int>> parts = partsOf(text, m.fm, maxWidth);
+        const QList<Part> parts = partsOf(text, m.fm, maxWidth);
         split = split || parts.size() > 1;
         for (int k = 0; k < parts.size(); ++k) {
             Piece piece;
             piece.word = i;
-            piece.from = parts[k].first;
-            piece.length = parts[k].second;
+            piece.from = parts[k].from;
+            piece.length = parts[k].length;
+            piece.firstLetter = parts[k].firstLetter;
+            piece.letters = parts[k].letters;
+            piece.wordLetters = parts.last().firstLetter + parts.last().letters;
             piece.text = parts.size() == 1 ? text : text.mid(piece.from, piece.length);
             piece.width = m.fm.horizontalAdvance(piece.text);
             pieces.append(piece);
@@ -385,12 +403,13 @@ QStringList titlePieces(const QString& text)
     return pieces;
 }
 
-FittedText fitText(const QString& text, double pixels, bool bold, double maxWidth, int maxRows, double maxHeight)
+FittedText fitText(const QString& text, double pixels, bool bold, double maxWidth, int maxRows, double maxHeight,
+                   double minPixels = kMinPixels)
 {
     const QStringList pieces = titlePieces(text);
     FittedText out;
     for (double scale = 1.0;; scale *= 0.93) {
-        const double px = std::max(kMinPixels, pixels * scale);
+        const double px = std::max(minPixels, pixels * scale);
         out.font = lyricFont(px, bold);
         out.pixels = px;
         const QFontMetricsF fm(out.font);
@@ -404,7 +423,7 @@ FittedText fitText(const QString& text, double pixels, bool bold, double maxWidt
             out.rows = {joined};
             return out;
         }
-        const bool last = px <= kMinPixels;
+        const bool last = px <= minPixels;
         if (scale > 0.8 && !last)
             continue;
         // A bracketed piece too wide for a row of its own is broken into its
@@ -418,9 +437,9 @@ FittedText fitText(const QString& text, double pixels, bool bold, double maxWidt
                                           ? piece.split(QLatin1Char(' '))
                                           : QStringList{piece};
             for (const QString& word : words) {
-                const QList<QPair<int, int>> parts = partsOf(word, fm, maxWidth);
+                const QList<Part> parts = partsOf(word, fm, maxWidth);
                 for (int k = 0; k < parts.size(); ++k) {
-                    tokens.append(word.mid(parts[k].first, parts[k].second));
+                    tokens.append(word.mid(parts[k].from, parts[k].length));
                     widths.append(fm.horizontalAdvance(tokens.last()));
                     gaps.append(k == 0 ? space : 0.0);
                 }
@@ -477,12 +496,17 @@ TitlePage layOutTitle(const ModernLyrics& l, const QRectF& area)
     const double maxWidth = area.width() * 0.88;
     const double room = area.height() * 0.9;
     TitlePage t;
+    // Smaller and smaller until title and artist fit together; below 8 px
+    // only for titles far longer than any song's, so every letter stays on
+    // the screen.
+    constexpr double kLeast = 3;
     for (double scale = 1.0;; scale *= 0.9) {
-        t.title = fitText(l.title, unit * 1.15 * scale, true, maxWidth, 3, room * 0.65);
-        t.artist = fitText(l.artist, unit * 0.7 * scale, false, maxWidth, 2, room * 0.3);
+        const double floor = std::max(kLeast, std::min(kMinPixels, unit * 0.7 * scale));
+        t.title = fitText(l.title, unit * 1.15 * scale, true, maxWidth, 3, room * 0.65, floor);
+        t.artist = fitText(l.artist, unit * 0.7 * scale, false, maxWidth, 2, room * 0.3, floor);
         t.gap = t.title.rows.isEmpty() || t.artist.rows.isEmpty() ? 0 : unit * 0.3 * scale;
         const double height = rowsHeight(t.title) + t.gap + rowsHeight(t.artist);
-        if (height <= room || unit * 0.7 * scale <= kMinPixels) {
+        if (height <= room || unit * 0.7 * scale <= kLeast) {
             t.top = area.top() + std::max(0.0, (area.height() - height) / 2);
             return t;
         }
@@ -521,7 +545,7 @@ double breakCost(const ModernLyrics& l, int before)
 struct PageCacheData {
     const ModernLyrics* lyrics = nullptr;
     qsizetype lines = -1;
-    QSizeF size;
+    QRectF area;
     QList<Page> pages;
     QHash<int, LaidOutPage> laidOut;
     std::optional<TitlePage> title;
@@ -541,17 +565,28 @@ void PageCache::clear()
     *m_data = PageCacheData{};
 }
 
-const QList<Page>& PageCache::pages(const ModernLyrics& l, const QSizeF& area)
+const QList<Page>& PageCache::pages(const ModernLyrics& l, const QRectF& area)
 {
+    // Kept for the area itself, not only its size: what is kept is where
+    // things are on the screen.
     PageCacheData& d = *m_data;
-    if (d.lyrics != &l || d.lines != l.lines.size() || d.size != area) {
+    if (d.lyrics != &l || d.lines != l.lines.size() || d.area != area) {
         d = PageCacheData{};
-        d.pages = pagesFor(l, area);
+        d.pages = pagesFor(l, area.size());
         d.lyrics = &l;
         d.lines = l.lines.size();
-        d.size = area;
+        d.area = area;
     }
     return d.pages;
+}
+
+int letterCount(const QString& text)
+{
+    int n = 0;
+    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, text);
+    while (finder.toNextBoundary() != -1)
+        ++n;
+    return n;
 }
 
 double wordProgress(const Word& word, qint64 positionMs)
@@ -716,11 +751,11 @@ namespace {
 double pieceProgress(const Word& word, const Piece& piece, qint64 positionMs)
 {
     const double progress = wordProgress(word, positionMs);
-    const qsizetype total = word.text.size();
-    if (piece.from == 0 && piece.length >= total)
+    if (piece.letters >= piece.wordLetters)
         return progress;
-    const double letters = progress * double(total);
-    return std::clamp((letters - piece.from) / double(std::max(1, piece.length)), 0.0, 1.0);
+    // The word's letters turn gold one after another, whichever row they are on.
+    const double letters = progress * double(piece.wordLetters);
+    return std::clamp((letters - piece.firstLetter) / double(std::max(1, piece.letters)), 0.0, 1.0);
 }
 
 } // namespace
@@ -739,7 +774,7 @@ void paintLyrics(QPainter& p, const QRectF& area, const ModernLyrics& l, qint64 
 
     PageCache own;
     PageCache& pc = cache ? *cache : own;
-    const QList<Page>& pages = pc.pages(l, area.size());
+    const QList<Page>& pages = pc.pages(l, area);
     PageCacheData& d = pc.data();
     const ScreenState state = screenAt(l, pages, positionMs);
 
@@ -833,6 +868,23 @@ PageLayout pageLayoutAt(const ModernLyrics& l, const QRectF& area, qint64 positi
     for (const PlacedRow& row : page.rows)
         out.rows.append(LyricRow{row.line, QRectF(row.left, row.baseline - page.metrics.ascent, row.width,
                                                   page.metrics.height)});
+    return out;
+}
+
+QList<QPair<QString, double>> wordRowsAt(const ModernLyrics& l, const QRectF& area, int line, int word,
+                                         qint64 positionMs)
+{
+    QList<QPair<QString, double>> out;
+    for (const Page& page : pagesFor(l, area.size())) {
+        if (line < page.firstLine || line >= page.firstLine + page.lineCount)
+            continue;
+        for (const PlacedRow& row : layOutPage(l, page, area).rows) {
+            for (const Piece& piece : row.pieces) {
+                if (row.line == line && piece.word == word)
+                    out.append({piece.text, pieceProgress(l.lines[line].words[word], piece, positionMs)});
+            }
+        }
+    }
     return out;
 }
 

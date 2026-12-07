@@ -134,6 +134,10 @@ private slots:
     void veryLongTitlesKeepEveryLetter();
     void theBreakShowsItsOwnLabel();
     void keptLayoutPaintsTheSame();
+    void aLineStartingBeforeItsFirstWordWaitsForIt();
+    void aCutWordTurnsGoldLetterByLetter();
+    void theLongestTitlesStayOnTheSmallestScreen();
+    void keptLayoutFollowsTheAreaWhenItMoves();
     void snapshots();
 };
 
@@ -786,6 +790,104 @@ void TestModernLyrics::keptLayoutPaintsTheSame()
     paintLyrics(p, QRectF(0, 0, 1366, 768), other, other.lines[0].startMs, {}, &cache);
     p.end();
     QCOMPARE(kept, render(other, other.lines[0].startMs));
+}
+
+void TestModernLyrics::aLineStartingBeforeItsFirstWordWaitsForIt()
+{
+    // A line given a start ten seconds before its first word (allowed): the
+    // silence is a break, and the page comes a few seconds before the word.
+    ModernLyrics m = song();
+    m.sections.clear();
+    m.countIns.clear();
+    Line first = line(3000, {QStringLiteral("early"), QStringLiteral("words")}, 2500);  // sung 3-8 s
+    first.endMs = 10000;
+    Line second = line(20000, {QStringLiteral("late"), QStringLiteral("words")});
+    second.startMs = 10000;
+    m.lines = {first, second};
+    const QList<Page> pages = pagesOf(m);
+    QCOMPARE(pages.size(), 2);
+    QCOMPARE(pages[0].endMs, qint64(8000));
+    QVERIFY(pages[1].breakBefore);
+    QCOMPARE(pages[1].showMs, qint64(15000));
+    QVERIFY(screenAt(m, 12000).instrumental);
+    QCOMPARE(screenAt(m, 15000).firstLine, 1);
+}
+
+void TestModernLyrics::aCutWordTurnsGoldLetterByLetter()
+{
+    // A word wider than the screen, of plain and accented letters and emoji
+    // (a surrogate pair): cut between letters, every
+    // letter shown once, and as much of it gold as the word's progress.
+    QString word;
+    // Plain letters (one character), accented (two), emoji (two): uneven.
+    for (int i = 0; i < 40; ++i)
+        word += i % 4 == 0 ? QString::fromUtf8("\xF0\x9F\x8E\xB5")
+                : i % 4 == 1 ? QString(QLatin1Char('e')) + QChar(0x0301)
+                             : QStringLiteral("w");
+    QCOMPARE(letterCount(word), 40);
+    ModernLyrics m = verses(1);
+    m.lines[0] = line(10000, {word}, 4000);
+    const QRectF screen(0, 0, 640, 360);
+    QList<QPair<QString, double>> rows = wordRowsAt(m, screen, 0, 0, 10000);
+    QVERIFY2(rows.size() >= 2, qPrintable(QString::number(rows.size())));
+    QString shown;
+    for (const auto& row : rows)
+        shown += row.first;
+    QCOMPARE(shown, word);
+    for (const double share : {0.0, 0.1, 0.25, 0.5, 0.62, 0.9, 1.0}) {
+        rows = wordRowsAt(m, screen, 0, 0, 10000 + qint64(share * 4000));
+        double gold = 0;
+        bool before = true;  // every row before a partly gold one is all gold
+        for (const auto& row : rows) {
+            gold += row.second * letterCount(row.first);
+            if (!before)
+                QCOMPARE(row.second, 0.0);
+            before = row.second >= 1.0;
+        }
+        QVERIFY2(qAbs(gold - share * 40) < 1e-6, qPrintable(QStringLiteral("%1: %2").arg(share).arg(gold)));
+    }
+}
+
+void TestModernLyrics::theLongestTitlesStayOnTheSmallestScreen()
+{
+    // The longest title and artist a file may hold, without a space, on the
+    // smallest preview: every letter, all of it on the screen.
+    ModernLyrics m = song();
+    m.title = QString(300, QLatin1Char('W'));
+    m.artist = QString(300, QLatin1Char('M'));
+    for (const QSize size : {QSize(160, 90), QSize(320, 180), QSize(1366, 768)}) {
+        const QString at = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+        const TitleLayout t = titleLayout(m, QRectF(QPointF(0, 0), QSizeF(size)));
+        QCOMPARE(t.titleRows.join(QString()), m.title);
+        QCOMPARE(t.artistRows.join(QString()), m.artist);
+        for (const QRectF& r : t.rects)
+            QVERIFY2(r.left() >= 0 && r.right() <= size.width() && r.top() >= 0 && r.bottom() <= size.height(),
+                     qPrintable(at + QStringLiteral(" %1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())));
+    }
+}
+
+void TestModernLyrics::keptLayoutFollowsTheAreaWhenItMoves()
+{
+    // The preview's picture moves inside its window (same size, new place):
+    // what is kept follows it.
+    ModernLyrics m = verses(4);
+    PageCache cache;
+    const QSize canvas(400, 300);
+    for (const qint64 at : {qint64(1000), m.lines[1].startMs + 300}) {
+        for (const QRectF& area : {QRectF(0, 10, 320, 180), QRectF(0, 60, 320, 180), QRectF(40, 60, 320, 180)}) {
+            QImage kept(canvas, QImage::Format_ARGB32_Premultiplied);
+            kept.fill(Qt::black);
+            QPainter p(&kept);
+            paintLyrics(p, area, m, at, {}, &cache);
+            p.end();
+            QImage fresh(canvas, QImage::Format_ARGB32_Premultiplied);
+            fresh.fill(Qt::black);
+            QPainter q(&fresh);
+            paintLyrics(q, area, m, at);
+            q.end();
+            QCOMPARE(kept, fresh);
+        }
+    }
 }
 
 void TestModernLyrics::snapshots()

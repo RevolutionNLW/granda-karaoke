@@ -81,6 +81,14 @@ ScreenState screenAt(const ModernLyrics& lyrics, qint64 positionMs);
 // How far (0..1) a word is sung at positionMs.
 double wordProgress(const Word& word, qint64 positionMs);
 
+// Letters as the eye sees them (an accented letter or an emoji is one).
+int letterCount(const QString& text);
+
+// For tests: a word wider than the screen is shown over several rows; the
+// rows of word `word` of line `line` at this size, as (text, gold 0..1).
+QList<QPair<QString, double>> wordRowsAt(const ModernLyrics& lyrics, const QRectF& area, int line, int word,
+                                         qint64 positionMs);
+
 // The pages of one song at one size, and where everything on them goes,
 // kept between paints (only the gold changes as the song plays). Clear it
 // when the lyrics change (a different lyrics object or size is noticed by
@@ -93,7 +101,7 @@ public:
     PageCache(const PageCache&) = delete;
     PageCache& operator=(const PageCache&) = delete;
     void clear();
-    const QList<Page>& pages(const ModernLyrics& lyrics, const QSizeF& area);
+    const QList<Page>& pages(const ModernLyrics& lyrics, const QRectF& area);
     PageCacheData& data() { return *m_data; }
 
 private:
