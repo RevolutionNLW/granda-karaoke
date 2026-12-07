@@ -129,6 +129,11 @@ private slots:
     void longLinesMakeSmallerPages();
     void longTitlesFitTheScreen();
     void handTimedWordsAreShownAsTimed();
+    void thePageTurnsAtTheLastWordNotTheLineEnd();
+    void aWordWiderThanTheScreenIsCutNotShrunk();
+    void veryLongTitlesKeepEveryLetter();
+    void theBreakShowsItsOwnLabel();
+    void keptLayoutPaintsTheSame();
     void snapshots();
 };
 
@@ -643,6 +648,144 @@ void TestModernLyrics::handTimedWordsAreShownAsTimed()
     (void)pagesOf(m);
     (void)pagesFor(m, QSizeF(1366, 768));
     QCOMPARE(serialize(m), serialize(copy));
+}
+
+void TestModernLyrics::thePageTurnsAtTheLastWordNotTheLineEnd()
+{
+    // The page's last line is given an end two seconds after its last word
+    // (allowed): the next page still comes as the word ends.
+    ModernLyrics m = verses(8, 10000, 3000);
+    const qint64 lastWord = m.lines[3].words.last().endMs;
+    m.lines[3].endMs = lastWord + 2000;
+    const QList<Page> pages = pagesOf(m);
+    QCOMPARE(pages[1].firstLine, 4);
+    QCOMPARE(pages[0].endMs, lastWord);
+    QCOMPARE(screenAt(m, lastWord - 1).firstLine, 0);
+    QCOMPARE(screenAt(m, lastWord).firstLine, 4);
+}
+
+void TestModernLyrics::aWordWiderThanTheScreenIsCutNotShrunk()
+{
+    // The longest word a file may hold, in a page of ordinary lines: it goes
+    // over several rows (every letter on the screen, gold in turn); the
+    // other lines keep their usual size.
+    ModernLyrics m = verses(4);
+    m.lines[1] = line(m.lines[1].startMs, {QStringLiteral("and"), QString(kMaxWordLength, QLatin1Char('W')),
+                                          QStringLiteral("more")}, 600);
+    for (int i = 2; i < 4; ++i) {
+        const qint64 shift = m.lines[i - 1].endMs + 300 - m.lines[i].startMs;
+        m.lines[i].startMs += shift;
+        m.lines[i].endMs += shift;
+        for (Word& w : m.lines[i].words) {
+            w.startMs += shift;
+            w.endMs += shift;
+        }
+    }
+    for (const QSize size : {QSize(1366, 768), QSize(1920, 1080), QSize(640, 360), QSize(320, 180)}) {
+        const QString at = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+        const QRectF screen(QPointF(0, 0), QSizeF(size));
+        const double usual = std::max(12.0, std::min(size.height() / 12.5, size.width() / 24.0));
+        int lines = 0;
+        for (const Page& p : pagesFor(m, screen.size())) {
+            lines += p.lineCount;
+            const PageLayout layout = pageLayoutAt(m, screen, m.lines[p.firstLine].startMs);
+            for (const LyricRow& r : layout.rows)
+                QVERIFY2(r.rect.left() >= 0 && r.rect.right() <= size.width() && r.rect.top() >= 0
+                             && r.rect.bottom() <= size.height(),
+                         qPrintable(at));
+            // The page with the long word: on its own, only as much smaller as
+            // its height needs; every other page the usual size.
+            const bool long_ = p.firstLine <= 1 && p.firstLine + p.lineCount > 1;
+            if (long_)
+                QCOMPARE(p.lineCount, 1);
+            QVERIFY2(layout.pixels >= (long_ ? std::max(8.0, usual * 0.5) : usual * 0.99),
+                     qPrintable(at + QStringLiteral(" %1 px").arg(layout.pixels)));
+        }
+        QCOMPARE(lines, 4);
+        // Painted: nothing at the very sides; the long word gold only as far
+        // as it is sung (none of it before it starts, all of it after).
+        const Word& word = m.lines[1].words[1];
+        const QImage before = render(m, word.startMs, size);
+        const QImage after = render(m, word.endMs, size);
+        int edge = 0;
+        for (int y = 0; y < after.height(); ++y) {
+            for (const int x : {0, after.width() - 1}) {
+                const QColor c = after.pixelColor(x, y);
+                edge += c.red() + c.green() + c.blue() > 200;
+            }
+        }
+        QCOMPARE(edge, 0);
+        QVERIFY2(goldPixels(after) > goldPixels(before) + 50, qPrintable(at));
+    }
+}
+
+void TestModernLyrics::veryLongTitlesKeepEveryLetter()
+{
+    ModernLyrics m = song();
+    QStringList words;
+    for (int i = 0; words.join(QLatin1Char(' ')).size() < 300; ++i)
+        words.append(QStringLiteral("Evening%1").arg(i));
+    const QString longTitle = words.join(QLatin1Char(' '));
+    const QString unbroken = QString(kMaxWordLength, QLatin1Char('M'));
+    const auto letters = [](QString text) { return text.remove(QLatin1Char(' ')); };
+    for (const auto& [title, artist] : {std::pair{longTitle, QStringLiteral("Kestrel Lane")},
+                                        std::pair{unbroken, unbroken}}) {
+        m.title = title;
+        m.artist = artist;
+        for (const QSize size : {QSize(1366, 768), QSize(640, 360), QSize(320, 180)}) {
+            const QString at = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+            const TitleLayout t = titleLayout(m, QRectF(QPointF(0, 0), QSizeF(size)));
+            QCOMPARE(letters(t.titleRows.join(QString())), letters(title));
+            QCOMPARE(letters(t.artistRows.join(QString())), letters(artist));
+            for (const QRectF& r : t.rects)
+                QVERIFY2(r.left() >= 0 && r.right() <= size.width() && r.top() >= 0 && r.bottom() <= size.height(),
+                         qPrintable(at));
+            for (const QString& row : t.titleRows + t.artistRows)
+                QVERIFY2(!row.contains(QChar(0x2026)), qPrintable(at));  // nothing left out
+        }
+    }
+}
+
+void TestModernLyrics::theBreakShowsItsOwnLabel()
+{
+    ModernLyrics m = verses(2);
+    m.lines.append(line(40000, {QStringLiteral("back")}));
+    const Section verse{QStringLiteral("verse"), 14000, 30000, QStringLiteral("Second Verse")};
+    const Section solo{QStringLiteral("instrumental"), 16000, 34000, QStringLiteral("Guitar Solo")};
+    for (const QList<Section>& order : {QList<Section>{verse, solo}, QList<Section>{solo, verse}}) {
+        m.sections = order;
+        QVERIFY(screenAt(m, 20000).instrumental);
+        // The label drawn is the instrumental's: compare with the same song
+        // whose only section is that instrumental.
+        ModernLyrics only = m;
+        only.sections = {solo};
+        QCOMPARE(render(m, 20000), render(only, 20000));
+    }
+}
+
+void TestModernLyrics::keptLayoutPaintsTheSame()
+{
+    // Painting from the kept layout (as the player does on every tick) is
+    // exactly painting afresh, also after the size or the song changes.
+    ModernLyrics m = verses(9);
+    m.title = QStringLiteral("Roses And Diamonds Of The Evening (Radio Edit) (Clean)");
+    PageCache cache;
+    for (const QSize size : {QSize(1366, 768), QSize(640, 360)}) {
+        for (const qint64 at : {qint64(1000), m.lines[0].startMs + 500, m.lines[5].startMs + 900, m.lines[8].endMs - 1}) {
+            QImage kept(size, QImage::Format_ARGB32_Premultiplied);
+            QPainter p(&kept);
+            paintLyrics(p, QRectF(QPointF(0, 0), QSizeF(size)), m, at, {}, &cache);
+            p.end();
+            QCOMPARE(kept, render(m, at, size));
+        }
+    }
+    ModernLyrics other = verses(3);
+    cache.clear();
+    QImage kept(QSize(1366, 768), QImage::Format_ARGB32_Premultiplied);
+    QPainter p(&kept);
+    paintLyrics(p, QRectF(0, 0, 1366, 768), other, other.lines[0].startMs, {}, &cache);
+    p.end();
+    QCOMPARE(kept, render(other, other.lines[0].startMs));
 }
 
 void TestModernLyrics::snapshots()

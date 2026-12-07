@@ -9,6 +9,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <memory>
 
 class QPainter;
 
@@ -80,22 +81,23 @@ ScreenState screenAt(const ModernLyrics& lyrics, qint64 positionMs);
 // How far (0..1) a word is sung at positionMs.
 double wordProgress(const Word& word, qint64 positionMs);
 
-// The pages of one song at one size, kept between paints. Clear it when the
-// lyrics change (a different lyrics object or size is noticed by itself).
+// The pages of one song at one size, and where everything on them goes,
+// kept between paints (only the gold changes as the song plays). Clear it
+// when the lyrics change (a different lyrics object or size is noticed by
+// itself).
+struct PageCacheData;
 class PageCache {
 public:
-    void clear()
-    {
-        m_lyrics = nullptr;
-        m_pages.clear();
-    }
+    PageCache();
+    ~PageCache();
+    PageCache(const PageCache&) = delete;
+    PageCache& operator=(const PageCache&) = delete;
+    void clear();
     const QList<Page>& pages(const ModernLyrics& lyrics, const QSizeF& area);
+    PageCacheData& data() { return *m_data; }
 
 private:
-    const ModernLyrics* m_lyrics = nullptr;
-    qsizetype m_lines = -1;
-    QSizeF m_size;
-    QList<Page> m_pages;
+    std::unique_ptr<PageCacheData> m_data;
 };
 
 void paintLyrics(QPainter& painter, const QRectF& area, const ModernLyrics& lyrics, qint64 positionMs,
