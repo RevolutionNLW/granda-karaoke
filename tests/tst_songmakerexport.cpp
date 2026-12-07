@@ -4,6 +4,7 @@
 // Synthetic audio and invented lyrics only.
 #include "KaraokePlayer.h"
 #include "LyricsView.h"
+#include <QPainter>
 #include "SongPair.h"
 #include "TestMedia.h"
 #include "cdg/CdgDecoder.h"
@@ -124,6 +125,7 @@ private slots:
     void addingModernLyricsNeverEndangersThePair();
     void lastWordsGetTheWholeOffset();
     void aNewSongsLyricsStartFromItsBeginning();
+    void aCdgIsShownExactlyAsBefore();
     void theVoiceAndMusicMadeAgainGoWithTheSong();
     void soundLevelIsMeasured();
     void handWorkSurvivesSavingAndReopening();
@@ -861,6 +863,44 @@ void TestSongMakerExport::aNewSongsLyricsStartFromItsBeginning()
     QCOMPARE(view.positionMs(), qint64(0));
     view.setModernLyrics(nullptr);
     QCOMPARE(view.positionMs(), qint64(0));
+}
+
+// Songs without modern lyrics (every CD+G song): the CD+G picture, scaled up
+// with square blocky pixels in the middle of black, as before the pages.
+void TestSongMakerExport::aCdgIsShownExactlyAsBefore()
+{
+    QImage frame(300, 216, QImage::Format_RGB32);
+    for (int y = 0; y < frame.height(); ++y)
+        for (int x = 0; x < frame.width(); ++x)
+            frame.setPixel(x, y, ((x / 6 + y / 6) % 2) ? qRgb(0x20, 0x40, 0xc0) : qRgb(0xf0, 0xe0, 0x10));
+    LyricsView view;
+    view.resize(1366, 768);
+    view.setFrame(frame);
+    const auto expected = [&frame](const QSize& size) {
+        QImage image(size, QImage::Format_ARGB32_Premultiplied);
+        QPainter p(&image);
+        p.fillRect(image.rect(), Qt::black);
+        const QSize target = frame.size().scaled(size, Qt::KeepAspectRatio);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        p.drawImage(QRect(QPoint((size.width() - target.width()) / 2, (size.height() - target.height()) / 2), target), frame);
+        return image;
+    };
+    const auto shown = [&view] {
+        QImage image(view.size(), QImage::Format_ARGB32_Premultiplied);
+        view.render(&image);
+        return image;
+    };
+    QCOMPARE(shown(), expected(view.size()));
+    // A modern song, then a CD+G song again: the CD+G exactly as before.
+    auto modern = std::make_shared<lyrics::ModernLyrics>();
+    modern->lines.append(lyrics::Line{1000, 2000, {}, {lyrics::Word{QStringLiteral("hello"), 1000, 2000}}});
+    view.setModernLyrics(modern);
+    view.setPosition(1500);
+    QVERIFY(shown() != expected(view.size()));
+    view.setModernLyrics(nullptr);
+    QCOMPARE(shown(), expected(view.size()));
+    view.resize(1024, 768);
+    QCOMPARE(shown(), expected(view.size()));
 }
 
 void TestSongMakerExport::theVoiceAndMusicMadeAgainGoWithTheSong()

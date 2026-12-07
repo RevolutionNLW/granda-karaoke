@@ -3,7 +3,12 @@
 #include "lyrics/ModernLyrics.h"
 
 #include <QColor>
+#include <QList>
 #include <QRectF>
+#include <QSizeF>
+#include <QStringList>
+
+#include <functional>
 
 class QPainter;
 
@@ -12,6 +17,12 @@ class QPainter;
 // at whatever size and pixel density the painter has: text is drawn, not
 // scaled, so it stays crisp. Shows nothing ahead of positionMs: a word turns
 // gold only as far as the audio has reached.
+//
+// The lyrics are shown a page at a time, as on a karaoke machine: a page of
+// up to four lines stays still, each line in its place, while it is sung;
+// sung lines stay on it, gold, until the whole page is finished; then the
+// next page takes its place at once (or, after a break, a few seconds before
+// its first word, or as its count-in starts).
 namespace lyrics {
 
 struct PaintColours {
@@ -22,8 +33,38 @@ struct PaintColours {
     QColor dim{0x9a, 0x9e, 0xa8};
 };
 
+inline constexpr int kMaxLinesPerPage = 4;
+
+// A page: lines shown together, and when.
+struct Page {
+    int firstLine = 0;
+    int lineCount = 0;
+    qint64 showMs = 0;  // shown from here (before the first page: the title)
+    qint64 endMs = 0;   // until here: its last word, or the next page's first word if sooner
+    bool breakBefore = false;  // the time between the page before and showMs is an instrumental break
+};
+
+// How many lines a page may hold. fits (when given) says whether lines
+// [firstLine, firstLine + count) fit the screen together; a single line is
+// always given a page of its own (its letters are made smaller if need be).
+struct PageLimits {
+    int maxLines = kMaxLinesPerPage;
+    std::function<bool(int firstLine, int count)> fits;
+};
+
+// The pages of a song: a new page after each break (a long gap or an
+// instrumental section) and at each count-in, and otherwise as even as the
+// gaps between lines allow (no page of a single line where that can be
+// helped).
+QList<Page> pagesOf(const ModernLyrics& lyrics, const PageLimits& limits = {});
+
+// The pages for a screen of this size (lines that need two rows there take
+// more room).
+QList<Page> pagesFor(const ModernLyrics& lyrics, const QSizeF& area);
+
 // What is on screen at a position (also used by tests).
 struct ScreenState {
+    int page = -1;           // the page shown, -1: none
     int firstLine = -1;      // index of the topmost lyric line shown, -1: none
     int lineCount = 0;       // lyric lines shown
     int countIn = -1;        // count-in whose dots are shown, -1: none
@@ -32,12 +73,54 @@ struct ScreenState {
     bool instrumental = false;
 };
 
+ScreenState screenAt(const ModernLyrics& lyrics, const QList<Page>& pages, qint64 positionMs);
+// With the pages of pagesOf(lyrics) (every line one row).
 ScreenState screenAt(const ModernLyrics& lyrics, qint64 positionMs);
 
 // How far (0..1) a word is sung at positionMs.
 double wordProgress(const Word& word, qint64 positionMs);
 
+// The pages of one song at one size, kept between paints. Clear it when the
+// lyrics change (a different lyrics object or size is noticed by itself).
+class PageCache {
+public:
+    void clear()
+    {
+        m_lyrics = nullptr;
+        m_pages.clear();
+    }
+    const QList<Page>& pages(const ModernLyrics& lyrics, const QSizeF& area);
+
+private:
+    const ModernLyrics* m_lyrics = nullptr;
+    qsizetype m_lines = -1;
+    QSizeF m_size;
+    QList<Page> m_pages;
+};
+
 void paintLyrics(QPainter& painter, const QRectF& area, const ModernLyrics& lyrics, qint64 positionMs,
-                 const PaintColours& colours = {});
+                 const PaintColours& colours = {}, PageCache* cache = nullptr);
+
+// For tests: where each shown lyric line's words are (one rectangle per row)
+// and their letter size, at this size and position.
+struct LyricRow {
+    int line = -1;
+    QRectF rect;
+};
+struct PageLayout {
+    QList<LyricRow> rows;
+    double pixels = 0;
+};
+PageLayout pageLayoutAt(const ModernLyrics& lyrics, const QRectF& area, qint64 positionMs);
+
+// For tests: the title page's rows (title then artist) and letter sizes.
+struct TitleLayout {
+    QStringList titleRows;
+    QStringList artistRows;
+    double titlePixels = 0;
+    double artistPixels = 0;
+    QList<QRectF> rects;  // every row, title first
+};
+TitleLayout titleLayout(const ModernLyrics& lyrics, const QRectF& area);
 
 } // namespace lyrics

@@ -25,6 +25,7 @@ void LyricsView::setModernLyrics(std::shared_ptr<const lyrics::ModernLyrics> lyr
     // A new song (or none) starts from its beginning: never painted at the
     // previous song's position.
     m_modern = std::move(lyrics);
+    m_pages.clear();
     m_positionMs = 0;
     if (isVisible())
         update();
@@ -43,7 +44,7 @@ void LyricsView::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     if (m_modern) {
-        lyrics::paintLyrics(painter, QRectF(rect()), *m_modern, m_positionMs);
+        lyrics::paintLyrics(painter, QRectF(rect()), *m_modern, m_positionMs, {}, &m_pages);
         return;
     }
     painter.fillRect(rect(), Qt::black);

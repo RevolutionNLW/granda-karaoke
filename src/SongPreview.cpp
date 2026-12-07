@@ -29,6 +29,7 @@ void SongPreview::clear()
     m_hasLyrics = false;
     m_stale = m_modernStale = m_cdgStale = false;
     m_modern = {};
+    m_pages.clear();
     m_cdg.clear();
     m_cdgImage = {};
     m_why = tr("No lyrics yet");
@@ -81,6 +82,7 @@ void SongPreview::rebuild()
     // change while the modern lyrics are being looked at.
     if (m_mode == Mode::Modern && m_modernStale) {
         m_modern = maker::modernLyricsFor(m_project, {}, {});
+        m_pages.clear();
         m_modernStale = false;
     } else if (m_mode == Mode::Cdg && m_cdgStale) {
         const QByteArray cdg = maker::cdgFor(m_project);
@@ -109,7 +111,7 @@ void SongPreview::paintEvent(QPaintEvent*)
         return;
     }
     if (m_mode == Mode::Modern) {
-        lyrics::paintLyrics(p, area, m_modern, playerMs());
+        lyrics::paintLyrics(p, area, m_modern, playerMs(), {}, &m_pages);
         return;
     }
     // CD+G: decoded at the player's time, shown as Frankie's player does

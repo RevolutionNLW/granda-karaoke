@@ -6,6 +6,7 @@
 #include "SongEditor.h"
 #include "SongMakerDialog.h"
 #include <QComboBox>
+#include <QPointer>
 #include "SongSettings.h"
 #include "SongPair.h"
 #include "TestMedia.h"
@@ -83,6 +84,7 @@ private slots:
     void aLineNotHeardIsTimedByHand();
     void linesCanBeNudged();
     void playItUsesTheMainPlayer();
+    void playItIsPausedAndStoppedFromTheSongMaker();
     void savingWaitsForTheBeatBeingFound();
     void aSavedSongCanBeChanged();
     void severalSongsAreExported();
@@ -272,6 +274,105 @@ void TestSongMakerDialog::playItUsesTheMainPlayer()
     QCOMPARE(m_released.size(), 3);
     QCOMPARE(m_released.last(), m_previews.last());
     QVERIFY(!QFileInfo::exists(work));
+}
+
+// Play It plays in the main window; the Song Maker's own Pause / Resume and
+// Stop Playing work that very playing, and nothing else the main window plays.
+void TestSongMakerDialog::playItIsPausedAndStoppedFromTheSongMaker()
+{
+    m_dialog.reset();
+    QTemporaryDir temporary;
+    BusTestPlayer player;
+    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
+    MainWindow window(&player, &settings);
+    window.setSongMakerFolder(m_data->path());
+    QPointer<SongMakerDialog> maker = window.openSongMaker();
+    QVERIFY(maker);
+    QTest::mouseClick(maker->newSongButton(), Qt::LeftButton);
+    maker->setMusicFile(m_song);
+    maker->titleEdit()->setText(QStringLiteral("Stop And Go"));
+    maker->lyricsEdit()->setPlainText(QStringLiteral("a little tune"));
+    QTest::mouseClick(maker->startButton(), Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(maker->page(), SongMakerDialog::Page::Review, 30000);
+    QPushButton* playIt = maker->previewButton();
+    QPushButton* pause = maker->pausePreviewButton();
+    QPushButton* stop = maker->stopPreviewButton();
+    using State = KaraokePlayer::State;
+
+    // Nothing played yet: nothing to pause or stop.
+    QVERIFY(pause->isVisible() && stop->isVisible());
+    QVERIFY(!pause->isEnabled() && !stop->isEnabled());
+    const KaraokeProject before = maker->project();
+
+    QTest::mouseClick(playIt, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Playing, 10000);
+    QTRY_VERIFY(pause->isEnabled() && stop->isEnabled());
+    QCOMPARE(pause->text(), QStringLiteral("Pause"));
+    QTest::mouseClick(pause, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Paused, 5000);
+    QTRY_COMPARE(pause->text(), QStringLiteral("Resume"));
+    QVERIFY(stop->isEnabled());
+    QTest::mouseClick(pause, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Playing, 5000);
+    QTRY_COMPARE(pause->text(), QStringLiteral("Pause"));
+    QTest::mouseClick(stop, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Stopped, 5000);
+    QTRY_VERIFY(!pause->isEnabled() && !stop->isEnabled());
+    QCOMPARE(pause->text(), QStringLiteral("Pause"));
+
+    // Played to its end: the buttons go back.
+    QTest::mouseClick(playIt, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Playing, 10000);
+    QTRY_VERIFY(stop->isEnabled());
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Finished, 30000);
+    QTRY_VERIFY(!pause->isEnabled() && !stop->isEnabled());
+
+    // None of it touched the song's words or times.
+    QCOMPARE(maker->project().lyrics.lines.size(), before.lyrics.lines.size());
+    for (int i = 0; i < before.lyrics.lines.size(); ++i) {
+        QCOMPARE(maker->project().lyrics.lines[i].startMs, before.lyrics.lines[i].startMs);
+        QCOMPARE(maker->project().lyrics.lines[i].endMs, before.lyrics.lines[i].endMs);
+        for (int w = 0; w < before.lyrics.lines[i].words.size(); ++w) {
+            QCOMPARE(maker->project().lyrics.lines[i].words[w].text, before.lyrics.lines[i].words[w].text);
+            QCOMPARE(maker->project().lyrics.lines[i].words[w].startMs, before.lyrics.lines[i].words[w].startMs);
+            QCOMPARE(maker->project().lyrics.lines[i].words[w].endMs, before.lyrics.lines[i].words[w].endMs);
+        }
+    }
+
+    // Saved, and opened again to play it from the Song Maker.
+    QTest::mouseClick(maker->saveButton(), Qt::LeftButton);
+    QCOMPARE(maker->page(), SongMakerDialog::Page::Songs);
+    const QString projectPath = maker->songList()->item(0)->data(Qt::UserRole).toString();
+    const QString savedMp3 = QFileInfo(projectPath).dir().filePath(QFileInfo(projectPath).completeBaseName()
+                                                                   + QStringLiteral(".mp3"));
+    QVERIFY2(QFile::exists(savedMp3), qPrintable(savedMp3));
+    QVERIFY(maker->editSong(projectPath));
+
+    // The main window moves on to another song: the Song Maker's buttons are
+    // no longer for it, and leaving the Song Maker leaves that song playing.
+    QTest::mouseClick(playIt, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Playing, 10000);
+    QTRY_VERIFY(stop->isEnabled());
+    QVERIFY(window.playSongFile(savedMp3));
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Playing, 10000);
+    QCOMPARE(QFileInfo(player.song().mp3Path), QFileInfo(savedMp3));
+    QTRY_VERIFY(!pause->isEnabled() && !stop->isEnabled());
+    stop->click();  // disabled: does nothing
+    QCOMPARE(player.state(), State::Playing);
+    maker->close();
+    QTRY_VERIFY(!maker || !maker->isVisible());
+    QCOMPARE(player.state(), State::Playing);
+    QCOMPARE(QFileInfo(player.song().mp3Path), QFileInfo(savedMp3));
+    player.stop();
+
+    // Closing the Song Maker while its own song plays stops that playing.
+    maker = window.openSongMaker();
+    QVERIFY(maker && maker->editSong(projectPath));
+    QTest::mouseClick(maker->previewButton(), Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Playing, 10000);
+    QVERIFY(QFileInfo(player.song().mp3Path) != QFileInfo(savedMp3));
+    maker->close();
+    QTRY_COMPARE_WITH_TIMEOUT(player.state(), State::Stopped, 5000);
 }
 
 // Saving while the beat is still being found does not throw away what is

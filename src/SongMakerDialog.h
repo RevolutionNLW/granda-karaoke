@@ -35,6 +35,11 @@ class SongMakerDialog : public QDialog {
     Q_OBJECT
 
 public:
+    // Play It plays the song in the main window; the Song Maker's own
+    // buttons pause, resume and stop that playing.
+    enum class PlayItState { NotPlaying, Playing, Paused };
+    enum class PlayItAction { Pause, Resume, Stop };
+
     struct Context {
         QString dataFolder;  // the program's data folder
         // Plays an MP3 + CD+G pair in the main window (as a singer sees it).
@@ -42,6 +47,12 @@ public:
         // Stops the main window playing this file, if it is, so that it can
         // be replaced or removed (on Windows an open file cannot be).
         std::function<void(const QString& mp3Path)> releasePreview;
+        // What the main window is doing with this file: NotPlaying when it
+        // has something else (or nothing) loaded, or has stopped or finished.
+        std::function<PlayItState(const QString& mp3Path)> previewState;
+        // Pauses, resumes or stops the main window, only while it has this
+        // file (anything else it plays is left alone).
+        std::function<void(const QString& mp3Path, PlayItAction action)> controlPreview;
         // Asks a question (tests answer without a window); default: a message box.
         std::function<QMessageBox::StandardButton(const QString& text, QMessageBox::StandardButtons buttons)> ask;
     };
@@ -68,6 +79,11 @@ public:
     QPushButton* backButton() const { return m_reviewBack; }
     QPushButton* laterButton() const { return m_later; }
     QPushButton* goToCheckButton() const { return m_goToCheck; }
+    QPushButton* pausePreviewButton() const { return m_pausePreview; }
+    QPushButton* stopPreviewButton() const { return m_stopPreview; }
+    // The main window's playing changed (it started, paused, stopped,
+    // finished, or moved to another song): the Play It buttons follow.
+    void playbackChanged();
     QLabel* reviewHintLabel() const { return m_reviewHint; }
     // Timing words by listening (Again > Time the Words of ...).
     bool timingWords() const { return m_wordTimer != nullptr; }
@@ -145,6 +161,8 @@ private:
     void useMethod(const QString& method, const maker::SoundLevel& level);
     void stopRemaking();
     void releasePreview();
+    PlayItState previewState() const;
+    void controlPreview(PlayItAction action);
     bool stillFindingTheBeat(const QString& wanted);
     bool stillTimingWords(const QString& wanted);
     void timeWords(const QList<int>& lines);
@@ -192,6 +210,8 @@ private:
     QPushButton* m_earlier = nullptr;
     QPushButton* m_later = nullptr;
     QPushButton* m_previewButton = nullptr;
+    QPushButton* m_pausePreview = nullptr;
+    QPushButton* m_stopPreview = nullptr;
     QPushButton* m_save = nullptr;
     QPushButton* m_reviewBack = nullptr;
     QLabel* m_status = nullptr;

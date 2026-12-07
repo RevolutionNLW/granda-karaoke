@@ -684,12 +684,52 @@ SongMakerDialog* MainWindow::openSongMaker()
         SongMakerDialog::Context context;
         context.dataFolder = m_songMakerFolder;
         context.preview = [this](const QString& mp3) { return playSongFile(mp3); };
-        context.releasePreview = [this](const QString& mp3) {
-            if (m_player->hasSong() && QFileInfo(m_player->song().mp3Path) == QFileInfo(mp3))
+        const auto playing = [this](const QString& mp3) {
+            return m_player->hasSong() && QFileInfo(m_player->song().mp3Path) == QFileInfo(mp3);
+        };
+        context.releasePreview = [this, playing](const QString& mp3) {
+            if (playing(mp3))
                 m_player->stop();  // stopped, the player lets go of the file
+        };
+        context.previewState = [this, playing](const QString& mp3) {
+            using S = SongMakerDialog::PlayItState;
+            if (!playing(mp3))
+                return S::NotPlaying;
+            switch (m_player->state()) {
+            case KaraokePlayer::State::Playing: return S::Playing;
+            case KaraokePlayer::State::Paused: return S::Paused;
+            default: return S::NotPlaying;
+            }
+        };
+        context.controlPreview = [this, playing](const QString& mp3, SongMakerDialog::PlayItAction action) {
+            if (!playing(mp3))
+                return;  // the main window has moved on to something else: left alone
+            const KaraokePlayer::State state = m_player->state();
+            switch (action) {
+            case SongMakerDialog::PlayItAction::Pause:
+                if (state == KaraokePlayer::State::Playing)
+                    onPause();
+                break;
+            case SongMakerDialog::PlayItAction::Resume:
+                if (state == KaraokePlayer::State::Paused) {
+                    m_errorText.clear();
+                    m_player->play();
+                }
+                break;
+            case SongMakerDialog::PlayItAction::Stop:
+                if (state == KaraokePlayer::State::Playing || state == KaraokePlayer::State::Paused)
+                    onStop();  // as the main window's own Stop: the lyrics screen closes too
+                break;
+            }
+            updateControls();
         };
         m_songMaker = new SongMakerDialog(std::move(context), this);
         m_songMaker->setAttribute(Qt::WA_DeleteOnClose);
+        // Its Play It buttons follow the main window's playing.
+        connect(m_player, &KaraokePlayer::stateChanged, m_songMaker, [this] {
+            if (m_songMaker)
+                m_songMaker->playbackChanged();
+        });
     }
     m_songMaker->show();
     m_songMaker->raise();

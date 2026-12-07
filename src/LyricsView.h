@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QImage>
+#include "lyrics/LyricsPainter.h"
 #include "lyrics/ModernLyrics.h"
 
 #include <QImage>
@@ -35,4 +35,5 @@ private:
     QImage m_frame;
     std::shared_ptr<const lyrics::ModernLyrics> m_modern;
     qint64 m_positionMs = 0;
+    lyrics::PageCache m_pages;
 };

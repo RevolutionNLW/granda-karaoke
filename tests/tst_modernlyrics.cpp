@@ -4,6 +4,7 @@
 #include "lyrics/ModernLyrics.h"
 
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QImage>
 #include <QJsonArray>
@@ -80,6 +81,30 @@ QByteArray mutated(const ModernLyrics& m, const std::function<void(QJsonObject&)
     return QJsonDocument(root).toJson();
 }
 
+// Back-to-back lines (invented words), 2.4 s each with a short breath.
+ModernLyrics verses(int lines, qint64 from = 10000, qint64 breathMs = 300)
+{
+    ModernLyrics m = song();
+    m.lines.clear();
+    m.sections.clear();
+    m.countIns.clear();
+    const QStringList words = {QStringLiteral("we"), QStringLiteral("walk"), QStringLiteral("along"),
+                               QStringLiteral("the"), QStringLiteral("river"), QStringLiteral("road")};
+    qint64 t = from;
+    for (int i = 0; i < lines; ++i) {
+        m.lines.append(line(t, words));
+        t = m.lines.last().endMs + breathMs;
+    }
+    m.durationMs = t + 5000;
+    return m;
+}
+
+// Gold pixels inside a rectangle.
+int goldIn(const QImage& image, const QRectF& r)
+{
+    return goldPixels(image.copy(r.toAlignedRect().intersected(image.rect())));
+}
+
 } // namespace
 
 class TestModernLyrics : public QObject {
@@ -95,6 +120,16 @@ private slots:
     void goldNeverRunsAhead();
     void crispAtEverySize();
     void longWordsStayOnScreen();
+    void fourLinesStayStillAsAPage();
+    void sungLinesStayGoldUntilThePageEnds();
+    void wordsTurnGoldOneByOne();
+    void theNextPageComesWhenThePageIsSung();
+    void breaksAndCountInsStartAPage();
+    void pagesAreEvenAndKeepToTheirLines();
+    void longLinesMakeSmallerPages();
+    void longTitlesFitTheScreen();
+    void handTimedWordsAreShownAsTimed();
+    void snapshots();
 };
 
 void TestModernLyrics::roundTrip()
@@ -225,8 +260,9 @@ void TestModernLyrics::whatIsOnScreenWhen()
     s = screenAt(m, 11000);                                // singing line 1
     QCOMPARE(s.firstLine, 0);
     QVERIFY(s.lineCount >= 2);
-    s = screenAt(m, 12500);                                // line 2 (12.0-13.2 s)
-    QCOMPARE(s.firstLine, 1);
+    s = screenAt(m, 12500);                                // line 2 (12.0-13.2 s): the page stays still
+    QCOMPARE(s.firstLine, 0);
+    QCOMPARE(s.lineCount, 2);
     QVERIFY(screenAt(m, 25000).instrumental);              // the long break
     QCOMPARE(screenAt(m, 39200).firstLine, 2);             // count-in leads back in
     s = screenAt(m, 50000);                                // after the last line
@@ -301,6 +337,333 @@ void TestModernLyrics::longWordsStayOnScreen()
         }
         QVERIFY2(lit > 200, qPrintable(QString::number(scale)));
         QCOMPARE(edge, 0);
+    }
+}
+
+void TestModernLyrics::fourLinesStayStillAsAPage()
+{
+    const ModernLyrics m = verses(8);
+    const QList<Page> pages = pagesOf(m);
+    QCOMPARE(pages.size(), 2);
+    QCOMPARE(pages[0].firstLine, 0);
+    QCOMPARE(pages[0].lineCount, 4);
+    QCOMPARE(pages[1].firstLine, 4);
+    QCOMPARE(pages[1].lineCount, 4);
+    // All the time the first four lines are sung: the same four lines, each
+    // in exactly the same place (nothing moves up as a line finishes).
+    const QRectF screen(0, 0, 1366, 768);
+    const PageLayout first = pageLayoutAt(m, screen, m.lines[0].startMs);
+    QCOMPARE(first.rows.size(), 4);
+    for (int i = 0; i < 4; ++i)
+        QCOMPARE(first.rows[i].line, i);
+    for (int i = 1; i < 4; ++i)
+        QVERIFY(first.rows[i].rect.top() > first.rows[i - 1].rect.bottom());  // in order, never overlapping
+    for (qint64 t = m.lines[0].startMs; t < m.lines[3].endMs; t += 97) {
+        const ScreenState s = screenAt(m, t);
+        QCOMPARE(s.firstLine, 0);
+        QCOMPARE(s.lineCount, 4);
+        const PageLayout now = pageLayoutAt(m, screen, t);
+        QCOMPARE(now.rows.size(), first.rows.size());
+        for (int i = 0; i < now.rows.size(); ++i)
+            QCOMPARE(now.rows[i].rect, first.rows[i].rect);
+        QCOMPARE(now.pixels, first.pixels);
+    }
+    // Every row on the screen, letters a good size on Frankie's laptop.
+    for (const LyricRow& r : first.rows)
+        QVERIFY(screen.contains(r.rect));
+    QVERIFY2(first.pixels >= 40, qPrintable(QString::number(first.pixels)));
+}
+
+void TestModernLyrics::sungLinesStayGoldUntilThePageEnds()
+{
+    const ModernLyrics m = verses(8);
+    const QRectF screen(0, 0, 1366, 768);
+    const PageLayout layout = pageLayoutAt(m, screen, m.lines[0].startMs);
+    // Singing the fourth line: the first three are still there, all gold;
+    // the fourth partly.
+    const qint64 at = m.lines[3].startMs + 1000;
+    const QImage image = render(m, at);
+    for (int i = 0; i < 3; ++i) {
+        const int gold = goldIn(image, layout.rows[i].rect);
+        QVERIFY2(gold > 2000, qPrintable(QStringLiteral("line %1: %2").arg(i).arg(gold)));
+    }
+    const int fourth = goldIn(image, layout.rows[3].rect);
+    QVERIFY(fourth > 0);
+    QVERIFY(fourth < goldIn(image, layout.rows[0].rect));
+    // Before the page is finished nothing of the next page shows.
+    QCOMPARE(screenAt(m, m.lines[3].endMs - 1).firstLine, 0);
+}
+
+void TestModernLyrics::wordsTurnGoldOneByOne()
+{
+    const ModernLyrics m = verses(4);
+    const QRectF screen(0, 0, 1366, 768);
+    const PageLayout layout = pageLayoutAt(m, screen, m.lines[0].startMs);
+    const QRectF row = layout.rows[0].rect;
+    // More gold word after word, and never ahead of the voice: just before
+    // a word starts, there is exactly as much as when the word before ended.
+    int last = -1;
+    for (int w = 0; w < m.lines[0].words.size(); ++w) {
+        const Word& word = m.lines[0].words[w];
+        const int atStart = goldIn(render(m, word.startMs), row);
+        const int halfway = goldIn(render(m, (word.startMs + word.endMs) / 2), row);
+        const int atEnd = goldIn(render(m, word.endMs), row);
+        QVERIFY2(atStart >= last, qPrintable(QStringLiteral("word %1").arg(w)));
+        QVERIFY2(halfway > atStart, qPrintable(QStringLiteral("word %1: %2 -> %3").arg(w).arg(atStart).arg(halfway)));
+        QVERIFY2(atEnd > halfway, qPrintable(QStringLiteral("word %1").arg(w)));
+        last = atEnd;
+    }
+    // The second line has none yet.
+    QCOMPARE(goldIn(render(m, m.lines[0].endMs - 1), layout.rows[1].rect), 0);
+}
+
+void TestModernLyrics::theNextPageComesWhenThePageIsSung()
+{
+    // A short breath between pages: the next page comes as the last word of
+    // the page ends, not before, and without waiting.
+    ModernLyrics m = verses(8, 10000, 1500);
+    const QList<Page> pages = pagesOf(m);
+    QCOMPARE(pages.size(), 2);
+    QCOMPARE(pages[0].endMs, m.lines[3].endMs);
+    QCOMPARE(pages[1].showMs, m.lines[3].endMs);
+    QCOMPARE(screenAt(m, m.lines[3].endMs - 1).firstLine, 0);
+    QCOMPARE(screenAt(m, m.lines[3].endMs).firstLine, 4);
+    QCOMPARE(screenAt(m, m.lines[3].endMs).lineCount, 4);
+    QVERIFY(!screenAt(m, m.lines[3].endMs).instrumental);
+    // A pause of seven seconds (not a break): still at once, so there is
+    // time to read ahead, and never an empty screen.
+    m = verses(8, 10000, 7000);
+    QCOMPARE(pagesOf(m)[1].showMs, m.lines[3].endMs);
+    QCOMPARE(screenAt(m, m.lines[3].endMs + 100).firstLine, 4);
+    QVERIFY(!screenAt(m, m.lines[3].endMs + 100).instrumental);
+    // A line that starts before the page's last word has ended (sung over
+    // it) brings its page in with it.
+    m = verses(8, 10000, 300);
+    m.lines[4].startMs = m.lines[3].endMs - 200;
+    m.lines[4].words[0].startMs = m.lines[4].startMs;
+    const QList<Page> overlapping = pagesOf(m);
+    QCOMPARE(overlapping[1].firstLine, 4);
+    QCOMPARE(screenAt(m, m.lines[4].startMs).firstLine, 4);
+    // After the last page: nothing.
+    QCOMPARE(screenAt(m, m.lines.last().endMs).firstLine, -1);
+}
+
+void TestModernLyrics::breaksAndCountInsStartAPage()
+{
+    // Two lines, a long instrumental, a count-in, two more lines.
+    ModernLyrics m = verses(2);
+    const qint64 back = 40000;
+    m.lines.append(line(back, {QStringLiteral("and"), QStringLiteral("home"), QStringLiteral("again")}));
+    m.lines.append(line(back + 1500, {QStringLiteral("we"), QStringLiteral("go")}));
+    m.countIns = {{{back - 2000, back - 1500, back - 1000, back - 500}, back}};
+    m.durationMs = 60000;
+    const QList<Page> pages = pagesOf(m);
+    QCOMPARE(pages.size(), 2);
+    QCOMPARE(pages[0].lineCount, 2);
+    QCOMPARE(pages[1].firstLine, 2);
+    QVERIFY(pages[1].breakBefore);
+    // During the break: the instrumental screen, no lines and no dots.
+    const qint64 middle = (m.lines[1].endMs + back) / 2;
+    QVERIFY(screenAt(m, middle).instrumental);
+    QCOMPARE(screenAt(m, middle).firstLine, -1);
+    // The page comes a few seconds before its first word, and its dots count
+    // in above its first line.
+    QCOMPARE(pages[1].showMs, back - 5000);
+    const ScreenState counting = screenAt(m, back - 1200);
+    QCOMPARE(counting.firstLine, 2);
+    QCOMPARE(counting.countIn, 0);
+    QCOMPARE(counting.dotsLeft, 2);
+    QCOMPARE(screenAt(m, back).countIn, -1);
+    const QImage image = render(m, back - 1200);
+    const PageLayout layout = pageLayoutAt(m, QRectF(0, 0, 1366, 768), back - 1200);
+    QVERIFY(goldIn(image, QRectF(0, 0, 1366, layout.rows[0].rect.top())) > 100);  // dots above the page
+    QCOMPARE(goldIn(image, layout.rows[0].rect), 0);                              // not sung yet
+
+    // A count-in into a line sung soon after the one before still starts a
+    // page there (its dots stand above the line they lead into).
+    ModernLyrics close = verses(6);
+    const qint64 entrance = close.lines[3].startMs;
+    close.countIns = {{{entrance - 1200, entrance - 800, entrance - 400}, entrance}};
+    const QList<Page> cut = pagesOf(close);
+    QCOMPARE(cut.size(), 2);
+    QCOMPARE(cut[1].firstLine, 3);
+
+    // A gap of over ten seconds without sections is a break too.
+    ModernLyrics gap = verses(2);
+    gap.lines.append(line(gap.lines[1].endMs + 12000, {QStringLiteral("later")}));
+    QVERIFY(screenAt(gap, gap.lines[1].endMs + 3000).instrumental);
+    QCOMPARE(screenAt(gap, gap.lines[2].startMs - 4000).firstLine, 2);
+}
+
+void TestModernLyrics::pagesAreEvenAndKeepToTheirLines()
+{
+    // Five lines: three and two, not four and one; nine: three pages of three.
+    QList<Page> pages = pagesOf(verses(5));
+    QCOMPARE(pages.size(), 2);
+    QCOMPARE(pages[0].lineCount, 3);
+    QCOMPARE(pages[1].lineCount, 2);
+    pages = pagesOf(verses(9));
+    QCOMPARE(pages.size(), 3);
+    for (const Page& p : pages)
+        QCOMPARE(p.lineCount, 3);
+    // A real pause between lines is where a page ends.
+    ModernLyrics paused = verses(6, 10000, 200);
+    for (int i = 2; i < 6; ++i) {
+        const qint64 shift = 3000;
+        paused.lines[i].startMs += shift;
+        paused.lines[i].endMs += shift;
+        for (Word& w : paused.lines[i].words) {
+            w.startMs += shift;
+            w.endMs += shift;
+        }
+    }
+    pages = pagesOf(paused);
+    QCOMPARE(pages.size(), 2);
+    QCOMPARE(pages[1].firstLine, 2);
+    // Every line on exactly one page, in order, no page over four lines.
+    for (const int n : {1, 2, 3, 4, 7, 11, 23}) {
+        const ModernLyrics m = verses(n);
+        int next = 0;
+        for (const Page& p : pagesOf(m)) {
+            QCOMPARE(p.firstLine, next);
+            QVERIFY(p.lineCount >= 1 && p.lineCount <= 4);
+            QVERIFY(p.endMs >= p.showMs);
+            next += p.lineCount;
+        }
+        QCOMPARE(next, n);
+    }
+}
+
+void TestModernLyrics::longLinesMakeSmallerPages()
+{
+    // Lines too long for one row on a laptop: fewer lines on a page, the
+    // letters still a good size, nothing off the screen.
+    ModernLyrics m = verses(8);
+    for (Line& l : m.lines) {
+        const QStringList words = QStringLiteral(
+            "we walk along the river road and wander through the meadow while the evening light is fading slowly")
+                                      .split(QLatin1Char(' '));
+        l = line(l.startMs, words, 150);
+    }
+    for (int i = 1; i < m.lines.size(); ++i) {
+        const qint64 shift = m.lines[i - 1].endMs + 300 - m.lines[i].startMs;
+        m.lines[i].startMs += shift;
+        m.lines[i].endMs += shift;
+        for (Word& w : m.lines[i].words) {
+            w.startMs += shift;
+            w.endMs += shift;
+        }
+    }
+    for (const QSize size : {QSize(1366, 768), QSize(1024, 768), QSize(1920, 1080), QSize(800, 450), QSize(320, 180)}) {
+        const QRectF screen(QPointF(0, 0), QSizeF(size));
+        const QList<Page> pages = pagesFor(m, screen.size());
+        int lines = 0;
+        for (const Page& p : pages) {
+            lines += p.lineCount;
+            const PageLayout layout = pageLayoutAt(m, screen, m.lines[p.firstLine].startMs);
+            for (const LyricRow& r : layout.rows)
+                QVERIFY2(screen.adjusted(0, 0, 1, 1).contains(r.rect),
+                         qPrintable(QStringLiteral("%1x%2").arg(size.width()).arg(size.height())));
+            QVERIFY2(layout.pixels >= std::min(size.height() / 12.5, size.width() / 24.0) * 0.99 || p.lineCount == 1,
+                     qPrintable(QStringLiteral("%1 px at %2x%3").arg(layout.pixels).arg(size.width()).arg(size.height())));
+        }
+        QCOMPARE(lines, int(m.lines.size()));
+        if (size == QSize(1366, 768))
+            QVERIFY2(pages.size() > 2, qPrintable(QString::number(pages.size())));  // not 4 lines of 2 rows each
+    }
+}
+
+void TestModernLyrics::longTitlesFitTheScreen()
+{
+    ModernLyrics m = song();
+    m.title = QStringLiteral("Roses And Diamonds Of The Evening (Radio Edit) (Clean)");
+    m.artist = QStringLiteral("The Extraordinarily Long Named Orchestra And Singers Of Somewhere");
+    for (const QSize size : {QSize(1366, 768), QSize(1024, 768), QSize(1920, 1080), QSize(1280, 800),
+                             QSize(800, 450), QSize(320, 180)}) {
+        const QRectF screen(QPointF(0, 0), QSizeF(size));
+        const QString at = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+        const TitleLayout t = titleLayout(m, screen);
+        QVERIFY2(!t.titleRows.isEmpty() && t.titleRows.size() <= 3, qPrintable(at));
+        QVERIFY2(!t.artistRows.isEmpty() && t.artistRows.size() <= 2, qPrintable(at));
+        // Every word kept (nothing cut off), in order.
+        QCOMPARE(t.titleRows.join(QLatin1Char(' ')), m.title);
+        QCOMPARE(t.artistRows.join(QLatin1Char(' ')), m.artist);
+        // Inside the screen with a margin, and still big letters.
+        for (const QRectF& r : t.rects)
+            QVERIFY2(r.left() >= size.width() * 0.05 && r.right() <= size.width() * 0.95 && r.top() >= 0
+                         && r.bottom() <= size.height(),
+                     qPrintable(at));
+        QVERIFY2(t.titlePixels >= std::max(14.0, std::min(size.height() / 11.0, size.width() / 18.0)) * 0.75,
+                 qPrintable(at + QStringLiteral(" %1 px").arg(t.titlePixels)));
+        QVERIFY2(t.titlePixels > t.artistPixels, qPrintable(at));
+        // Brackets are not broken across rows where they fit on one.
+        for (const QString& row : t.titleRows)
+            QVERIFY2(row.count(QLatin1Char('(')) == row.count(QLatin1Char(')')), qPrintable(at + QLatin1Char(' ') + row));
+        // And painted that way: nothing at the sides.
+        const QImage image = render(m, 1000, size);
+        int edge = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (const int x : {0, 1, image.width() - 2, image.width() - 1}) {
+                const QColor c = image.pixelColor(x, y);
+                edge += c.red() + c.green() + c.blue() > 200;
+            }
+        }
+        QCOMPARE(edge, 0);
+    }
+    // A short title stays on one row at full size.
+    m.title = QStringLiteral("Morning Lane");
+    const TitleLayout t = titleLayout(m, QRectF(0, 0, 1366, 768));
+    QCOMPARE(t.titleRows, QStringList{m.title});
+    QVERIFY(qAbs(t.titlePixels - std::min(768 / 11.0, 1366 / 18.0) * 1.15) < 1.0);
+}
+
+void TestModernLyrics::handTimedWordsAreShownAsTimed()
+{
+    // A line placed by hand with its words timed (uneven, as sung): each
+    // word turns gold at its own time, not evenly across the line.
+    ModernLyrics m = verses(4);
+    Line& l = m.lines[1];
+    const qint64 s = l.startMs;
+    const QList<qint64> starts = {s, s + 120, s + 900, s + 1000, s + 1900, s + 2050};
+    for (int i = 0; i < l.words.size(); ++i) {
+        l.words[i].startMs = starts[i];
+        l.words[i].endMs = i + 1 < starts.size() ? starts[i + 1] : l.endMs;
+    }
+    const PageLayout layout = pageLayoutAt(m, QRectF(0, 0, 1366, 768), s);
+    const QRectF row = layout.rows[1].rect;
+    for (int i = 0; i + 1 < starts.size(); ++i) {
+        // No more gold just before the next word than as it starts.
+        const int before = goldIn(render(m, starts[i + 1] - 1), row);
+        const int start = goldIn(render(m, starts[i + 1]), row);
+        QVERIFY2(start - before < 40, qPrintable(QStringLiteral("word %1: %2 -> %3").arg(i + 1).arg(before).arg(start)));
+        QVERIFY(goldIn(render(m, starts[i + 1] + 50), row) > before);
+    }
+    // Paging reads the times, never changes them.
+    const ModernLyrics copy = m;
+    (void)pagesOf(m);
+    (void)pagesFor(m, QSizeF(1366, 768));
+    QCOMPARE(serialize(m), serialize(copy));
+}
+
+void TestModernLyrics::snapshots()
+{
+    // For looking at by eye: FKS_SNAPSHOT_DIR=<folder>.
+    const QString folder = qEnvironmentVariable("FKS_SNAPSHOT_DIR");
+    if (folder.isEmpty())
+        QSKIP("FKS_SNAPSHOT_DIR not set");
+    ModernLyrics m = verses(8);
+    m.title = QStringLiteral("Roses And Diamonds Of The Evening (Radio Edit) (Clean)");
+    m.artist = QStringLiteral("Kestrel Lane");
+    m.lines[2] = line(m.lines[2].startMs, QStringLiteral("and every little window shines a golden light for you tonight")
+                                              .split(QLatin1Char(' ')), 200);
+    const QList<QPair<QString, qint64>> moments = {{QStringLiteral("title"), 1000},
+                                                   {QStringLiteral("line1"), m.lines[0].startMs + 900},
+                                                   {QStringLiteral("line4"), m.lines[3].startMs + 1200},
+                                                   {QStringLiteral("page2"), m.lines[4].startMs + 300}};
+    for (const QSize size : {QSize(1366, 768), QSize(1920, 1080), QSize(1024, 768), QSize(640, 360)}) {
+        for (const auto& [name, at] : moments)
+            render(m, at, size).save(QDir(folder).filePath(
+                QStringLiteral("modern-%1x%2-%3.png").arg(size.width()).arg(size.height()).arg(name)));
     }
 }
 

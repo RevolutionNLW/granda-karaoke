@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cdg/CdgDecoder.h"
+#include "lyrics/LyricsPainter.h"
 #include "lyrics/ModernLyrics.h"
 #include "maker/KaraokeProject.h"
 
@@ -50,6 +51,7 @@ private:
     maker::KaraokeProject m_project;  // every line with its time (once checked)
     QString m_why;                  // why there is nothing to show
     lyrics::ModernLyrics m_modern;
+    lyrics::PageCache m_pages;
     cdg::CdgDecoder m_cdg;
     QImage m_cdgImage;
     std::uint64_t m_cdgRevision = ~std::uint64_t(0);

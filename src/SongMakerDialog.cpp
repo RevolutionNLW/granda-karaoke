@@ -900,6 +900,38 @@ void SongMakerDialog::releasePreview()
     if (!m_previewMp3.isEmpty() && m_context.releasePreview)
         m_context.releasePreview(m_previewMp3);
     m_previewMp3.clear();
+    playbackChanged();
+}
+
+SongMakerDialog::PlayItState SongMakerDialog::previewState() const
+{
+    if (m_previewMp3.isEmpty() || !m_context.previewState)
+        return PlayItState::NotPlaying;
+    return m_context.previewState(m_previewMp3);
+}
+
+void SongMakerDialog::controlPreview(PlayItAction action)
+{
+    // Only the song Play It started: the main window checks it still has it.
+    if (!m_previewMp3.isEmpty() && m_context.controlPreview)
+        m_context.controlPreview(m_previewMp3, action);
+    playbackChanged();
+}
+
+void SongMakerDialog::playbackChanged()
+{
+    if (!m_pausePreview)
+        return;
+    const PlayItState state = previewState();
+    const bool active = state != PlayItState::NotPlaying;
+    m_pausePreview->setText(state == PlayItState::Paused ? QStringLiteral("Resume") : QStringLiteral("Pause"));
+    m_pausePreview->setEnabled(active);
+    m_stopPreview->setEnabled(active);
+    const QString again = QStringLiteral(" in the main window: Play It starts it again as it is now");
+    m_previewButton->setToolTip(
+        state == PlayItState::Playing  ? QStringLiteral("Playing") + again
+        : state == PlayItState::Paused ? QStringLiteral("Paused") + again
+                                       : QStringLiteral("Plays the song as it is now in the main window, as Frankie will see it"));
 }
 
 // Saving or leaving while the editor is still finding the beat would lose
@@ -1170,13 +1202,22 @@ QWidget* SongMakerDialog::buildReviewPage()
     m_earlier = button(QStringLiteral("Earlier (0.2 s)"), page);
     m_later = button(QStringLiteral("Later (0.2 s)"), page);
     m_previewButton = button(QStringLiteral("Play It"), page);
+    m_pausePreview = button(QStringLiteral("Pause"), page);
+    m_pausePreview->setObjectName(QStringLiteral("pausePreview"));
+    m_stopPreview = button(QStringLiteral("Stop Playing"), page);
+    m_stopPreview->setObjectName(QStringLiteral("stopPreview"));
     m_save = button(QStringLiteral("Save"), page);
     row->addWidget(back);
     row->addWidget(m_goToCheck);
     row->addStretch();
     row->addWidget(m_earlier);
     row->addWidget(m_later);
+    // Playing the song in the main window, and its own controls here.
+    row->addSpacing(theme::px(12));
     row->addWidget(m_previewButton);
+    row->addWidget(m_pausePreview);
+    row->addWidget(m_stopPreview);
+    row->addSpacing(theme::px(12));
     row->addWidget(m_save);
     layout->addLayout(row);
 
@@ -1184,6 +1225,11 @@ QWidget* SongMakerDialog::buildReviewPage()
     connect(m_earlier, &QPushButton::clicked, this, [this] { shiftSelected(-200); });
     connect(m_later, &QPushButton::clicked, this, [this] { shiftSelected(200); });
     connect(m_previewButton, &QPushButton::clicked, this, &SongMakerDialog::previewCurrent);
+    connect(m_pausePreview, &QPushButton::clicked, this, [this] {
+        controlPreview(previewState() == PlayItState::Paused ? PlayItAction::Resume : PlayItAction::Pause);
+    });
+    connect(m_stopPreview, &QPushButton::clicked, this, [this] { controlPreview(PlayItAction::Stop); });
+    playbackChanged();
     connect(m_save, &QPushButton::clicked, this, &SongMakerDialog::saveCurrent);
     connect(back, &QPushButton::clicked, this, [this] {
         if (leaveReview())
@@ -1511,9 +1557,11 @@ void SongMakerDialog::previewCurrent()
     }
     if (!m_context.preview || !m_context.preview(mp3)) {
         setStatus(QStringLiteral("The song could not be played."), true);
+        playbackChanged();
         return;
     }
     m_previewMp3 = mp3;
+    playbackChanged();
 }
 
 void SongMakerDialog::saveCurrent()
@@ -1668,5 +1716,6 @@ void SongMakerDialog::reject()
     if (!leaveReview())
         return;
     showPage(Page::Songs);
+    releasePreview();  // what Play It started stops with the Song Maker
     QDialog::reject();
 }
