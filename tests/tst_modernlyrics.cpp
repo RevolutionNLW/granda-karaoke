@@ -819,11 +819,13 @@ void TestModernLyrics::aCutWordTurnsGoldLetterByLetter()
     // (a surrogate pair): cut between letters, every
     // letter shown once, and as much of it gold as the word's progress.
     QString word;
-    // Plain letters (one character), accented (two), emoji (two): uneven.
+    // Mostly plain letters (one character each), with two-character letters
+    // only near the start (an emoji, accented letters): however the word is
+    // cut into rows, the rows differ in characters per letter.
     for (int i = 0; i < 40; ++i)
-        word += i % 4 == 0 ? QString::fromUtf8("\xF0\x9F\x8E\xB5")
-                : i % 4 == 1 ? QString(QLatin1Char('e')) + QChar(0x0301)
-                             : QStringLiteral("w");
+        word += i == 1 || i == 4 ? QString::fromUtf8("\xF0\x9F\x8E\xB5")
+                : i == 2 || i == 6 ? QString(QLatin1Char('e')) + QChar(0x0301)
+                                   : QStringLiteral("w");
     QCOMPARE(letterCount(word), 40);
     ModernLyrics m = verses(1);
     m.lines[0] = line(10000, {word}, 4000);
