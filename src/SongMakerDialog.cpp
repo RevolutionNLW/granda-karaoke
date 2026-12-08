@@ -219,6 +219,7 @@ SongMakerDialog::~SongMakerDialog()
     if (m_job)
         m_job->cancel();
     stopRemaking();
+    stopTimingWords();  // its work folder goes too
     // The editor's history goes with the window: that is not "undone back to
     // what was saved" (the kept copy of unsaved changes stays).
     if (m_editor) {

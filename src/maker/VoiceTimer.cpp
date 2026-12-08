@@ -64,6 +64,21 @@ void VoiceTimer::start()
         end(QStringLiteral("there is no room to work in"));
         return;
     }
+    // The deadline covers everything from here, converting the voice too.
+    const qint64 deadline = m_deadlineMs > 0 ? m_deadlineMs : std::min<qint64>(120000 + m_durationMs, 1200000);
+    auto* timer = new QTimer(this);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, this, [this] {
+        if (!m_running)
+            return;
+        m_engineError = QStringLiteral("timing the words to the singing took too long");
+        m_timedOut->store(true);  // converting: it stops within a moment and reports back
+        if (m_process && m_process->state() != QProcess::NotRunning) {
+            m_engineDone = false;
+            m_process->kill();  // finished follows
+        }
+    });
+    timer->start(int(deadline));
     if (m_voice.endsWith(QLatin1String(".wav"), Qt::CaseInsensitive)) {
         run(m_voice);
         return;
@@ -71,18 +86,23 @@ void VoiceTimer::start()
     // The voice as a WAV first (in the background: a few seconds a song).
     const QPointer<VoiceTimer> self(this);
     const auto cancelled = m_cancelled;
+    const auto timedOut = m_timedOut;
     const QString voice = m_voice;
     const QString wav = QDir(m_work).filePath(QStringLiteral("voice.wav"));
-    QThread* thread = QThread::create([self, cancelled, voice, wav] {
+    QThread* thread = QThread::create([self, cancelled, timedOut, voice, wav] {
         QString error;
         ConvertControl control;
-        control.stop = [cancelled] { return cancelled->load(); };
+        control.stop = [cancelled, timedOut] { return cancelled->load() || timedOut->load(); };
         const bool ok = convertAudio(voice, wav, AudioTarget::Wav44kStereo, &error, control);
         QMetaObject::invokeMethod(qApp, [self, ok, error, wav] {
             if (!self)
                 return;
             if (self->m_cancelled->load()) {
                 self->end();
+                return;
+            }
+            if (self->m_timedOut->load()) {
+                self->end(self->m_engineError);
                 return;
             }
             if (!ok) {
@@ -174,17 +194,6 @@ void VoiceTimer::run(const QString& wav)
         process->deleteLater();
         end(m_cancelled->load() ? QString() : QStringLiteral("part of the Song Maker engine could not be started"));
     });
-    const qint64 deadline = m_deadlineMs > 0 ? m_deadlineMs : std::min<qint64>(120000 + m_durationMs, 1200000);
-    auto* timer = new QTimer(process);
-    timer->setSingleShot(true);
-    connect(timer, &QTimer::timeout, this, [this, process] {
-        if (process != m_process || process->state() == QProcess::NotRunning)
-            return;
-        m_engineError = QStringLiteral("timing the words to the singing took too long");
-        m_engineDone = false;
-        process->kill();  // finished follows
-    });
-    timer->start(int(deadline));
     process->start(m_setup.python, {QStringLiteral("-I"), m_setup.alignScript, QStringLiteral("--vocals"), wav,
                                     QStringLiteral("--words"), QDir(m_work).filePath(QStringLiteral("words.json")),
                                     QStringLiteral("--out"), resultFile()});

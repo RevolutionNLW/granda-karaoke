@@ -209,23 +209,17 @@ VoiceTimingReport timeFromVoice(QList<LyricLine>& lines, const VoiceTiming& voic
     const auto overlaps = [&](int a, int b) {  // a before b
         return timed(lines[a]) && timed(lines[b]) && lines[a].endMs > lines[b].startMs;
     };
+    // Every line set by hand is checked, however far away (a long one can
+    // cover several lines).
     for (int l = 0; l < lines.size(); ++l) {
         if (!fromVoice[l])
             continue;
         bool clash = false;
-        for (int k = l - 1; k >= 0 && !clash; --k) {
-            if (!timed(lines[k]))
+        for (int k = 0; k < lines.size() && !clash; ++k) {
+            if (k == l || !lines[k].manual || !timed(lines[k]))
                 continue;
-            clash = lines[k].manual && (overlaps(k, l) || lines[k].startMs > lines[l].startMs);
-            if (!lines[k].manual)
-                break;
-        }
-        for (int k = l + 1; k < lines.size() && !clash; ++k) {
-            if (!timed(lines[k]))
-                continue;
-            clash = lines[k].manual && (overlaps(l, k) || lines[k].startMs < lines[l].startMs);
-            if (!lines[k].manual)
-                break;
+            clash = k < l ? (overlaps(k, l) || lines[k].startMs > lines[l].startMs)
+                          : (overlaps(l, k) || lines[k].startMs < lines[l].startMs);
         }
         if (clash) {
             lines[l] = before[l];

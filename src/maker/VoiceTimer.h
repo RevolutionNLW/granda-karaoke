@@ -35,8 +35,9 @@ public:
     // the work folder); kept after the timer is gone.
     void setResultFile(const QString& path) { m_result = path; }
     QString resultFile() const;
-    // How long the engine may take before it is stopped (default: two
-    // minutes plus the song's length, at most twenty minutes).
+    // How long it may take, converting the voice included, before it is
+    // stopped (default: two minutes plus the song's length, at most twenty
+    // minutes).
     void setDeadlineMs(qint64 ms) { m_deadlineMs = ms; }
 
     void start();
@@ -76,6 +77,7 @@ private:
     QPointer<QProcess> m_process;
     QPointer<QThread> m_thread;
     std::shared_ptr<std::atomic_bool> m_cancelled = std::make_shared<std::atomic_bool>(false);
+    std::shared_ptr<std::atomic_bool> m_timedOut = std::make_shared<std::atomic_bool>(false);
 };
 
 } // namespace maker

@@ -95,6 +95,7 @@ private slots:
     void leavesAnUnsureLineToCheck();
     void neverTouchesALineSetByHand();
     void aVoiceLineThatRunsIntoAHandLineGoesBack();
+    void aLongHandLineCoversSeveralVoiceLines();
     void wordsAreNeverChanged();
 
     void syntheticSongIsTimedExactly();
@@ -214,6 +215,25 @@ void TestVoiceTiming::aVoiceLineThatRunsIntoAHandLineGoesBack()
     QVERIFY(report.notSure.contains(1));
     QCOMPARE(lines[1].startMs, 5000);  // what it was
     QCOMPARE(lines[0].startMs, 1000);
+}
+
+// A line set by hand that covers more than one line the voice timing
+// would place: every one of them goes back (none is pushed somewhere the
+// voice timing never put it).
+void TestVoiceTiming::aLongHandLineCoversSeveralVoiceLines()
+{
+    QList<LyricLine> lines = linesFromText(QStringLiteral("one two\nthree four\nfive six"));
+    alignLyrics(lines, heard(lines, {{500, 900}, {11000, 11400}, {13000, 13400}}, 0));
+    lines[0].manual = true;
+    lines[0].startMs = 0;
+    lines[0].endMs = 10000;
+    const VoiceTimingReport report = timeFromVoice(lines, voice({{500, 900}, {2000, 2400}, {4000, 4400}}));
+    tidyTimes(lines, 20000);
+    QVERIFY(report.timed.isEmpty());
+    QCOMPARE(report.notSure, (QList<int>{1, 2}));
+    QCOMPARE(lines[1].startMs, 11000);
+    QCOMPARE(lines[2].startMs, 13000);
+    QCOMPARE(lines[0].endMs, 10000);
 }
 
 void TestVoiceTiming::wordsAreNeverChanged()

@@ -67,28 +67,57 @@ def spell(n):
     return "".join(ONES[int(d)] for d in str(n))
 
 
+# The most frames x path states the alignment may hold (bytes; see main).
+MAX_PATH_CELLS = 1_500_000_000
+
+# Letters the model does not have, written as it would spell them.
+SPELLED_AS = {"Œ": "OE", "Æ": "AE", "Ø": "O", "Ł": "L", "Đ": "D", "Ð": "D", "Þ": "TH", "ẞ": "SS"}
+
+
 def letters_of(word, vocabulary):
-    """The model's letters for a typed word (digits spelt out; punctuation and
-    letters it does not know left out: they only help find the times)."""
-    out = []
-    digits = ""
+    """The model's letters for a typed word, and whether they are surely how it
+    is sung. Accents are left off ("café" -> CAFE) and some letters spelt as
+    the model would ("cœur" -> COEUR); a plain number is spelt out ("21" ->
+    TWENTYONE). Not sure (the word is placed but given no time, so its line is
+    never trusted): a letter the model cannot spell, a number with a leading
+    zero or more than four digits, or digits joined to letters ("2nd")."""
     import unicodedata
-    for c in unicodedata.normalize("NFKD", word.replace("’", "'")).upper():
-        if c.isdigit():
+    out = []
+    sure = True
+    digits = ""
+    text = unicodedata.normalize("NFKD", word.replace("’", "'")).upper()
+    text = "".join(SPELLED_AS.get(c, c) for c in text)
+
+    def number():
+        nonlocal sure
+        if len(digits) > 4 or (len(digits) > 1 and digits[0] == "0"):
+            sure = False
+        return list(spell(int(digits)).upper())
+
+    for c in text:
+        if c.isdigit() and c in "0123456789":
             digits += c
             continue
         if digits:
-            out += list(spell(int(digits)).upper())
+            out += number()
             digits = ""
+            if c.isalpha():
+                sure = False
         if c in vocabulary and c not in "|-<>":
             out.append(c)
+        elif c.isalnum():
+            sure = False  # a letter (or digit) of another alphabet
+        # Anything else (an accent, punctuation) is left off.
     if digits:
-        out += list(spell(int(digits)).upper())
+        joined = bool(out) and out[-1] != "'"
+        out += number()
+        if joined:
+            sure = False
     while out and out[0] == "'":
         out.pop(0)
     while out and out[-1] == "'":
         out.pop()
-    return out
+    return out, sure
 
 
 # ---- The pieces that need no model (tested on their own) --------------------------
@@ -329,8 +358,11 @@ def main():
 
     tokens, owner = [], []
     flat = [(li, wi, w) for li, line in enumerate(lines) for wi, w in enumerate(line)]
+    unsure = set()
     for k, (_li, _wi, w) in enumerate(flat):
-        letters = letters_of(w, vocabulary)
+        letters, sure = letters_of(w, vocabulary)
+        if not sure:
+            unsure.add(k)
         if not letters:
             continue
         if tokens:
@@ -340,32 +372,47 @@ def main():
             tokens.append(vocabulary[c])
             owner.append(k)
     result = [[{"start": -1, "end": -1, "score": 0.0, "snapped": False} for _ in line] for line in lines]
-    if tokens:
-        path = viterbi(np, log_probs, np.array(tokens, dtype=np.int64))
-        if path is None:
-            say(error="the words do not fit in the song (too many words for its length)")
-            return 1
-        first, last, probs = path
-        spans = {}
-        for t, k in enumerate(owner):
-            if k < 0:
-                continue
-            s = spans.setdefault(k, [first[t], last[t], []])
-            s[0] = min(s[0], first[t])
-            s[1] = max(s[1], last[t])
-            s[2].extend(probs[t])
-        keys = sorted(spans)
-        starts = [spans[k][0] * FRAME_MS for k in keys]
-        ends = [(spans[k][1] + 1) * FRAME_MS for k in keys]
-        snapped, moved = snap_starts(keys, starts, ends, onsets(np, db))
-        total_ms = int(len(audio) * 1000 / rate)
-        sung_ends = word_ends(np, db, snapped, ends, total_ms)
-        for i, k in enumerate(keys):
-            li, wi, _w = flat[k]
-            lp = spans[k][2]
-            result[li][wi] = {"start": int(snapped[i]), "end": int(sung_ends[i]),
-                              "score": round(float(np.exp(np.mean(lp))) if lp else 0.0, 3),
-                              "ctcStart": int(starts[i]), "snapped": bool(moved[i])}
+    # The path's memory: one byte per frame and state (a 3-minute song of 2000
+    # letters needs about 36 MB). Past the bound it is refused, plainly.
+    cells = log_probs.shape[0] * (2 * len(tokens) + 1)
+    if cells > MAX_PATH_CELLS:
+        say(error="the song and its words are too long to time to the singing")
+        return 1
+    try:
+        if tokens:
+            path = viterbi(np, log_probs, np.array(tokens, dtype=np.int64))
+            if path is None:
+                say(error="the words do not fit in the song (too many words for its length)")
+                return 1
+            first, last, probs = path
+            spans = {}
+            for t, k in enumerate(owner):
+                if k < 0:
+                    continue
+                s = spans.setdefault(k, [first[t], last[t], []])
+                s[0] = min(s[0], first[t])
+                s[1] = max(s[1], last[t])
+                s[2].extend(probs[t])
+            keys = sorted(spans)
+            starts = [spans[k][0] * FRAME_MS for k in keys]
+            ends = [(spans[k][1] + 1) * FRAME_MS for k in keys]
+            snapped, moved = snap_starts(keys, starts, ends, onsets(np, db))
+            total_ms = int(len(audio) * 1000 / rate)
+            sung_ends = word_ends(np, db, snapped, ends, total_ms)
+            for i, k in enumerate(keys):
+                li, wi, _w = flat[k]
+                if k in unsure:
+                    continue  # placed (it helps place the rest) but given no time: its line is not trusted
+                lp = spans[k][2]
+                result[li][wi] = {"start": int(snapped[i]), "end": int(sung_ends[i]),
+                                  "score": round(float(np.exp(np.mean(lp))) if lp else 0.0, 3),
+                                  "ctcStart": int(starts[i]), "snapped": bool(moved[i])}
+    except MemoryError:
+        say(error="there is not enough memory to time the words to the singing")
+        return 1
+    except Exception as error:  # noqa: BLE001
+        say(error=f"the words could not be timed to the singing ({error})")
+        return 1
     tmp = args.out + ".partial"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"format": 1, "model": "wav2vec2-base-960h", "frameMs": FRAME_MS,
