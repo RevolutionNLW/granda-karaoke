@@ -3,6 +3,7 @@
 #include "maker/KaraokeProject.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/ReviewFlags.h"
+#include "maker/VoiceTiming.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -124,6 +125,13 @@ public:
     bool timeWordsOfPlacedLines();
     bool applyWordTiming(const maker::WordTimingPlan& plan, const QList<QList<maker::HeardWord>>& heardByPart,
                          maker::WordTimingReport* report = nullptr);
+    // Again > Refine Timing Automatically: the window times the whole song's
+    // words to the singing again (refineTimingRequested, with the chosen
+    // lines), shows what would change, and gives back the lines to change
+    // (applyRefinedTiming, one undoable change; lines that would run into a
+    // line kept as it is keep their timing: *givenWay counts them).
+    bool refineTiming();
+    bool applyRefinedTiming(const QList<maker::RefinedLine>& proposal, int* changed = nullptr, int* givenWay = nullptr);
     // While the window listens: no second request.
     void setTimingWords(bool busy);
     bool timingWords() const { return m_timingWords; }
@@ -162,6 +170,9 @@ signals:
     void message(const QString& text, bool problem);
     // The words of these (timed) lines are to be timed to the singing.
     void timeWordsRequested(const QList<int>& lines);
+    // The whole song's timing is to be refined (chosenLines: offered as
+    // "only these").
+    void refineTimingRequested(const QList<int>& chosenLines);
     // "Make the Music Again": the window makes it (from the original) and
     // gives it back with setInstrumental().
     void remakeMusicRequested();
@@ -250,6 +261,7 @@ private:
     bool m_timingWords = false;
     QAction* m_timeChosen = nullptr;
     QAction* m_timePlaced = nullptr;
+    QAction* m_refine = nullptr;
     std::shared_ptr<std::atomic_bool> m_stop;
     QList<QPointer<QThread>> m_threads;
 };

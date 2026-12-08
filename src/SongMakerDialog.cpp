@@ -1,6 +1,7 @@
 #include "SongMakerDialog.h"
 
 #include "SongEditor.h"
+#include "RefineTimingDialog.h"
 
 #include "Logging.h"
 #include "maker/AudioConvert.h"
@@ -16,6 +17,7 @@
 #include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
 #include "maker/SoundLevel.h"
+#include "maker/VoiceTimer.h"
 #include "maker/VoiceTiming.h"
 #include "ui/Theme.h"
 
@@ -963,7 +965,7 @@ bool SongMakerDialog::stillFindingTheBeat(const QString& wanted)
 // The same for timing words by listening.
 bool SongMakerDialog::stillTimingWords(const QString& wanted)
 {
-    if (!m_wordTimer)
+    if (!timingWords())
         return false;
     if (wanted.isEmpty()) {
         setStatus(QStringLiteral("Still timing the words: save again when it has finished."), true);
@@ -977,7 +979,7 @@ bool SongMakerDialog::stillTimingWords(const QString& wanted)
 // what is heard. Only the times of the words given change.
 void SongMakerDialog::timeWords(const QList<int>& lines)
 {
-    if (m_wordTimer || lines.isEmpty() || !m_editor->isOpen())
+    if (timingWords() || lines.isEmpty() || !m_editor->isOpen())
         return;
     QString why;
     const auto setup = EngineSetup::load(EngineSetup::defaultFolder(m_context.dataFolder), &why);
@@ -1109,15 +1111,156 @@ void SongMakerDialog::onWordsTimed()
 
 void SongMakerDialog::stopTimingWords()
 {
-    if (!m_wordTimer)
-        return;
-    PartListener* listener = m_wordTimer;
-    m_wordTimer = nullptr;
-    listener->disconnect(this);
-    delete listener;  // stops the engine at once
-    removeWorkFolder(m_wordTimingFolder);
+    if (m_refiner) {
+        VoiceTimer* refiner = m_refiner;
+        m_refiner = nullptr;
+        refiner->disconnect(this);
+        delete refiner;  // stops the engine at once
+        removeWorkFolder(m_refineFolder);
+    }
+    if (m_wordTimer) {
+        PartListener* listener = m_wordTimer;
+        m_wordTimer = nullptr;
+        listener->disconnect(this);
+        delete listener;  // stops the engine at once
+        removeWorkFolder(m_wordTimingFolder);
+    }
     if (m_editor && m_editor->isOpen())
         m_editor->setTimingWords(false);
+}
+
+// Again > Refine Timing Automatically: the engine's word timer times every
+// typed word to the song's separated singing again (as when a song is made,
+// see maker/VoiceTiming.h); what that would change is shown line by line
+// next to the timing now, and only the lines ticked there change (one
+// change: Undo puts everything back). Lines set by hand are not ticked
+// unless asked; lines that could not be timed with confidence stay as they
+// are. Nothing is saved: the song is saved only when Save is chosen.
+void SongMakerDialog::refineTiming(const QList<int>& chosenLines)
+{
+    if (timingWords() || !m_editor->isOpen())
+        return;
+    QString why;
+    const auto setup = EngineSetup::load(EngineSetup::defaultFolder(m_context.dataFolder), &why);
+    if (!setup) {
+        setStatus(QStringLiteral("The timing cannot be refined: %1").arg(why), true);
+        return;
+    }
+    if (setup->alignScript.isEmpty()) {
+        setStatus(QStringLiteral("The Song Maker engine on this computer cannot time words to the singing yet. Set "
+                                 "the engine up again (with setup-maker-engine.sh) to refine the timing."),
+                  true);
+        return;
+    }
+    if (m_voicePath.isEmpty() || !QFileInfo(m_voicePath).isFile()) {
+        setStatus(QStringLiteral("This song does not keep its singing on its own, so its timing cannot be refined. "
+                                 "Make the song again to refine it."),
+                  true);
+        return;
+    }
+    if (m_project.lyrics.lines.isEmpty() || m_project.lyrics.durationMs <= 0) {
+        setStatus(QStringLiteral("This song has no words to time."), true);
+        return;
+    }
+    m_refineChosen = chosenLines;
+    m_refineWords = wordsOf(m_project.lyrics.lines);
+    m_refineFolder = QDir(workFolder()).filePath(QStringLiteral("refining-")
+                                                 + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    // The singing is the MP3 the song keeps: it plays a little late.
+    const qint64 late = m_voicePath.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive) ? kMp3LyricsOffsetMs : 0;
+    m_refiner = new VoiceTimer(*setup, m_voicePath, m_project.lyrics.lines, m_project.lyrics.durationMs,
+                               m_refineFolder, late, this);
+    connect(m_refiner, &VoiceTimer::changed, this, [this] {
+        if (m_refiner && m_refiner->isRunning())
+            setStatus(QStringLiteral("Timing the words to the singing again… %1 %")
+                          .arg(qRound(m_refiner->progress() * 100)));
+    });
+    connect(m_refiner, &VoiceTimer::finished, this, &SongMakerDialog::onTimingRefined);
+    m_editor->setTimingWords(true);
+    qCInfo(lcUi).noquote() << "Song Maker: refining the timing of" << m_project.lyrics.lines.size() << "line(s);"
+                           << chosenLines.size() << "chosen";
+    setStatus(QStringLiteral("Timing the words to the singing again…"));
+    m_refiner->start();
+}
+
+void SongMakerDialog::onTimingRefined()
+{
+    VoiceTimer* refiner = m_refiner;
+    if (!refiner)
+        return;
+    m_refiner = nullptr;
+    refiner->disconnect(this);
+    refiner->deleteLater();
+    removeWorkFolder(m_refineFolder);
+    if (m_editor->isOpen())
+        m_editor->setTimingWords(false);
+    if (refiner->wasCancelled() || !m_editor->isOpen()) {
+        setStatus(QStringLiteral("Stopped refining the timing: nothing was changed."));
+        return;
+    }
+    if (!refiner->error().isEmpty()) {
+        setStatus(QStringLiteral("The timing could not be refined: %1. Nothing was changed.").arg(refiner->error()),
+                  true);
+        return;
+    }
+    // The voice timing belongs to the words as they were when asked: lines
+    // added, removed or retyped meanwhile and it no longer fits.
+    if (wordsOf(m_project.lyrics.lines) != m_refineWords) {
+        qCInfo(lcUi) << "Song Maker: the words changed while the timing was being refined; nothing applied";
+        setStatus(QStringLiteral("The words were changed while the timing was being refined, so nothing was changed. "
+                                 "Choose Again > Refine Timing Automatically again if you want."),
+                  true);
+        return;
+    }
+    // Worked out from the timing as it is now (anything changed meanwhile
+    // is compared too).
+    const QList<RefinedLine> proposal = refinedTiming(m_project.lyrics, m_project.heard, refiner->timing());
+    int better = 0;
+    int handSet = 0;
+    int notSure = 0;
+    for (const RefinedLine& r : proposal) {
+        better += r.kind == RefinedLine::Kind::Better;
+        handSet += r.kind == RefinedLine::Kind::HandSet;
+        notSure += r.kind == RefinedLine::Kind::NotSure;
+    }
+    qCInfo(lcUi).noquote() << "Song Maker: refined timing:" << better << "better," << handSet << "set by hand,"
+                           << notSure << "not sure, of" << proposal.size();
+    if (better == 0 && handSet == 0) {
+        setStatus(notSure > 0 ? QStringLiteral("No better timing was found (%1 line(s) could not be timed with "
+                                               "confidence and were left as they are): nothing was changed.")
+                                    .arg(notSure)
+                              : QStringLiteral("The timing is already right: nothing was changed."));
+        return;
+    }
+    RefineTimingDialog review(proposal, m_refineChosen, this);
+    m_asking = true;  // no other question while it is open
+    const bool use = m_context.reviewRefinement ? m_context.reviewRefinement(review)
+                                                : review.exec() == QDialog::Accepted;
+    m_asking = false;
+    if (!use || review.tickedCount() == 0 || !m_editor->isOpen()) {
+        setStatus(QStringLiteral("The timing was kept as it is: nothing was changed."));
+        return;
+    }
+    if (wordsOf(m_project.lyrics.lines) != m_refineWords) {
+        setStatus(QStringLiteral("The words were changed meanwhile, so nothing was changed."), true);
+        return;
+    }
+    int changed = 0;
+    int givenWay = 0;
+    const bool done = m_editor->applyRefinedTiming(review.proposal(), &changed, &givenWay);
+    qCInfo(lcUi).noquote() << "Song Maker: refined timing applied to" << changed << "line(s);" << givenWay
+                           << "gave way";
+    QStringList parts;
+    parts << (done ? QStringLiteral("The timing of %1 line(s) was refined (Undo puts it back; nothing is saved until "
+                                    "you choose Save).")
+                         .arg(changed)
+                   : QStringLiteral("Nothing was changed."));
+    if (givenWay > 0)
+        parts << QStringLiteral("%1 line(s) kept their timing so as not to run into a line kept as it is.")
+                     .arg(givenWay);
+    if (notSure > 0)
+        parts << QStringLiteral("%1 line(s) could not be timed with confidence: play them to check.").arg(notSure);
+    setStatus(parts.join(QLatin1Char(' ')), !done);
 }
 
 void SongMakerDialog::updateTimingSummary()
@@ -1203,6 +1346,7 @@ QWidget* SongMakerDialog::buildReviewPage()
     });
     connect(m_editor, &SongEditor::remakeMusicRequested, this, &SongMakerDialog::remakeMusic);
     connect(m_editor, &SongEditor::timeWordsRequested, this, &SongMakerDialog::timeWords);
+    connect(m_editor, &SongEditor::refineTimingRequested, this, &SongMakerDialog::refineTiming);
     // After the undo history has moved (an edit, undo or redo).
     connect(m_editor->undoStack(), &QUndoStack::indexChanged, this, &SongMakerDialog::savedSongChanged);
     connect(m_editor, &SongEditor::message, this, [this](const QString& text, bool problem) { setStatus(text, problem); });

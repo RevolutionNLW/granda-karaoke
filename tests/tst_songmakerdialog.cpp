@@ -3,6 +3,7 @@
 #include "BusTestPlayer.h"
 #include "MainWindow.h"
 #include "SettingsDialog.h"
+#include "RefineTimingDialog.h"
 #include "SongEditor.h"
 #include "SongMakerDialog.h"
 #include <QComboBox>
@@ -29,6 +30,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QCheckBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QTableWidget>
@@ -60,6 +62,19 @@ void installFakeEngine(const QString& dataFolder)
         qFatal("cannot write engine.json");
     json.write(QStringLiteral(R"({"format":1,"python":"%1","separateScript":"fks_separate.py",
         "whisperCli":"%1","whisperModel":"model.bin","vadModel":"vad.bin"})")
+                   .arg(QStringLiteral(FKS_FAKE_ENGINE)).toUtf8());
+}
+
+// The fake engine with its word timer too (Refine Timing Automatically).
+void installFakeAligner(const QString& dataFolder)
+{
+    const QString folder = QDir(dataFolder).filePath(QStringLiteral("maker-engine"));
+    touch(QDir(folder).filePath(QStringLiteral("fks_align.py")));
+    QFile json(QDir(folder).filePath(QStringLiteral("engine.json")));
+    if (!json.open(QIODevice::WriteOnly))
+        qFatal("cannot write engine.json");
+    json.write(QStringLiteral(R"({"format":1,"python":"%1","separateScript":"fks_separate.py",
+        "whisperCli":"%1","whisperModel":"model.bin","vadModel":"vad.bin","alignScript":"fks_align.py"})")
                    .arg(QStringLiteral(FKS_FAKE_ENGINE)).toUtf8());
 }
 
@@ -107,6 +122,11 @@ private slots:
     void wordsOfAPlacedLineAreTimedKeptAndExported();
     void leavingWhileTimingWordsAsksAndStops();
     void whatTheUserDoesWhileListeningIsKept();
+    void typedWordsAreTimedToTheSinging();
+    void timingIsRefinedOnlyAsChosenAndUndone();
+    void refiningNeedsTheWordTimer();
+    void refiningCanBeLeftAndFailsPlainly();
+    void theRefinePreviewOffersOnlyWhatCanChange();
 
 private:
     void makeSong(const QString& title, const QString& words);
@@ -119,6 +139,11 @@ private:
     QStringList m_released;
     QStringList m_questions;
     QMessageBox::StandardButton m_answer = QMessageBox::Yes;
+    // Refine Timing Automatically: what was shown, and the answer.
+    QList<RefinedLine> m_refineShown;
+    std::function<void(RefineTimingDialog&)> m_refineTicks;
+    bool m_refineAnswer = true;
+    int m_refineShownCount = 0;
 };
 
 void TestSongMakerDialog::initTestCase()
@@ -148,6 +173,19 @@ void TestSongMakerDialog::init()
         m_questions << text;
         return m_answer;
     };
+    context.reviewRefinement = [this](RefineTimingDialog& dialog) {
+        ++m_refineShownCount;
+        m_refineShown = dialog.proposal();
+        if (m_refineTicks)
+            m_refineTicks(dialog);
+        return m_refineAnswer;
+    };
+    m_refineShown.clear();
+    m_refineTicks = {};
+    m_refineAnswer = true;
+    m_refineShownCount = 0;
+    qunsetenv("FKS_FAKE_ALIGN");
+    qunsetenv("FKS_FAKE_ALIGN_SHIFT");
     m_questions.clear();
     m_answer = QMessageBox::Yes;
     m_context = context;
@@ -1150,6 +1188,186 @@ void TestSongMakerDialog::whatTheUserDoesWhileListeningIsKept()
     QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
     QCOMPARE(projectToJson(m_dialog->project()), copied);
     QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("nothing was changed")));
+}
+
+
+// With the engine's word timer, the typed words are timed to the singing
+// when the song is made: a line nothing was heard of is placed where it is
+// sung (the fake word timer: line l at 1 + 3 l s, words 0.4 s apart).
+void TestSongMakerDialog::typedWordsAreTimedToTheSinging()
+{
+    installFakeAligner(m_data->path());
+    makeSong(QStringLiteral("Timed To The Singing"), QStringLiteral("a little tune\nsing it again"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    const auto& lines = m_dialog->project().lyrics.lines;
+    QCOMPARE(lines[0].startMs, qint64(1000));
+    QCOMPARE(lines[0].words[1].startMs, qint64(1400));  // heard at 1.2 s; sung at 1.4 s
+    QCOMPARE(lines[1].startMs, qint64(4000));
+    QCOMPARE(lines[1].words[2].startMs, qint64(4800));
+    QVERIFY(!lines[0].manual && !lines[1].manual);
+    QCOMPARE(wordsOf(lines), wordsOf(linesFromText(QStringLiteral("a little tune\nsing it again"))));
+}
+
+// Again > Refine Timing Automatically: the song is timed to the singing
+// again and what would change is shown first; a line set by hand is offered
+// but not ticked; only what is ticked changes, in one step that Undo puts
+// back; nothing is saved.
+void TestSongMakerDialog::timingIsRefinedOnlyAsChosenAndUndone()
+{
+    installFakeAligner(m_data->path());
+    makeSong(QStringLiteral("Refined"), QStringLiteral("a little tune\nsing it again"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    m_dialog->lineTable()->item(0, 0)->setText(QStringLiteral("0:01.1"));  // set by hand
+    QVERIFY(m_dialog->project().lyrics.lines[0].manual);
+    const KaraokeProject before = m_dialog->project();
+    const QString songs = m_dialog->songsFolder();
+    // The singing is now found 0.2 s later (and the song's voice MP3 plays
+    // 26 ms late).
+    qputenv("FKS_FAKE_ALIGN_SHIFT", QByteArray::number(200 + kMp3LyricsOffsetMs));
+
+    // "Keep the timing as it is": nothing changes.
+    m_refineAnswer = false;
+    QVERIFY(m_dialog->editor()->refineTiming());
+    QVERIFY(m_dialog->timingWords());
+    QVERIFY(!m_dialog->editor()->refineTiming());  // one at a time
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    QCOMPARE(m_refineShownCount, 1);
+    QCOMPARE(m_refineShown.size(), 2);
+    QCOMPARE(m_refineShown[0].kind, RefinedLine::Kind::HandSet);
+    QVERIFY(!m_refineShown[0].chosen);
+    QCOMPARE(m_refineShown[0].after.startMs, qint64(1200));
+    QCOMPARE(m_refineShown[1].kind, RefinedLine::Kind::Better);
+    QVERIFY(m_refineShown[1].chosen);
+    QCOMPARE(m_refineShown[1].after.startMs, qint64(4200));
+    QCOMPARE(projectToJson(m_dialog->project()), projectToJson(before));
+    QVERIFY(m_dialog->statusLabel()->text().contains(QStringLiteral("kept as it is")));
+
+    // Used as offered: only the line not set by hand moves.
+    m_refineAnswer = true;
+    QVERIFY(m_dialog->editor()->refineTiming());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    QCOMPARE(m_refineShownCount, 2);
+    const auto& lines = m_dialog->project().lyrics.lines;
+    QCOMPARE(lines[0].startMs, before.lyrics.lines[0].startMs);
+    QCOMPARE(lines[1].startMs, qint64(4200));
+    QCOMPARE(lines[1].words[1].startMs, qint64(4600));
+    QCOMPARE(wordsOf(lines), wordsOf(before.lyrics.lines));
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("Undo puts it back")),
+             qPrintable(m_dialog->statusLabel()->text()));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        QDir(m_dialog->workFolder()).entryList({QStringLiteral("refining*")}, QDir::AllEntries | QDir::NoDotAndDotDot)
+            .isEmpty(),
+        5000);
+    // One step.
+    m_dialog->editor()->undoStack()->undo();
+    QCOMPARE(projectToJson(m_dialog->project()), projectToJson(before));
+    m_dialog->editor()->undoStack()->redo();
+    QCOMPARE(m_dialog->project().lyrics.lines[1].startMs, qint64(4200));
+    m_dialog->editor()->undoStack()->undo();
+
+    // The hand-set line too, when asked.
+    m_refineTicks = [](RefineTimingDialog& dialog) { dialog.handSetChoice()->setChecked(true); };
+    QVERIFY(m_dialog->editor()->refineTiming());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    QCOMPARE(m_dialog->project().lyrics.lines[0].startMs, qint64(1200));
+    QCOMPARE(m_dialog->project().lyrics.lines[1].startMs, qint64(4200));
+    m_dialog->editor()->undoStack()->undo();
+    QCOMPARE(projectToJson(m_dialog->project()), projectToJson(before));
+    // Nothing was saved by refining.
+    QVERIFY(savedSongProjects(songs).isEmpty());
+}
+
+// An engine set up before the word timer existed: said plainly.
+void TestSongMakerDialog::refiningNeedsTheWordTimer()
+{
+    makeSong(QStringLiteral("No Word Timer"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    const QByteArray before = projectToJson(m_dialog->project());
+    QVERIFY(m_dialog->editor()->refineTiming());
+    QVERIFY(!m_dialog->timingWords());
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("Set the engine up again")),
+             qPrintable(m_dialog->statusLabel()->text()));
+    QCOMPARE(m_refineShownCount, 0);
+    QCOMPARE(projectToJson(m_dialog->project()), before);
+}
+
+void TestSongMakerDialog::refiningCanBeLeftAndFailsPlainly()
+{
+    installFakeAligner(m_data->path());
+    makeSong(QStringLiteral("Refining Problems"), QStringLiteral("a little tune\nsing it again"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    const QByteArray before = projectToJson(m_dialog->project());
+    // The word timer fails: said, nothing changed.
+    qputenv("FKS_FAKE_ALIGN", "error");
+    QVERIFY(m_dialog->editor()->refineTiming());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("could not be refined")),
+             qPrintable(m_dialog->statusLabel()->text()));
+    QCOMPARE(m_refineShownCount, 0);
+    QCOMPARE(projectToJson(m_dialog->project()), before);
+    // Not sure of anything: nothing offered, nothing changed.
+    qputenv("FKS_FAKE_ALIGN", "unsure");
+    QVERIFY(m_dialog->editor()->refineTiming());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_dialog->timingWords(), 30000);
+    QCOMPARE(m_refineShownCount, 0);
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("No better timing")),
+             qPrintable(m_dialog->statusLabel()->text()));
+    QCOMPARE(projectToJson(m_dialog->project()), before);
+    // Still working: saving waits, leaving asks and stops it at once.
+    qputenv("FKS_FAKE_ALIGN", "hang");
+    QVERIFY(m_dialog->editor()->refineTiming());
+    QVERIFY(m_dialog->timingWords());
+    QVERIFY(!m_dialog->editor()->timeWordsOfChosenLines());  // nothing else meanwhile
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);
+    m_answer = QMessageBox::Yes;
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QVERIFY(!m_dialog->timingWords());
+    QCOMPARE(m_refineShownCount, 0);
+    QCOMPARE(projectToJson(m_dialog->project()), before);
+}
+
+// The preview itself: better lines ticked, hand-set lines only when asked,
+// lines already right or not sure never; "only the chosen lines".
+void TestSongMakerDialog::theRefinePreviewOffersOnlyWhatCanChange()
+{
+    const QList<LyricLine> typed = linesFromText(QStringLiteral("one\ntwo\nthree\nfour"));
+    QList<RefinedLine> proposal;
+    const RefinedLine::Kind kinds[] = {RefinedLine::Kind::Better, RefinedLine::Kind::HandSet,
+                                       RefinedLine::Kind::Same, RefinedLine::Kind::NotSure};
+    for (int l = 0; l < 4; ++l) {
+        RefinedLine r;
+        r.line = l;
+        r.kind = kinds[l];
+        r.before = typed[l];
+        r.before.startMs = 1000 * (l + 1);
+        r.before.endMs = r.before.startMs + 500;
+        r.after = r.before;
+        r.after.startMs += 300;
+        r.moveMs = 300;
+        r.chosen = r.kind == RefinedLine::Kind::Better;
+        proposal.append(r);
+    }
+    RefineTimingDialog dialog(proposal, {1, 2});
+    QVERIFY(dialog.onlyChosenChoice()->isChecked());  // two lines were chosen: only those
+    QCOMPARE(dialog.tickedCount(), 0);                 // line 2 was set by hand; line 3 is right
+    QVERIFY(!dialog.useButton()->isEnabled());
+    QVERIFY(!dialog.setTicked(0, true));
+    dialog.onlyChosenChoice()->setChecked(false);
+    QCOMPARE(dialog.tickedCount(), 1);
+    QVERIFY(dialog.proposal()[0].chosen);
+    QVERIFY(dialog.useButton()->isEnabled());
+    dialog.handSetChoice()->setChecked(true);
+    QCOMPARE(dialog.tickedCount(), 2);
+    QVERIFY(!dialog.setTicked(2, true));
+    QVERIFY(!dialog.setTicked(3, true));
+    QVERIFY(dialog.setTicked(0, false));
+    QCOMPARE(dialog.tickedCount(), 1);
+    QVERIFY(dialog.proposal()[1].chosen);
+    QCOMPARE(dialog.table()->rowCount(), 4);
+    QCOMPARE(RefineTimingDialog::timeText(68580), QStringLiteral("1:08.58"));
+    QVERIFY(dialog.summaryLabel()->text().contains(QStringLiteral("1 line(s) could not be timed")));
 }
 
 QTEST_MAIN(TestSongMakerDialog)

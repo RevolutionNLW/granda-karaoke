@@ -221,6 +221,8 @@ add_library(fks_core STATIC
     src/SongMakerCheck.h
     src/SongMakerDialog.cpp
     src/SongMakerDialog.h
+    src/RefineTimingDialog.cpp
+    src/RefineTimingDialog.h
     src/SongEditor.cpp
     src/SongEditor.h
     src/SongPreview.cpp

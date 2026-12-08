@@ -21,9 +21,11 @@ class QRadioButton;
 class QStackedWidget;
 class QTableWidget;
 class QTimer;
+class RefineTimingDialog;
 class SongEditor;
 namespace maker {
 class PartListener;
+class VoiceTimer;
 }
 
 // The Karaoke Song Maker (see docs/design/v0.2.0-karaoke-maker.md): make a
@@ -55,6 +57,10 @@ public:
         std::function<void(const QString& mp3Path, PlayItAction action)> controlPreview;
         // Asks a question (tests answer without a window); default: a message box.
         std::function<QMessageBox::StandardButton(const QString& text, QMessageBox::StandardButtons buttons)> ask;
+        // Shows what Refine Timing Automatically would change; true to use
+        // the ticked changes (tests tick and answer without a window);
+        // default: the dialog, shown until it is closed.
+        std::function<bool(RefineTimingDialog& dialog)> reviewRefinement;
     };
 
     explicit SongMakerDialog(Context context, QWidget* parent = nullptr);
@@ -86,7 +92,9 @@ public:
     void playbackChanged();
     QLabel* reviewHintLabel() const { return m_reviewHint; }
     // Timing words by listening (Again > Time the Words of ...).
-    bool timingWords() const { return m_wordTimer != nullptr; }
+    // ... and refining the timing (Again > Refine Timing Automatically).
+    bool timingWords() const { return m_wordTimer != nullptr || m_refiner != nullptr; }
+    bool refiningTiming() const { return m_refiner != nullptr; }
     QLineEdit* titleEdit() const { return m_title; }
     QLineEdit* artistEdit() const { return m_artist; }
     QPlainTextEdit* lyricsEdit() const { return m_lyricsText; }
@@ -168,6 +176,8 @@ private:
     void timeWords(const QList<int>& lines);
     void onWordsTimed();
     void stopTimingWords();
+    void refineTiming(const QList<int>& chosenLines);
+    void onTimingRefined();
     void updateTimingSummary();
     void goToLineToCheck();
     void removeAutosave();
@@ -230,6 +240,10 @@ private:
     maker::WordTimingPlan m_wordTimingPlan;
     QList<maker::LyricLine> m_wordTimingBefore;     // the lines as they were when asked
     QString m_wordTimingFolder;
+    QPointer<maker::VoiceTimer> m_refiner;          // timing the whole song to the singing again
+    QList<int> m_refineChosen;                      // the lines chosen when asked
+    QStringList m_refineWords;                      // the words as they were when asked
+    QString m_refineFolder;
     QPointer<maker::MakeJob> m_remakeJob;
     QString m_remakingFolder;  // where m_remakeJob writes
     QString m_previewMp3;      // last given to the main window to play (Play It)

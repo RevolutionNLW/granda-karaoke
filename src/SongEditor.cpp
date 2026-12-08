@@ -258,6 +258,9 @@ SongEditor::SongEditor(QWidget* parent)
                                         &SongEditor::timeWordsOfPlacedLines);
     againMenu->addAction(tr("Find the Beat Again"), this, &SongEditor::findTheBeatAgain);
     againMenu->addSeparator();
+    m_refine = againMenu->addAction(tr("Refine Timing Automatically…"), this, &SongEditor::refineTiming);
+    m_refine->setObjectName(QStringLiteral("editorRefineTiming"));
+    againMenu->addSeparator();
     againMenu->addAction(tr("Make the Music Again (the Other Way)"), this, [this] {
         if (m_project)
             emit remakeMusicRequested();
@@ -998,6 +1001,29 @@ bool SongEditor::applyWordTiming(const WordTimingPlan& plan, const QList<QList<H
     return done;
 }
 
+bool SongEditor::refineTiming()
+{
+    if (!m_project || m_timingWords)
+        return false;
+    emit refineTimingRequested(chosenLines());
+    return true;
+}
+
+bool SongEditor::applyRefinedTiming(const QList<RefinedLine>& proposal, int* changed, int* givenWay)
+{
+    int lines = 0;
+    int gaveWay = 0;
+    const bool done = edit(tr("Refine the timing automatically"), [&](KaraokeProject& p) {
+        lines = maker::applyRefinedTiming(p.lyrics.lines, proposal, &gaveWay);
+        return lines > 0;
+    });
+    if (changed)
+        *changed = done ? lines : 0;
+    if (givenWay)
+        *givenWay = gaveWay;
+    return done;
+}
+
 void SongEditor::setTimingWords(bool busy)
 {
     m_timingWords = busy;
@@ -1101,6 +1127,7 @@ void SongEditor::updateButtons()
     m_again->setEnabled(open);
     m_timeChosen->setEnabled(open && !m_timingWords);
     m_timePlaced->setEnabled(open && !m_timingWords);
+    m_refine->setEnabled(open && !m_timingWords);
     m_recording->setEnabled(m_recording->count() > 1);
 }
 
