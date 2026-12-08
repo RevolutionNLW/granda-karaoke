@@ -91,7 +91,8 @@ def letters_of(word, vocabulary):
     def number():
         nonlocal sure
         if len(digits) > 4 or (len(digits) > 1 and digits[0] == "0"):
-            sure = False
+            sure = False  # read digit by digit, to help place the rest
+            return list("".join(ONES[int(d)] for d in digits).upper())
         return list(spell(int(digits)).upper())
 
     for c in text:
@@ -121,6 +122,12 @@ def letters_of(word, vocabulary):
 
 
 # ---- The pieces that need no model (tested on their own) --------------------------
+
+def path_fits(frames, tokens):
+    """Whether the alignment path of `tokens` letters over `frames` frames
+    fits in the memory it may use (one byte per frame and state)."""
+    return frames * (2 * tokens + 1) <= MAX_PATH_CELLS
+
 
 def viterbi(np, log_probs, tokens, blank=0):
     """The most likely CTC path of `tokens` through `log_probs` (frames x
@@ -359,23 +366,26 @@ def main():
     tokens, owner = [], []
     flat = [(li, wi, w) for li, line in enumerate(lines) for wi, w in enumerate(line)]
     unsure = set()
-    for k, (_li, _wi, w) in enumerate(flat):
-        letters, sure = letters_of(w, vocabulary)
-        if not sure:
-            unsure.add(k)
-        if not letters:
-            continue
-        if tokens:
-            tokens.append(vocabulary["|"])
-            owner.append(-1)
-        for c in letters:
-            tokens.append(vocabulary[c])
-            owner.append(k)
+    try:
+        for k, (_li, _wi, w) in enumerate(flat):
+            letters, sure = letters_of(w, vocabulary)
+            if not sure:
+                unsure.add(k)
+            if not letters:
+                continue
+            if tokens:
+                tokens.append(vocabulary["|"])
+                owner.append(-1)
+            for c in letters:
+                tokens.append(vocabulary[c])
+                owner.append(k)
+    except Exception as error:  # noqa: BLE001
+        say(error=f"the words could not be read ({error})")
+        return 2
     result = [[{"start": -1, "end": -1, "score": 0.0, "snapped": False} for _ in line] for line in lines]
     # The path's memory: one byte per frame and state (a 3-minute song of 2000
     # letters needs about 36 MB). Past the bound it is refused, plainly.
-    cells = log_probs.shape[0] * (2 * len(tokens) + 1)
-    if cells > MAX_PATH_CELLS:
+    if not path_fits(log_probs.shape[0], len(tokens)):
         say(error="the song and its words are too long to time to the singing")
         return 1
     try:

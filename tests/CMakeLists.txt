@@ -100,3 +100,12 @@ add_executable(fks-update-e2e fks-update-e2e.cpp)
 target_link_libraries(fks-update-e2e PRIVATE fks_core)
 target_compile_definitions(fks-update-e2e PRIVATE
     FKS_TEST_PUBLIC_KEY="${FKS_TEST_PUBLIC_KEY}" FKS_TEST_PRIVATE_KEY="${FKS_TEST_PRIVATE_KEY}")
+
+# The Song Maker engine's word timer (packaging/maker/engine/fks_align.py):
+# the pieces that need no model (the path's own tests need numpy, and are
+# skipped without it).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME test_fks_align
+             COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_SOURCE_DIR}/tools/maker-timing/test_fks_align.py)
+endif()

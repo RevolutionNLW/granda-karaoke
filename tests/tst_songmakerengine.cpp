@@ -484,7 +484,9 @@ void TestSongMakerEngine::wordTimerCanBeStoppedAndGivenUp()
         QVERIFY(timer.error().isEmpty());
         QVERIFY(clock.elapsed() < 20000);
     }
-    // The deadline counts from the start, converting the voice included.
+    // The deadline counts from the start, converting the voice included (the
+    // word timer itself would finish at once).
+    qunsetenv("FKS_FAKE_ALIGN");
     {
         QTemporaryDir work;
         VoiceTimer timer(*setup, m_song, lines, 4000, work.path(), 26);
@@ -494,7 +496,9 @@ void TestSongMakerEngine::wordTimerCanBeStoppedAndGivenUp()
         QVERIFY(finished.wait(30000));
         QVERIFY(timer.error().contains(QStringLiteral("too long")));
         QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(QDir(work.path()).filePath(QStringLiteral("voice.wav"))), 5000);
+        QVERIFY(!QFile::exists(timer.resultFile()));
     }
+    qputenv("FKS_FAKE_ALIGN", "hang");
     {
         QTemporaryDir work;
         VoiceTimer timer(*setup, m_song, lines, 4000, work.path());

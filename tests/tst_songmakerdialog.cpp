@@ -24,6 +24,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
@@ -1326,6 +1327,21 @@ void TestSongMakerDialog::refiningCanBeLeftAndFailsPlainly()
     QVERIFY(!m_dialog->timingWords());
     QCOMPARE(m_refineShownCount, 0);
     QCOMPARE(projectToJson(m_dialog->project()), before);
+    // The window closed for good while it runs: stopped, its work folder gone.
+    qunsetenv("FKS_FAKE_ALIGN");
+    makeSong(QStringLiteral("Refining When Closed"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    qputenv("FKS_FAKE_ALIGN", "hang");
+    QVERIFY(m_dialog->editor()->refineTiming());
+    QVERIFY(m_dialog->timingWords());
+    const QString work = m_dialog->workFolder();
+    QVERIFY(!QDir(work).entryList({QStringLiteral("refining*")}, QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    QElapsedTimer clock;
+    clock.start();
+    m_dialog.reset();
+    QVERIFY(clock.elapsed() < 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        QDir(work).entryList({QStringLiteral("refining*")}, QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty(), 5000);
 }
 
 // The preview itself: better lines ticked, hand-set lines only when asked,

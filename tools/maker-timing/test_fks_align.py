@@ -52,9 +52,24 @@ class Spelling(unittest.TestCase):
         for word in ("007", "123456", "2nd", "4ever", "abc1", "любовь", "愛"):
             self.assertFalse(spelt(word)[1], word)
 
+    def test_very_long_numbers_are_not_sure_and_never_fail(self):
+        letters, sure = spelt("9" * 5000)
+        self.assertFalse(sure)
+        self.assertTrue(letters.startswith("NINENINE"))
+
     def test_nothing_to_sing(self):
         self.assertEqual(spelt("…"), ("", True))
         self.assertEqual(spelt("-"), ("", True))
+
+
+class Bounds(unittest.TestCase):
+    def test_path_memory_is_bounded(self):
+        # A 3-minute song (9000 frames of 20 ms) with 2000 letters fits; two
+        # hours of frames with 20,000 letters does not.
+        self.assertTrue(fks_align.path_fits(9000, 2000))
+        self.assertFalse(fks_align.path_fits(360000, 20000))
+        self.assertTrue(fks_align.path_fits(fks_align.MAX_PATH_CELLS, 0))
+        self.assertFalse(fks_align.path_fits(fks_align.MAX_PATH_CELLS, 1))
 
 
 @unittest.skipIf(np is None, "numpy is not installed")
