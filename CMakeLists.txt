@@ -44,7 +44,11 @@ target_include_directories(fks_lyrics PUBLIC src)
 target_link_libraries(fks_lyrics PUBLIC Qt6::Core Qt6::Gui)
 
 # Karaoke Song Maker: timed lyrics and their CD+G (Qt Gui for text).
+# GstMp3Startup is not Song Maker code: it sits here because fks_maker is the
+# lowest library that uses GStreamer, linked by fks_core and fks-make-song.
 add_library(fks_maker STATIC
+    src/GstMp3Startup.cpp
+    src/GstMp3Startup.h
     src/maker/AudioConvert.cpp
     src/maker/AudioConvert.h
     src/maker/BeatTracker.cpp

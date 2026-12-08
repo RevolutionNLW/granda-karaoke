@@ -1,5 +1,6 @@
 // The Karaoke Song Maker window, driven as the owner would, with a stand-in
 // engine (fks-fake-engine). Synthetic audio and invented words only.
+#include "GstMp3Startup.h"
 #include "BusTestPlayer.h"
 #include "MainWindow.h"
 #include "SettingsDialog.h"
@@ -150,6 +151,7 @@ private:
 void TestSongMakerDialog::initTestCase()
 {
     gst_init(nullptr, nullptr);
+    QVERIFY(gstmp3::serialiseDecoderStartup());  // as the program does
     m_song = m_media.filePath(QStringLiteral("Test Band - 01 - A Little Tune.mp3"));
     QVERIFY(testmedia::writeMp3(m_song, 5000));
 }

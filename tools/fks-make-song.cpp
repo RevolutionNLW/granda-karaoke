@@ -24,6 +24,7 @@
 // times the words to the singing as "Refine Timing Automatically" does and
 // takes what it offers (keep-hand: as offered; all: the lines set by hand
 // too). Prints what was timed (line numbers and times only).
+#include "GstMp3Startup.h"
 #include "maker/AudioConvert.h"
 #include "maker/BeatTracker.h"
 #include "maker/KaraokeProject.h"
@@ -58,6 +59,10 @@ int main(int argc, char** argv)
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
     gst_init(&argc, &argv);
+    if (QString why; !gstmp3::serialiseDecoderStartup(&why) && gstmp3::guardRequired()) {
+        QTextStream(stderr) << "error: the MP3 decoder start-up guard could not be installed: " << why << Qt::endl;
+        return 1;
+    }
     QTextStream out(stdout);
     QCommandLineParser parser;
     parser.addPositionalArgument(QStringLiteral("music"), QStringLiteral("the music file"));

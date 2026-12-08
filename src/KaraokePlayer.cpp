@@ -2,6 +2,7 @@
 
 #include "AppStorage.h"
 #include "AudioOutputs.h"
+#include "GstMp3Startup.h"
 #include "Logging.h"
 
 #include <QCoreApplication>
@@ -170,6 +171,15 @@ bool KaraokePlayer::initializeGStreamer(QString* errorMessage)
     }
     if (!missing.isEmpty()) {
         qCCritical(lcPlayer).noquote() << "Required GStreamer elements missing:" << missing.join(QStringLiteral(", "));
+        if (errorMessage)
+            *errorMessage = missingAudioComponentsMessage();
+        return false;
+    }
+    // Before any pipeline exists: MP3 decoders then start one at a time
+    // (GstMp3Startup.h says why). Where the guard is needed (ARM) and cannot
+    // be installed, the program stops here, as for a missing component,
+    // rather than crash later at random; elsewhere the log says so.
+    if (!gstmp3::serialiseDecoderStartup() && gstmp3::guardRequired()) {
         if (errorMessage)
             *errorMessage = missingAudioComponentsMessage();
         return false;
