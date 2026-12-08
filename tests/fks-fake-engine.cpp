@@ -13,11 +13,17 @@
 // the words of lines placed by hand) hears what FKS_FAKE_PART_WORDS says, as
 // "word:fromMs:toMs,..." in the part's own time; "error" fails, "hang" never
 // ends. Unset: the same words as the whole song.
+//   as the word timer (arguments contain --vocals): reads the lines' words
+//   from --words and writes --out with line l starting at 1000 + 3000 l ms
+//   plus FKS_FAKE_ALIGN_SHIFT, each word 400 ms after the one before (score
+//   0.9). FKS_FAKE_ALIGN: ok (default), error, hang, unsure (every score
+//   0.01, no word heard), missing (says it is done but writes nothing).
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -43,6 +49,74 @@ bool copyFile(const std::string& from, const std::string& to)
     return in.good() || in.eof();
 }
 
+// The number of words in each line of the word timer's input
+// ({"lines":[["word",...],...]}): enough JSON for the test's own file.
+std::vector<int> wordsPerLine(const std::string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<int> lines;
+    int depth = 0;
+    bool inString = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (inString) {
+            if (c == '\\')
+                ++i;
+            else if (c == '"')
+                inString = false;
+            continue;
+        }
+        if (c == '"') {
+            inString = true;
+            if (depth == 2)
+                ++lines.back();
+        } else if (c == '[') {
+            ++depth;
+            if (depth == 2)
+                lines.push_back(0);
+        } else if (c == ']') {
+            --depth;
+        }
+    }
+    return lines;
+}
+
+int timeWords(const std::vector<std::string>& args)
+{
+    const char* alignValue = std::getenv("FKS_FAKE_ALIGN");
+    const std::string mode = alignValue ? alignValue : "ok";
+    const char* shiftValue = std::getenv("FKS_FAKE_ALIGN_SHIFT");
+    const long shift = shiftValue ? std::stol(shiftValue) : 0;
+    std::cout << "{\"progress\": 0.1}" << std::endl;
+    if (mode == "hang") {
+        std::this_thread::sleep_for(std::chrono::seconds(120));
+        return 0;
+    }
+    if (mode == "error") {
+        std::cout << "{\"error\": \"the word timer failed (out of memory)\"}" << std::endl;
+        return 4;
+    }
+    if (mode != "missing") {
+        const std::vector<int> lines = wordsPerLine(argAfter(args, "--words"));
+        std::ofstream out(argAfter(args, "--out"));
+        out << R"({"format":1,"model":"fake","frameMs":20,"lines":[)";
+        for (std::size_t l = 0; l < lines.size(); ++l) {
+            out << (l ? "," : "") << R"({"words":[)";
+            for (int w = 0; w < lines[l]; ++w) {
+                const long start = 1000 + 3000 * long(l) + 400 * w + shift;
+                out << (w ? "," : "") << R"({"start":)" << start << R"(,"end":)" << start + 350 << R"(,"score":)"
+                    << (mode == "unsure" ? "0.01" : "0.9") << "}";
+            }
+            out << "]}";
+        }
+        out << "]}";
+    }
+    std::cout << "{\"progress\": 1.0}" << std::endl;
+    std::cout << "{\"done\": true}" << std::endl;
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -51,6 +125,8 @@ int main(int argc, char** argv)
     const char* modeValue = std::getenv("FKS_FAKE_ENGINE");
     const std::string mode = modeValue ? modeValue : "ok";
     const bool separating = !argAfter(args, "--mix").empty();
+    if (!argAfter(args, "--vocals").empty())
+        return timeWords(args);
 
     if (mode == "hang" || (mode == "whisper-hang" && !separating)) {
         std::cout << "{\"progress\": 0.1}" << std::endl;

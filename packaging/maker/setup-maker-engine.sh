@@ -16,7 +16,9 @@
 #     wheels) and engine/demucs.lock (demucs 4.0.1, Meta, MIT; built from
 #     its checked source with the checked build tools);
 #   - whisper.cpp (MIT): an exact commit, built here with Metal;
-#   - models: Demucs htdemucs_ft weights (Meta), Whisper large-v3 q5_0, Silero VAD.
+#   - models: Demucs htdemucs_ft weights (Meta), Whisper large-v3 q5_0, Silero VAD,
+#     and the word timing model (wav2vec 2.0 base fine-tuned on LibriSpeech
+#     960 h; Meta, MIT licence; 378 MB, as published for torchaudio).
 #
 # Each installation goes into its own folder (versions/<date-time>); only
 # when it is complete and working does engine.json switch to it (one
@@ -38,6 +40,11 @@ WHISPER_MODEL_SHA256=d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd
 VAD_MODEL=ggml-silero-v5.1.2.bin
 VAD_MODEL_SHA256=29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf
 DEMUCS_URL=https://dl.fbaipublicfiles.com/demucs/hybrid_transformer
+# Precise word timing (fks_align.py): forced alignment of the typed words to
+# the separated voice. MIT licence (wav2vec 2.0, redistributed by torchaudio).
+ALIGN_MODEL=wav2vec2_fairseq_base_ls960_asr_ls960.pth
+ALIGN_MODEL_SHA256=488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d
+ALIGN_URL=https://download.pytorch.org/torchaudio/models
 # htdemucs_ft's four weight files as published by Meta.
 DEMUCS_WEIGHTS=(
     "f7e0c4bc-ba3fe64a.th ba3fe64ae8ef66ac9a4857222ce48efbdc5eb3ad375cb79dd13debee5aaa4066"
@@ -110,6 +117,14 @@ from demucs.pretrained import get_model
 get_model('htdemucs_ft')
 print('   torch', torch.__version__, '| Apple GPU:', torch.backends.mps.is_available())"
 
+say "Word timing script and model (checked before they are loaded)"
+cp "$HERE/engine/fks_align.py" fks_align.py
+download "torch/hub/checkpoints/$ALIGN_MODEL" "$ALIGN_URL/$ALIGN_MODEL" "$ALIGN_MODEL_SHA256"
+TORCH_HOME="$BUILD/torch" venv/bin/python -I -c "
+import torchaudio
+torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H.get_model()
+print('   word timing model loads')"
+
 say "whisper.cpp (Metal, commit ${WHISPER_COMMIT:0:7})"
 git init --quiet whisper-src
 git -C whisper-src fetch --quiet --depth 1 https://github.com/ggml-org/whisper.cpp.git "$WHISPER_COMMIT"
@@ -136,6 +151,7 @@ cat > engine.json.partial <<EOF
   "python": "$VERSION/venv/bin/python",
   "separateScript": "$VERSION/fks_separate.py",
   "separationModel": "htdemucs_ft",
+  "alignScript": "$VERSION/fks_align.py",
   "torchHome": "$VERSION/torch",
   "whisperCli": "$VERSION/whisper/bin/whisper-cli",
   "whisperModel": "$VERSION/models/$WHISPER_MODEL",

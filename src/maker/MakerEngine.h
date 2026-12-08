@@ -25,11 +25,16 @@ namespace maker {
 struct HeardWord;
 
 class PartListener;
+class VoiceTimer;
 
 struct EngineSetup {
     QString folder;
     QString python;           // runs separateScript
     QString separateScript;   // packaging/maker/engine/fks_separate.py
+    // packaging/maker/engine/fks_align.py: times the typed words to the
+    // singing (VoiceTimer). Empty in engines set up before it existed: the
+    // words are then timed from what is heard alone.
+    QString alignScript;
     QString separationModel = QStringLiteral("htdemucs_ft");
     QString torchHome;        // where the separation weights are kept
     QString whisperCli;       // whisper.cpp command line
@@ -51,7 +56,19 @@ class MakeJob : public QObject {
     Q_OBJECT
 
 public:
-    enum class Stage { Waiting, Reading, Separating, Listening, ListeningAgain, Encoding, Analysing, Done, Failed, Cancelled };
+    enum class Stage {
+        Waiting,
+        Reading,
+        Separating,
+        Listening,
+        ListeningAgain,
+        TimingToVoice,
+        Encoding,
+        Analysing,
+        Done,
+        Failed,
+        Cancelled
+    };
     Q_ENUM(Stage)
 
     MakeJob(EngineSetup setup, QString source, QString workFolder, QObject* parent = nullptr);
@@ -94,6 +111,14 @@ public:
     // window and the tool go on with what was first heard).
     enum class Again { NotNeeded, Done, Failed };
     Again listenedAgain() const { return m_again; }
+    // The words timed to the singing (VoiceTimer's result: read it with
+    // readVoiceTiming, lateMs 0); missing when they could not be.
+    QString voiceTimingJson() const;
+    // How timing the words to the singing went (NotAvailable: an engine set
+    // up before it existed, or nothing typed; the song is then timed from
+    // what was heard alone).
+    enum class VoiceTimed { NotAvailable, Done, Failed };
+    VoiceTimed timedToVoice() const { return m_voiceTimed; }
     // The beat and where the voice is (BeatTracker); may be missing if they
     // could not be found (the song is made without them).
     QString analysisJson() const;
@@ -120,6 +145,7 @@ private:
     void prepareListening();
     void listen();
     void listenAgain();
+    void timeToVoice();
     void encode();
     void encodeVoice();
     void analyse();
@@ -145,6 +171,8 @@ private:
     QList<LyricLine> m_wordsToTime;
     PartListener* m_listener = nullptr;  // listening again (owned)
     Again m_again = Again::NotNeeded;
+    VoiceTimer* m_voiceTimer = nullptr;  // timing the words to the singing (owned)
+    VoiceTimed m_voiceTimed = VoiceTimed::NotAvailable;
     QByteArray m_stdout;
     QByteArray m_stderrTail;
     QString m_processError;

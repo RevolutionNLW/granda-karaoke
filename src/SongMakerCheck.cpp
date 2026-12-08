@@ -10,6 +10,7 @@
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
 #include "maker/SongSaver.h"
+#include "maker/VoiceTiming.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -186,6 +187,20 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
         project.lyrics.lines = supplied;
         const maker::AlignmentReport aligned = maker::alignLyrics(project.lyrics.lines, heard);
         maker::tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
+        if (!setup->alignScript.isEmpty()) {
+            // An engine that can time the words to the singing must have.
+            maker::VoiceTimingReport voice;
+            QString voiceError;
+            const bool toVoice = job.timedToVoice() == maker::MakeJob::VoiceTimed::Done
+                                 && maker::timeFromVoiceFile(project.lyrics.lines, job.voiceTimingJson(),
+                                                             project.lyrics.durationMs, &voice, &voiceError);
+            report.check(toVoice, QStringLiteral("Typed words timed to the singing"),
+                         toVoice ? QStringLiteral("%1 line(s); %2 not sure; %3 of %4 word(s) also heard there")
+                                       .arg(voice.timed.size()).arg(voice.notSure.size()).arg(voice.agreed).arg(voice.words)
+                                 : (voiceError.isEmpty() ? QStringLiteral("the word timer did not finish") : voiceError));
+            if (!toVoice)
+                return 1;
+        }
         const bool kept = maker::wordsOf(project.lyrics.lines) == maker::wordsOf(supplied);
         report.check(kept, QStringLiteral("The words given are kept exactly (only timed)"));
         if (!kept)

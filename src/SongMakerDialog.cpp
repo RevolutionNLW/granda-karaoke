@@ -16,6 +16,7 @@
 #include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
 #include "maker/SoundLevel.h"
+#include "maker/VoiceTiming.h"
 #include "ui/Theme.h"
 
 #include <QApplication>
@@ -846,6 +847,17 @@ void SongMakerDialog::onJobFinished()
         m_project.lyrics.lines = supplied;
         AlignmentReport report = alignLyrics(m_project.lyrics.lines, heard);
         tidyTimes(m_project.lyrics.lines, m_project.lyrics.durationMs);
+        // Then timed to the singing itself, where that can be trusted.
+        VoiceTimingReport voice;
+        QString voiceError;
+        const bool toVoice =
+            timeFromVoiceFile(m_project.lyrics.lines, job->voiceTimingJson(), m_project.lyrics.durationMs, &voice, &voiceError);
+        if (!voiceError.isEmpty())
+            qCWarning(lcUi).noquote() << "Song Maker:" << voiceError;
+        if (toVoice)
+            qCInfo(lcUi).noquote() << "Song Maker: timed to the singing:" << voice.timed.size() << "line(s);"
+                                   << voice.notSure.size() << "not sure;" << voice.agreed << "of" << voice.words
+                                   << "word(s) heard at the same place;" << voice.wordsToCheck << "to check";
         // The words given are the song's words: only their times may have
         // been found. (Never expected; if it happened, nothing heard is used.)
         if (wordsOf(m_project.lyrics.lines) != wordsOf(supplied)) {
@@ -859,7 +871,8 @@ void SongMakerDialog::onJobFinished()
         }
         qCInfo(lcUi).noquote() << "Song Maker: timed" << m_project.lyrics.lines.size() - report.uncertainLines.size()
                                << "of" << m_project.lyrics.lines.size() << "line(s)";
-        m_project.transcriptionModel = QStringLiteral("typed; timed by listening");
+        m_project.transcriptionModel =
+            toVoice ? QStringLiteral("typed; timed to the singing") : QStringLiteral("typed; timed by listening");
         for (const int line : report.uncertainLines)
             m_project.uncertainLines << m_project.lyrics.lines[line].text();
         // What is still to do follows from the lines (updateTimingSummary).

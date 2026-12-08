@@ -5,6 +5,7 @@
 #include "maker/LyricsAlignment.h"
 #include "maker/PartListener.h"
 #include "maker/SoundLevel.h"
+#include "maker/VoiceTimer.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -35,6 +36,8 @@ double expectedSecondsPerMinute(MakeJob::Stage stage)
         return 6.0;
     case MakeJob::Stage::ListeningAgain:
         return 1.0;
+    case MakeJob::Stage::TimingToVoice:
+        return 1.5;
     case MakeJob::Stage::Encoding:
         return 2.0;
     case MakeJob::Stage::Analysing:
@@ -44,9 +47,10 @@ double expectedSecondsPerMinute(MakeJob::Stage stage)
     }
 }
 
-const MakeJob::Stage kOrder[] = {MakeJob::Stage::Reading,   MakeJob::Stage::Separating,
-                                 MakeJob::Stage::Listening, MakeJob::Stage::ListeningAgain,
-                                 MakeJob::Stage::Encoding,  MakeJob::Stage::Analysing};
+const MakeJob::Stage kOrder[] = {MakeJob::Stage::Reading,        MakeJob::Stage::Separating,
+                                 MakeJob::Stage::Listening,      MakeJob::Stage::ListeningAgain,
+                                 MakeJob::Stage::TimingToVoice,  MakeJob::Stage::Encoding,
+                                 MakeJob::Stage::Analysing};
 
 } // namespace
 
@@ -77,6 +81,7 @@ std::optional<EngineSetup> EngineSetup::load(const QString& folder, QString* why
     s.folder = folder;
     s.python = path("python");
     s.separateScript = path("separateScript");
+    s.alignScript = path("alignScript");
     s.torchHome = path("torchHome");
     s.whisperCli = path("whisperCli");
     s.whisperModel = path("whisperModel");
@@ -92,6 +97,9 @@ std::optional<EngineSetup> EngineSetup::load(const QString& folder, QString* why
             return fail(QStringLiteral("part of the Song Maker engine is missing (%1)")
                             .arg(required.isEmpty() ? QStringLiteral("not set") : QFileInfo(required).fileName()));
     }
+    // (Optional: named, it must be there.)
+    if (!s.alignScript.isEmpty() && !QFileInfo::exists(s.alignScript))
+        return fail(QStringLiteral("part of the Song Maker engine is missing (%1)").arg(QFileInfo(s.alignScript).fileName()));
     return s;
 }
 
@@ -117,6 +125,7 @@ MakeJob::~MakeJob()
         m_process->waitForFinished(3000);
     }
     delete m_listener;  // waits for its work and ends its process
+    delete m_voiceTimer;
 }
 
 double MakeJob::stageWeight(Stage stage)
@@ -130,8 +139,10 @@ double MakeJob::stageWeight(Stage stage)
         return 0.22;
     case Stage::ListeningAgain:
         return 0.03;
+    case Stage::TimingToVoice:
+        return 0.03;
     case Stage::Encoding:
-        return 0.08;
+        return 0.05;
     case Stage::Analysing:
         return 0.02;
     default:
@@ -152,6 +163,8 @@ QString MakeJob::stageText() const
         return QStringLiteral("Listening to the words");
     case Stage::ListeningAgain:
         return QStringLiteral("Listening again where the words were missed");
+    case Stage::TimingToVoice:
+        return QStringLiteral("Timing the words to the singing");
     case Stage::Encoding:
         return QStringLiteral("Saving the music without the voice");
     case Stage::Analysing:
@@ -200,6 +213,7 @@ void MakeJob::setInstrumentalMethod(const QString& method, bool musicOnly)
 QString MakeJob::heardJson() const { return QDir(m_work).filePath(QStringLiteral("heard.json")); }
 QString MakeJob::heardAgainJson() const { return QDir(m_work).filePath(QStringLiteral("heard-again.json")); }
 QString MakeJob::analysisJson() const { return QDir(m_work).filePath(QStringLiteral("analysis.json")); }
+QString MakeJob::voiceTimingJson() const { return QDir(m_work).filePath(QStringLiteral("voice-timing.json")); }
 
 void MakeJob::setStage(Stage stage)
 {
@@ -265,6 +279,10 @@ void MakeJob::cancel()
     m_cancelled->store(true);
     if (m_listener && m_listener->isRunning()) {
         m_listener->cancel();  // finished when it has stopped
+        return;
+    }
+    if (m_voiceTimer && m_voiceTimer->isRunning()) {
+        m_voiceTimer->cancel();  // finished when it has stopped
         return;
     }
     if (m_process && m_process->state() != QProcess::NotRunning) {
@@ -423,7 +441,7 @@ void MakeJob::listenAgain()
                     self->m_again = Again::Failed;
                     qWarning("Song Maker: listening again: the voice could not be read");
                 }
-                self->encode();
+                self->timeToVoice();
                 return;
             }
             self->setStage(Stage::ListeningAgain);
@@ -452,7 +470,7 @@ void MakeJob::listenAgain()
                 else
                     self->m_again = Again::Done;
                 QDir(QDir(self->m_work).filePath(QStringLiteral("again"))).removeRecursively();
-                self->encode();
+                self->timeToVoice();
             });
             listener->start();
         });
@@ -460,6 +478,45 @@ void MakeJob::listenAgain()
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     m_thread = thread;
     thread->start(QThread::LowPriority);
+}
+
+void MakeJob::timeToVoice()
+{
+    // The typed words timed to the singing itself (the separated voice, in
+    // song time). Not needed to make the song: without it, the words are
+    // timed from what was heard.
+    if (m_wordsToTime.isEmpty() || m_setup.alignScript.isEmpty()) {
+        encode();
+        return;
+    }
+    setStage(Stage::TimingToVoice);
+    auto* timer = new VoiceTimer(m_setup, vocalsWav(), m_wordsToTime, m_durationMs,
+                                 QDir(m_work).filePath(QStringLiteral("timing")), 0);
+    timer->setResultFile(voiceTimingJson());
+    m_voiceTimer = timer;
+    connect(timer, &VoiceTimer::changed, this, [this, timer] {
+        if (timer == m_voiceTimer)
+            setStageProgress(timer->progress());
+    });
+    connect(timer, &VoiceTimer::finished, this, [this, timer] {
+        if (timer != m_voiceTimer)
+            return;
+        if (m_cancelled->load()) {
+            setStage(Stage::Cancelled);
+            emit finished();
+            return;
+        }
+        if (timer->error().isEmpty()) {
+            m_voiceTimed = VoiceTimed::Done;
+        } else {
+            m_voiceTimed = VoiceTimed::Failed;
+            QFile::remove(voiceTimingJson());
+            qWarning().noquote() << "Song Maker: timing the words to the singing:" << timer->error();
+        }
+        QDir(QDir(m_work).filePath(QStringLiteral("timing"))).removeRecursively();
+        encode();
+    });
+    timer->start();
 }
 
 void MakeJob::encode()

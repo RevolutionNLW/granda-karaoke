@@ -7,6 +7,8 @@
 #include <QProcess>
 #include "maker/PartListener.h"
 #include "maker/SoundLevel.h"
+#include "maker/VoiceTimer.h"
+#include "maker/VoiceTiming.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -88,6 +90,8 @@ private slots:
     {
         qputenv("FKS_FAKE_ENGINE", "ok");
         qunsetenv("FKS_FAKE_PART_WORDS");
+        qunsetenv("FKS_FAKE_ALIGN");
+        qunsetenv("FKS_FAKE_ALIGN_SHIFT");
     }
     void engineSettingsAreChecked();
     void aSongIsMadeStageByStage();
@@ -100,6 +104,9 @@ private slots:
     void wordsMissedAreListenedForAgain();
     void theToolListensAgainToo();
     void aPartTheEngineIsStuckOnIsGivenUp();
+    void wordsAreTimedToTheSinging();
+    void wordTimerProblemsAreNotTheSongFailing();
+    void wordTimerCanBeStoppedAndGivenUp();
 
 private:
     QTemporaryDir m_dir;
@@ -350,6 +357,143 @@ void TestSongMakerEngine::aPartTheEngineIsStuckOnIsGivenUp()
     QCOMPARE(listener.partsTimedOut(), 2);
     QVERIFY(listener.heard().isEmpty());
     QVERIFY(!listener.error().isEmpty());  // said plainly, nothing changed
+}
+
+
+namespace {
+
+// An engine folder that can also time the words to the singing.
+QString makeAligningEngine(const QString& root)
+{
+    const QString folder = makeEngineFolder(root);
+    touch(QDir(folder).filePath(QStringLiteral("fks_align.py")));
+    QFile json(QDir(folder).filePath(QStringLiteral("engine.json")));
+    if (!json.open(QIODevice::WriteOnly))
+        qFatal("cannot write engine.json");
+    json.write(QStringLiteral(R"({"format":1,"python":"%1","separateScript":"fks_separate.py",
+        "whisperCli":"%1","whisperModel":"model.bin","vadModel":"vad.bin","torchHome":"torch",
+        "alignScript":"fks_align.py"})")
+                   .arg(QStringLiteral(FKS_FAKE_ENGINE)).toUtf8());
+    return folder;
+}
+
+} // namespace
+
+// With the engine's word timer, the typed words are timed to the singing
+// itself, as a stage of their own, before saving.
+void TestSongMakerEngine::wordsAreTimedToTheSinging()
+{
+    QTemporaryDir root;
+    const QString engine = makeAligningEngine(root.path());
+    QString why;
+    const auto setup = EngineSetup::load(engine, &why);
+    QVERIFY2(setup, qPrintable(why));
+    QVERIFY(setup->alignScript.endsWith(QStringLiteral("fks_align.py")));
+    QTemporaryDir work;
+    MakeJob job(*setup, m_song, work.filePath(QStringLiteral("job")));
+    const QList<LyricLine> typed = linesFromText(QStringLiteral("a little tune"));
+    job.setWordsToTime(typed);
+    const Run run = runJob(job);
+    QCOMPARE(run.stage, MakeJob::Stage::Done);
+    QCOMPARE(run.stages, (QStringList{QStringLiteral("Reading the music"),
+                                       QStringLiteral("Separating the voice from the music"),
+                                       QStringLiteral("Listening to the words"),
+                                       QStringLiteral("Timing the words to the singing"),
+                                       QStringLiteral("Saving the music without the voice"),
+                                       QStringLiteral("Finding the beat"), QStringLiteral("Finished")}));
+    for (int i = 1; i < run.progress.size(); ++i)
+        QVERIFY2(run.progress[i] >= run.progress[i - 1], "progress went backwards");
+    QCOMPARE(job.timedToVoice(), MakeJob::VoiceTimed::Done);
+    // Heard: 1000, 1200, 1600; the word timer: 1000, 1400, 1800.
+    QList<LyricLine> lines = typed;
+    alignLyrics(lines, heardWordsFromWhisperJson(readAll(job.heardJson())));
+    VoiceTimingReport report;
+    QString error;
+    QVERIFY2(timeFromVoiceFile(lines, job.voiceTimingJson(), job.durationMs(), &report, &error), qPrintable(error));
+    QCOMPARE(report.timed, QList<int>{0});
+    QCOMPARE(lines[0].words[1].startMs, 1400);
+    QCOMPARE(lines[0].words[2].startMs, 1800);
+    QVERIFY(!QDir(work.filePath(QStringLiteral("job/work/timing"))).exists());
+    // No words to time (the computer writes them): no stage.
+    QTemporaryDir work2;
+    MakeJob listening(*setup, m_song, work2.filePath(QStringLiteral("job")));
+    QVERIFY(!runJob(listening).stages.contains(QStringLiteral("Timing the words to the singing")));
+    QCOMPARE(listening.timedToVoice(), MakeJob::VoiceTimed::NotAvailable);
+    // The word timer named but missing: the engine is not set up.
+    QFile::remove(QDir(engine).filePath(QStringLiteral("fks_align.py")));
+    QVERIFY(!EngineSetup::load(engine, &why));
+    QVERIFY(why.contains(QStringLiteral("fks_align.py")));
+}
+
+// The word timer failing, or giving something that cannot be used, is not
+// the song failing: the words keep the timing heard.
+void TestSongMakerEngine::wordTimerProblemsAreNotTheSongFailing()
+{
+    QTemporaryDir root;
+    const auto setup = EngineSetup::load(makeAligningEngine(root.path()), nullptr);
+    QVERIFY(setup);
+    for (const QByteArray mode : {QByteArray("error"), QByteArray("missing")}) {
+        qputenv("FKS_FAKE_ALIGN", mode);
+        QTemporaryDir work;
+        MakeJob job(*setup, m_song, work.filePath(QStringLiteral("job")));
+        job.setWordsToTime(linesFromText(QStringLiteral("a little tune")));
+        QCOMPARE(runJob(job).stage, MakeJob::Stage::Done);
+        QCOMPARE(job.timedToVoice(), MakeJob::VoiceTimed::Failed);
+        QVERIFY(!QFile::exists(job.voiceTimingJson()));
+        QList<LyricLine> lines = linesFromText(QStringLiteral("a little tune"));
+        QString error;
+        QVERIFY(!timeFromVoiceFile(lines, job.voiceTimingJson(), job.durationMs(), nullptr, &error));
+        QVERIFY(error.isEmpty());
+    }
+}
+
+// The word timer on a song's kept voice (an MP3, converted first): stopped
+// at once when asked, and given up when it takes too long.
+void TestSongMakerEngine::wordTimerCanBeStoppedAndGivenUp()
+{
+    QTemporaryDir root;
+    const auto setup = EngineSetup::load(makeAligningEngine(root.path()), nullptr);
+    QVERIFY(setup);
+    const QList<LyricLine> lines = linesFromText(QStringLiteral("a little tune"));
+    {
+        QTemporaryDir work;
+        VoiceTimer timer(*setup, m_song, lines, 4000, work.path(), 26);
+        QSignalSpy finished(&timer, &VoiceTimer::finished);
+        timer.start();
+        QVERIFY(timer.isRunning());
+        QVERIFY(finished.wait(30000));
+        QVERIFY2(timer.error().isEmpty(), qPrintable(timer.error()));
+        QCOMPARE(timer.timing().lines.size(), 1);
+        QCOMPARE(timer.timing().lines[0][1].startMs, 1400 - 26);  // the MP3's delay taken off
+        QVERIFY(!QFile::exists(QDir(work.path()).filePath(QStringLiteral("voice.wav"))));
+    }
+    qputenv("FKS_FAKE_ALIGN", "hang");
+    {
+        QTemporaryDir work;
+        VoiceTimer timer(*setup, m_song, lines, 4000, work.path(), 26);
+        QSignalSpy finished(&timer, &VoiceTimer::finished);
+        connect(&timer, &VoiceTimer::changed, &timer, [&timer] {
+            if (timer.isRunning() && timer.progress() > 0.1)
+                timer.cancel();
+        });
+        QElapsedTimer clock;
+        clock.start();
+        timer.start();
+        QVERIFY(finished.wait(30000));
+        QVERIFY(timer.wasCancelled());
+        QVERIFY(timer.error().isEmpty());
+        QVERIFY(clock.elapsed() < 20000);
+    }
+    {
+        QTemporaryDir work;
+        VoiceTimer timer(*setup, m_song, lines, 4000, work.path());
+        timer.setDeadlineMs(1500);
+        QSignalSpy finished(&timer, &VoiceTimer::finished);
+        timer.start();
+        QVERIFY(finished.wait(30000));
+        QVERIFY(!timer.wasCancelled());
+        QVERIFY(timer.error().contains(QStringLiteral("too long")));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestSongMakerEngine)

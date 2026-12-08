@@ -14,14 +14,16 @@
 // the voice) and prints it: tempo, time signature, how sure, the grid.
 //
 //   fks-make-song --project <copy.fksproj> --voice <voice audio> --out <new.fksproj>
-//                 (--listen-again | --time-words hand|all)
+//                 (--listen-again | --time-words hand|all | --refine keep-hand|all)
 //
 // For checking the timing on a song already made, on a COPY of its project
 // (the copy is only read; the result is written to --out): --listen-again
 // times the project's words from what was heard as making it would, then
 // listens again to the parts it missed; --time-words times the words of the
-// lines placed by hand (or of all timed lines) from their starts. Prints
-// what was timed (line numbers and times only).
+// lines placed by hand (or of all timed lines) from their starts; --refine
+// times the words to the singing as "Refine Timing Automatically" does and
+// takes what it offers (keep-hand: as offered; all: the lines set by hand
+// too). Prints what was timed (line numbers and times only).
 #include "maker/AudioConvert.h"
 #include "maker/BeatTracker.h"
 #include "maker/KaraokeProject.h"
@@ -32,6 +34,8 @@
 #include "maker/ReviewFlags.h"
 #include "maker/SoundLevel.h"
 #include "maker/SongSaver.h"
+#include "maker/VoiceTimer.h"
+#include "maker/VoiceTiming.h"
 
 #include <QCommandLineParser>
 #include <QEventLoop>
@@ -80,6 +84,9 @@ int main(int argc, char** argv)
     parser.addOption({QStringLiteral("time-words"), QStringLiteral("time the words of lines placed by hand (hand) or of "
                                                                    "every timed line (all)"),
                       QStringLiteral("which")});
+    parser.addOption({QStringLiteral("refine"), QStringLiteral("time the words to the singing, as Refine Timing "
+                                                               "Automatically (keep-hand or all)"),
+                      QStringLiteral("which")});
     parser.process(app);
     if (parser.isSet(QStringLiteral("project"))) {
         QString error;
@@ -126,7 +133,41 @@ int main(int argc, char** argv)
                 timed += l.startMs >= 0 ? 1 : 0;
             out << timed << " of " << lines.size() << " line(s) timed" << Qt::endl;
         };
-        if (parser.isSet(QStringLiteral("listen-again"))) {
+        if (parser.isSet(QStringLiteral("refine"))) {
+            VoiceTimer timer(*setup, voice, project.lyrics.lines, project.lyrics.durationMs,
+                             scratch.filePath(QStringLiteral("timing")), late);
+            QEventLoop loop;
+            QObject::connect(&timer, &VoiceTimer::finished, &loop, &QEventLoop::quit);
+            QElapsedTimer clock;
+            clock.start();
+            timer.start();
+            if (timer.isRunning())
+                loop.exec();
+            if (!timer.error().isEmpty()) {
+                out << "could not time the words to the singing: " << timer.error() << Qt::endl;
+                return 1;
+            }
+            out << "timed to the singing in " << clock.elapsed() / 1000.0 << " s" << Qt::endl;
+            QList<RefinedLine> proposal = refinedTiming(project.lyrics, project.heard, timer.timing());
+            const bool all = parser.value(QStringLiteral("refine")) == QLatin1String("all");
+            const char* kinds[] = {"better", "same", "hand-set", "not sure"};
+            for (RefinedLine& r : proposal) {
+                if (all && r.kind == RefinedLine::Kind::HandSet)
+                    r.chosen = true;
+                out << "  line " << r.line + 1 << ": " << kinds[int(r.kind)] << (r.chosen ? " (taken)" : "")
+                    << ", now " << r.before.startMs / 1000.0 << " -> " << r.after.startMs / 1000.0
+                    << (r.moveMs < 0 ? QStringLiteral(" (had no time)") : QStringLiteral(", moves up to %1 ms").arg(r.moveMs))
+                    << Qt::endl;
+            }
+            const QStringList words = wordsOf(project.lyrics.lines);
+            int gaveWay = 0;
+            const int changed = applyRefinedTiming(project.lyrics.lines, proposal, &gaveWay);
+            if (wordsOf(project.lyrics.lines) != words) {
+                out << "the words changed: refused" << Qt::endl;
+                return 4;
+            }
+            out << changed << " line(s) changed; " << gaveWay << " gave way to lines kept as they were" << Qt::endl;
+        } else if (parser.isSet(QStringLiteral("listen-again"))) {
             QStringList text;
             for (const LyricLine& l : std::as_const(project.lyrics.lines))
                 text << l.text();
@@ -329,6 +370,17 @@ int main(int argc, char** argv)
         project.lyrics.lines = supplied;
         AlignmentReport report = alignLyrics(project.lyrics.lines, heard);
         tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
+        VoiceTimingReport voice;
+        QString voiceError;
+        const bool toVoice =
+            timeFromVoiceFile(project.lyrics.lines, job.voiceTimingJson(), project.lyrics.durationMs, &voice, &voiceError);
+        if (toVoice)
+            out << QStringLiteral("Timed to the singing: %1 line(s), %2 not sure; %3 of %4 word(s) also heard there; %5 to check")
+                       .arg(voice.timed.size()).arg(voice.notSure.size()).arg(voice.agreed).arg(voice.words).arg(voice.wordsToCheck)
+                << Qt::endl;
+        else
+            out << "Not timed to the singing" << (voiceError.isEmpty() ? QString() : QStringLiteral(": ") + voiceError)
+                << Qt::endl;
         if (wordsOf(project.lyrics.lines) != wordsOf(supplied)) {
             out << "Not saved: timing changed the words given (this must not happen)." << Qt::endl;
             return 4;
@@ -338,7 +390,8 @@ int main(int argc, char** argv)
             if (project.lyrics.lines[i].startMs < 0)
                 report.uncertainLines.append(i);
         }
-        project.transcriptionModel = QStringLiteral("typed by the user; timed with ") + QFileInfo(setup->whisperModel).fileName();
+        project.transcriptionModel = QStringLiteral("typed by the user; timed with ") + QFileInfo(setup->whisperModel).fileName()
+                                     + (toVoice ? QStringLiteral(" and to the singing") : QString());
         out << QStringLiteral("Timing: %1 of %2 typed words heard (%3 %), %4 line(s) to check by hand")
                    .arg(report.matched).arg(report.words).arg(report.coverage() * 100, 0, 'f', 0)
                    .arg(report.uncertainLines.size())
