@@ -49,7 +49,11 @@ qt_add_resources(fks_lyrics fks_branding PREFIX "/branding" BASE resources/brand
     FILES resources/branding/fks-logo-512.png)
 
 # Karaoke Song Maker: timed lyrics and their CD+G (Qt Gui for text).
+# GstMp3Startup is not Song Maker code: it sits here because fks_maker is the
+# lowest library that uses GStreamer, linked by fks_core and fks-make-song.
 add_library(fks_maker STATIC
+    src/GstMp3Startup.cpp
+    src/GstMp3Startup.h
     src/maker/AudioConvert.cpp
     src/maker/AudioConvert.h
     src/maker/BeatTracker.cpp

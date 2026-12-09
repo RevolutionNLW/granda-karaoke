@@ -2,6 +2,7 @@
 // MP3 + CD+G pairs, then checked the way Frankie's own program will meet
 // them: paired by the player, scanned into a library, lyrics decoded.
 // Synthetic audio and invented lyrics only.
+#include "GstMp3Startup.h"
 #include "KaraokePlayer.h"
 #include "LyricsView.h"
 #include <QPainter>
@@ -110,7 +111,11 @@ class TestSongMakerExport : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { gst_init(nullptr, nullptr); }
+    void initTestCase()
+    {
+        gst_init(nullptr, nullptr);
+        QVERIFY(gstmp3::serialiseDecoderStartup());  // as the program does
+    }
     void tagsAreReadBackByTheLibrary();
     void oldTagsAreReplaced();
     void fileNamesAreSafeEverywhere();

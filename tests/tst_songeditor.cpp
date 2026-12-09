@@ -1,6 +1,7 @@
 // The Song Maker's editor: changes made by hand to lines and words, the
 // preview player (seek, loop), the timeline and the editor window (undo,
 // autosave and recovery). Invented lyrics and synthetic audio only.
+#include "GstMp3Startup.h"
 #include "SongEditor.h"
 #include "SongPreview.h"
 #include "SongTimeline.h"
@@ -133,6 +134,7 @@ void drag(QWidget* w, const QPointF& from, const QPointF& to, Qt::KeyboardModifi
 void TestSongEditor::initTestCase()
 {
     gst_init(nullptr, nullptr);
+    QVERIFY(gstmp3::serialiseDecoderStartup());  // as the program does
     // A tone, written as the Song Maker writes its MP3s (with a Xing header).
     const QString tone = m_media.filePath(QStringLiteral("tone-plain.mp3"));
     QVERIFY(testmedia::writeMp3(tone, 6000));

@@ -1,5 +1,6 @@
 // The Song Maker's job runner with a stand-in engine (fks-fake-engine): the
 // stages, progress, results, failures and cancelling, without AI models.
+#include "GstMp3Startup.h"
 #include "TestMedia.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/BeatTracker.h"
@@ -118,6 +119,7 @@ private:
 void TestSongMakerEngine::initTestCase()
 {
     gst_init(nullptr, nullptr);
+    QVERIFY(gstmp3::serialiseDecoderStartup());  // as the program does
     m_song = m_dir.filePath(QStringLiteral("My Song.mp3"));
     QVERIFY(testmedia::writeMp3(m_song, 4000));
     m_engine = makeEngineFolder(m_dir.path());

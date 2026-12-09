@@ -38,6 +38,9 @@ add_dependencies(tst_songmakerengine fks-fake-engine)
 target_compile_definitions(tst_songmakerengine PRIVATE FKS_FAKE_ENGINE="$<TARGET_FILE:fks-fake-engine>"
                            FKS_MAKE_SONG="$<TARGET_FILE:fks-make-song>")
 add_dependencies(tst_songmakerengine fks-make-song)
+# MP3 decoders start one at a time (src/GstMp3Startup.h): stress and identity checks.
+fks_add_test(tst_mp3startup LIBS fks_maker)
+set_tests_properties(tst_mp3startup PROPERTIES TIMEOUT 300)
 fks_add_test(tst_songmakerdialog LIBS fks_core ENV "QT_QPA_PLATFORM=offscreen;FKS_MAKER_AUDIO_SINK=fakesink")
 fks_add_test(tst_songeditor LIBS fks_core fks_maker ENV "QT_QPA_PLATFORM=offscreen;FKS_MAKER_AUDIO_SINK=fakesink")
 add_dependencies(tst_songmakerdialog fks-fake-engine)
