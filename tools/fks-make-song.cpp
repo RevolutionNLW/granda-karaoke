@@ -75,7 +75,8 @@ int main(int argc, char** argv)
     parser.addHelpOption();
     parser.addOption({QStringLiteral("beats"), QStringLiteral("only find the beat of the music file")});
     parser.addOption({QStringLiteral("music-way"),
-                      QStringLiteral("how the music without the voice is made: difference (default) or stems"),
+                      QStringLiteral("how the music without the voice is made: ensemble (the default when the "
+                                     "engine has the RoFormer weights), difference (the default otherwise) or stems"),
                       QStringLiteral("way")});
     parser.addOption({QStringLiteral("project"), QStringLiteral("a copy of a song's project (only read)"),
                       QStringLiteral("file")});
@@ -349,13 +350,17 @@ int main(int argc, char** argv)
     MakeJob job(*setup, music, work);
     if (!supplied.isEmpty())
         job.setWordsToTime(supplied);
-    const QString way = parser.value(QStringLiteral("music-way"));
-    if (!way.isEmpty() && way != QLatin1String("difference") && way != QLatin1String("stems")
+    // As the Song Maker window: the cleanest way when the engine can.
+    const QString way = parser.isSet(QStringLiteral("music-way"))
+        ? parser.value(QStringLiteral("music-way"))
+        : setup->roformerModel.isEmpty() ? QStringLiteral("difference") : QStringLiteral("ensemble");
+    if (way != QLatin1String("difference") && way != QLatin1String("stems")
         && way != QLatin1String("ensemble")) {
         out << "--music-way is difference, stems or ensemble" << Qt::endl;
         return 1;
     }
-    job.setInstrumentalMethod(way.isEmpty() ? QStringLiteral("difference") : way);
+    job.setInstrumentalMethod(way);
+    out << "Music without the voice: " << way << Qt::endl;
     QElapsedTimer clock;
     clock.start();
     QString lastStage;

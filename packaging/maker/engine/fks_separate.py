@@ -117,12 +117,19 @@ def main():
         return 4
     sources = sources * std + mean
     vocal_index = model.sources.index("vocals")
-    vocals = sources[vocal_index].cpu().numpy().T
+    # A copy: a view would keep all four stems in memory while RoFormer runs.
+    vocals = sources[vocal_index].cpu().numpy().T.copy()
     if args.instrumental == "stems":
         others = [i for i in range(len(model.sources)) if i != vocal_index]
         instrumental = sum(sources[i] for i in others).cpu().numpy().T[: len(mix)]
     elif args.instrumental == "ensemble":
         del sources, model
+        import gc
+        gc.collect()
+        if device == "mps":
+            torch.mps.empty_cache()
+        elif device == "cuda":
+            torch.cuda.empty_cache()
         try:
             import os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

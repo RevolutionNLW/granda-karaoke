@@ -109,4 +109,6 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME test_fks_align
              COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_SOURCE_DIR}/tools/maker-timing/test_fks_align.py)
+    add_test(NAME test_fks_roformer
+             COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_SOURCE_DIR}/tools/maker-timing/test_fks_roformer.py)
 endif()

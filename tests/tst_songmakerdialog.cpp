@@ -339,6 +339,24 @@ void TestSongMakerDialog::theOpeningCanBeTurnedOffAndOnAgain()
     QVERIFY(folder.exists(QStringLiteral("Test Band - Opening.instrumental.mp3")));
     QVERIFY2(lyrics::loadFor(mp3, &modern, &why), qPrintable(why));
     QCOMPARE(modern.introMs, lyrics::kFksIntroMs);
+
+    // The window closed (destroyed) while the opening is being made: the
+    // work stops, nothing is saved later, and no part-made file is left.
+    QVERIFY(m_dialog->editSong(projectPath));
+    m_dialog->openingChoice()->click();  // off, and saved
+    CLICK_SAVE(m_dialog);
+    QVERIFY(m_dialog->editSong(projectPath));
+    m_dialog->openingChoice()->click();  // on again, then Save...
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QVERIFY(m_dialog->makingOpening());
+    const QString work = m_dialog->workFolder();
+    m_dialog.reset();  // ...and the window gone
+    QTest::qWait(3000);
+    QCoreApplication::processEvents();
+    QVERIFY(loadProject(projectPath, &project, nullptr));
+    QVERIFY(!project.fksIntro);
+    QVERIFY(!folder.exists(QStringLiteral("Test Band - Opening.instrumental.mp3")));
+    QVERIFY(QDir(work).entryList({QStringLiteral("opening-*")}, QDir::Files).isEmpty());
 }
 
 void TestSongMakerDialog::wordsWrittenByListening()
