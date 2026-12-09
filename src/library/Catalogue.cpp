@@ -729,8 +729,31 @@ bool Catalogue::ensureCurrentTables(QString* error)
     while (columns.next())
         hasOriginalKey = hasOriginalKey || columns.value(1).toString() == QLatin1String("manual_original_key");
     columns.finish();
-    return hasOriginalKey
-        || execute(QStringLiteral("ALTER TABLE songs ADD COLUMN manual_original_key INTEGER"), error);
+    if (!hasOriginalKey
+        && !execute(QStringLiteral("ALTER TABLE songs ADD COLUMN manual_original_key INTEGER"), error))
+        return false;
+    // Several music folders in the library at once (v0.2): no longer only
+    // one "active" folder, and each may have a name. An older program reads
+    // such a catalogue as before (it shows every folder's songs; choosing a
+    // folder there makes it the only one again).
+    if (!execute(QStringLiteral("DROP INDEX IF EXISTS idx_library_roots_one_active"), error))
+        return false;
+    QSqlQuery rootColumns(m_database);
+    if (!rootColumns.exec(QStringLiteral("PRAGMA table_info(library_roots)"))) {
+        setError(sqlError(rootColumns, QStringLiteral("Could not inspect library roots")), error);
+        return false;
+    }
+    bool hasName = false;
+    bool hasRemoved = false;
+    while (rootColumns.next()) {
+        hasName = hasName || rootColumns.value(1).toString() == QLatin1String("name");
+        hasRemoved = hasRemoved || rootColumns.value(1).toString() == QLatin1String("removed");
+    }
+    rootColumns.finish();
+    return (hasName || execute(QStringLiteral("ALTER TABLE library_roots ADD COLUMN name TEXT"), error))
+        && (hasRemoved
+            || execute(QStringLiteral("ALTER TABLE library_roots ADD COLUMN removed INTEGER NOT NULL DEFAULT 0"),
+                       error));
 }
 
 bool Catalogue::backupBeforeV5Migration(int currentVersion, bool existedNonEmpty,
@@ -790,6 +813,7 @@ bool Catalogue::ensureSchema(QString* error)
         return false;
     }
     const int currentVersion = query.value(0).toInt();
+    query.finish();  // an open read would lock the schema changes below
     if (currentVersion == SchemaVersion)
         return ensureCurrentTables(error);
 
@@ -828,7 +852,6 @@ bool Catalogue::ensureSchema(QString* error)
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_files_content ON files(content_sha256) WHERE content_sha256 IS NOT NULL"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_files_kind_size ON files(kind, size)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_sources_graphics_file ON sources(graphics_file_id)"),
-        QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_library_roots_one_active ON library_roots(active) WHERE active=1"),
         QStringLiteral("PRAGMA user_version=5")
     };
     if (currentVersion == 1
@@ -1053,7 +1076,7 @@ bool Catalogue::setActiveRoot(qint64 rootId, QString* error)
         return false;
     }
     QSqlQuery set(m_database);
-    set.prepare(QStringLiteral("UPDATE library_roots SET active=1 WHERE id=?"));
+    set.prepare(QStringLiteral("UPDATE library_roots SET active=1, removed=0 WHERE id=?"));
     set.addBindValue(rootId);
     if (!set.exec() || !m_database.commit()) {
         m_database.rollback();
@@ -1063,34 +1086,137 @@ bool Catalogue::setActiveRoot(qint64 rootId, QString* error)
     return true;
 }
 
+QString CatalogueRoot::displayName() const
+{
+    if (!name.trimmed().isEmpty())
+        return name.trimmed();
+    const QString own = QFileInfo(QDir::cleanPath(path)).fileName();
+    return own.isEmpty() ? QDir::toNativeSeparators(path) : own;  // a whole drive: its path
+}
+
+namespace {
+
+QList<CatalogueRoot> readRoots(QSqlQuery& query)
+{
+    QList<CatalogueRoot> result;
+    while (query.next()) {
+        CatalogueRoot root;
+        root.id = query.value(0).toLongLong();
+        root.path = query.value(1).toString();
+        root.online = query.value(2).toBool();
+        root.active = query.value(3).toBool();
+        root.lastScanCompleted = query.value(4).toLongLong();
+        root.name = query.value(5).toString();
+        root.removed = query.value(6).toBool();
+        result.append(root);
+    }
+    return result;
+}
+
+const char* const kRootColumns = "SELECT id,path,online,active,last_scan_completed,name,removed FROM library_roots ";
+
+} // namespace
+
 CatalogueRoot Catalogue::activeRoot(QString* error) const
 {
-    QSqlQuery query(m_database);
-    if (!query.exec(QStringLiteral(
-            "SELECT id,path,online,active,last_scan_completed FROM library_roots WHERE active=1 LIMIT 1"))) {
-        setError(sqlError(query, QStringLiteral("Could not read active library root")), error);
-        return {};
-    }
-    if (!query.next())
-        return {};
-    return {query.value(0).toLongLong(), query.value(1).toString(),
-            query.value(2).toBool(), query.value(3).toBool(), query.value(4).toLongLong()};
+    const QList<CatalogueRoot> included = includedRoots(error);
+    return included.isEmpty() ? CatalogueRoot{} : included.first();
 }
 
 QList<CatalogueRoot> Catalogue::roots(QString* error) const
 {
-    QList<CatalogueRoot> result;
     QSqlQuery query(m_database);
-    if (!query.exec(QStringLiteral(
-            "SELECT id, path, online, active, last_scan_completed FROM library_roots ORDER BY id"))) {
+    if (!query.exec(QLatin1String(kRootColumns) + QStringLiteral("ORDER BY id"))) {
         setError(sqlError(query, QStringLiteral("Could not list roots")), error);
-        return result;
+        return {};
     }
-    while (query.next())
-        result.append({query.value(0).toLongLong(), query.value(1).toString(),
-                       query.value(2).toBool(), query.value(3).toBool(),
-                       query.value(4).toLongLong()});
-    return result;
+    return readRoots(query);
+}
+
+QList<CatalogueRoot> Catalogue::includedRoots(QString* error) const
+{
+    QSqlQuery query(m_database);
+    if (!query.exec(QLatin1String(kRootColumns) + QStringLiteral("WHERE active=1 ORDER BY id"))) {
+        setError(sqlError(query, QStringLiteral("Could not read the music folders")), error);
+        return {};
+    }
+    return readRoots(query);
+}
+
+bool Catalogue::setRootIncluded(qint64 rootId, bool included, QString* error)
+{
+    if (!isOpen()) {
+        setError(QStringLiteral("Catalogue is not open"), error);
+        return false;
+    }
+    QSqlQuery set(m_database);
+    set.prepare(QStringLiteral("UPDATE library_roots SET active=?, removed=? WHERE id=?"));
+    set.addBindValue(included ? 1 : 0);
+    set.addBindValue(included ? 0 : 1);
+    set.addBindValue(rootId);
+    if (!set.exec() || set.numRowsAffected() != 1) {
+        setError(set.lastError().isValid() ? sqlError(set, QStringLiteral("Could not change the music folders"))
+                                           : QStringLiteral("Library root was not found"),
+                 error);
+        return false;
+    }
+    return true;
+}
+
+bool Catalogue::setRootName(qint64 rootId, const QString& name, QString* error)
+{
+    if (!isOpen()) {
+        setError(QStringLiteral("Catalogue is not open"), error);
+        return false;
+    }
+    QSqlQuery set(m_database);
+    set.prepare(QStringLiteral("UPDATE library_roots SET name=? WHERE id=?"));
+    set.addBindValue(name.trimmed().isEmpty() ? QVariant() : QVariant(name.trimmed().left(80)));
+    set.addBindValue(rootId);
+    if (!set.exec() || set.numRowsAffected() != 1) {
+        setError(set.lastError().isValid() ? sqlError(set, QStringLiteral("Could not name the music folder"))
+                                           : QStringLiteral("Library root was not found"),
+                 error);
+        return false;
+    }
+    return true;
+}
+
+bool Catalogue::markRootOffline(qint64 rootId, QString* error)
+{
+    if (!isOpen()) {
+        setError(QStringLiteral("Catalogue is not open"), error);
+        return false;
+    }
+    QString beginError;
+    if (!writepriority::beginWrite(m_database, &beginError)) {
+        setError(QStringLiteral("Could not mark a music folder as not connected: %1").arg(beginError), error);
+        return false;
+    }
+    const QStringList statements = {
+        QStringLiteral("UPDATE library_roots SET online=0 WHERE id=:root"),
+        QStringLiteral("UPDATE sources SET playable=0, unplayable_reason='root_offline' WHERE root_id=:root "
+                       "AND (playable=1 OR unplayable_reason='root_offline')"),
+        QStringLiteral("UPDATE songs SET playable=EXISTS(SELECT 1 FROM sources WHERE song_id=songs.id AND playable=1) "
+                       "WHERE EXISTS(SELECT 1 FROM sources WHERE song_id=songs.id AND root_id=:root)")};
+    for (const QString& statement : statements) {
+        QSqlQuery query(m_database);
+        query.prepare(statement);
+        query.bindValue(QStringLiteral(":root"), rootId);
+        if (!query.exec()) {
+            m_database.rollback();
+            setError(sqlError(query, QStringLiteral("Could not mark a music folder as not connected")), error);
+            return false;
+        }
+    }
+    if (!m_database.commit()) {
+        m_database.rollback();
+        setError(QStringLiteral("Could not mark a music folder as not connected: %1")
+                     .arg(m_database.lastError().text()),
+                 error);
+        return false;
+    }
+    return true;
 }
 
 QList<CatalogueSearchRow> Catalogue::search(const QString& text, int limit,
@@ -1324,7 +1450,9 @@ PlaybackPaths Catalogue::playbackPathsForImpl(qint64 songId, bool activeOnly,
         sql += QStringLiteral(
             " AND r.active=1 AND (s.playable=1 OR s.unplayable_reason='root_offline')");
     } else {
-        sql += QStringLiteral(" AND so.playable=1 AND s.playable=1");
+        // A folder marked not connected may be back before it is checked
+        // again: its files are used when they are there (callers check).
+        sql += QStringLiteral(" AND (s.playable=1 OR s.unplayable_reason='root_offline')");
     }
     sql += QStringLiteral(" ORDER BY CASE WHEN s.id=so.best_source_id THEN 0 ELSE 1 END,s.id LIMIT 1");
     query.prepare(sql);
@@ -1505,25 +1633,62 @@ bool Catalogue::rebuildPlayProjection(const QList<PlayHistoryEntry>& history,
         setError(sqlError(clear, QStringLiteral("Could not reset play statistics")), error);
         return false;
     }
-    QSqlQuery find(m_database);
-    find.prepare(QStringLiteral(
+    // The song at the place it was played (its folder, path and sizes); else,
+    // for a folder since replaced (a drive under another letter), the one
+    // song at that path in the library's folders. Anything else is left to
+    // the song identity check.
+    const QString lookupSql = QStringLiteral(
         "SELECT DISTINCT so.id FROM files m INDEXED BY idx_files_kind_size "
         "JOIN sources s ON s.mp3_file_id=m.id AND s.kind='loose_cdg' "
+        "JOIN library_roots r ON r.id=s.root_id "
         "JOIN songs so ON so.id=s.song_id JOIN files g ON g.id=s.graphics_file_id "
-        "WHERE m.kind='mp3' AND m.size=? AND m.rel_path=? AND g.size=? AND m.present=1 AND g.present=1"));
-    for (const PlayHistoryEntry& entry : history) {
-        find.addBindValue(entry.mp3Size);
-        find.addBindValue(entry.mp3RelPath);
-        find.addBindValue(entry.cdgSize);
-        if (!find.exec()) {
-            m_database.rollback();
-            setError(sqlError(find, QStringLiteral("Could not look up play history")), error);
+        "WHERE m.kind='mp3' AND m.size=? AND m.rel_path=? AND g.size=? AND m.present=1 AND g.present=1 AND %1");
+    QSqlQuery find(m_database);
+    find.prepare(lookupSql.arg(QStringLiteral("r.path=?")));
+    QSqlQuery moved(m_database);
+    moved.prepare(lookupSql.arg(QStringLiteral("r.active=1")));
+    QString lookupFailure;
+    const auto lookUp = [&](QSqlQuery& query, const PlayHistoryEntry& entry, const QString* root,
+                            QList<qint64>* songs) {
+        query.addBindValue(entry.mp3Size);
+        query.addBindValue(entry.mp3RelPath);
+        query.addBindValue(entry.cdgSize);
+        if (root)
+            query.addBindValue(*root);
+        if (!query.exec()) {
+            lookupFailure = sqlError(query, QStringLiteral("Could not look up play history"));
             return false;
         }
+        while (query.next())
+            songs->append(query.value(0).toLongLong());
+        query.finish();
+        return true;
+    };
+    QSet<QString> stayPaths;  // folders whose songs never take another folder's plays
+    for (const CatalogueRoot& root : roots()) {
+        if (root.active || root.removed)
+            stayPaths.insert(root.path);
+    }
+    for (const PlayHistoryEntry& entry : history) {
+        const QString root = entry.rootPath.isEmpty() ? QString() : canonicalPath(entry.rootPath);
         QList<qint64> songs;
-        while (find.next())
-            songs.append(find.value(0).toLongLong());
-        find.finish();
+        bool ok = true;
+        if (stayPaths.contains(root)) {
+            ok = lookUp(find, entry, &root, &songs);
+        } else {
+            // A folder since replaced (perhaps still there, unused): the
+            // song now shown, when only one matches; else where it was.
+            ok = lookUp(moved, entry, nullptr, &songs);
+            if (songs.size() > 1)
+                songs.clear();  // the same name in two folders: not this way
+            if (ok && songs.isEmpty() && !root.isEmpty())
+                ok = lookUp(find, entry, &root, &songs);
+        }
+        if (!ok) {
+            m_database.rollback();
+            setError(lookupFailure, error);
+            return false;
+        }
         if (songs.isEmpty() && unmatched)
             unmatched->append(entry);
         for (const qint64 songId : std::as_const(songs)) {
@@ -1938,16 +2103,24 @@ QList<MetadataOverride> Catalogue::movedCopiesOf(qint64 songId,
 {
     QList<MetadataOverride> copies;
     QString lookupError;
-    const QString activePath = activeRoot(&lookupError).path;
+    // Values that may have followed a song: from a folder neither in the
+    // library nor taken out of it by the user (a drive under another letter).
+    QSet<QString> includedPaths;
+    QSet<QString> stayPaths;
+    for (const CatalogueRoot& root : roots(&lookupError)) {
+        if (root.active)
+            includedPaths.insert(canonicalPath(root.path));
+        if (root.active || root.removed)
+            stayPaths.insert(canonicalPath(root.path));
+    }
     if (!lookupError.isEmpty()) {
         setError(lookupError, error);
         return {};
     }
-    if (activePath.isEmpty() || songId <= 0)
+    if (includedPaths.isEmpty() || songId <= 0)
         return copies;
-    const QString activeRootPath = canonicalPath(activePath);
     for (const MetadataOverride& value : stored) {
-        if (!value.hasValues() || canonicalPath(value.rootPath) == activeRootPath)
+        if (!value.hasValues() || stayPaths.contains(canonicalPath(value.rootPath)))
             continue;
         const qint64 song = movedActiveSongFor(value, &lookupError);
         if (!lookupError.isEmpty()) {
@@ -1992,14 +2165,22 @@ bool Catalogue::applyManualOverrides(const QList<MetadataOverride>& overrides,
         return fail(sqlError(clear, QStringLiteral("Could not reset manual metadata")));
 
     QString lookupError;
-    const QString activePath = activeRoot(&lookupError).path;
+    QSet<QString> includedPaths;
+    QSet<QString> stayPaths;  // in the library, or taken out by the user
+    for (const CatalogueRoot& root : roots(&lookupError)) {
+        if (root.active)
+            includedPaths.insert(canonicalPath(root.path));
+        if (root.active || root.removed)
+            stayPaths.insert(canonicalPath(root.path));
+    }
     if (!lookupError.isEmpty())
         return fail(lookupError);
-    const QString activeRootPath = activePath.isEmpty() ? QString() : canonicalPath(activePath);
 
     // Where each value belongs: the song at its own path, and (for a value
-    // saved in another folder than the active one) the same song in the
-    // active folder, where Frankie sees it.
+    // saved in a folder replaced by another, such as the same drive under
+    // another letter) the same song in the library's folders, where Frankie
+    // sees it (only when exactly one matches). A folder the user took out
+    // keeps its values: they come back with it.
     struct Entry {
         const MetadataOverride* value = nullptr;
         qint64 ownSong = 0;
@@ -2015,8 +2196,8 @@ bool Catalogue::applyManualOverrides(const QList<MetadataOverride>& overrides,
         Entry entry;
         entry.value = &value;
         entry.ownSong = findSongByMp3Path(value.rootPath, value.mp3RelPath, &lookupError);
-        if (lookupError.isEmpty() && !activeRootPath.isEmpty()
-            && canonicalPath(value.rootPath) != activeRootPath) {
+        if (lookupError.isEmpty() && !includedPaths.isEmpty()
+            && !stayPaths.contains(canonicalPath(value.rootPath))) {
             const qint64 song = movedActiveSongFor(value, &lookupError);
             if (song != 0 && song != entry.ownSong && lookupError.isEmpty()) {
                 const auto target = metadataOverrideSnapshot(song, &lookupError);

@@ -1961,43 +1961,55 @@ void LibraryScanner::analyseSongKeys(std::shared_ptr<SongKeyEngine> engine)
         return;
     }
     QSqlDatabase database = catalogue.database();
-    const CatalogueRoot root = catalogue.activeRoot(&error);
-    if (root.id == 0 || !QFileInfo(root.path).isDir()) {
-        finish(root.id == 0 ? QStringLiteral("done") : QStringLiteral("offline"),
+    // The library's folders in turn (the oldest first): the first one that
+    // is connected and still has songs to analyse.
+    const QList<CatalogueRoot> folders = catalogue.includedRoots(&error);
+    bool anyConnected = false;
+    CatalogueRoot root;
+    struct Target { qint64 id; QString relPath; QByteArray digest; };
+    QList<Target> list;
+    for (const CatalogueRoot& folder : folders) {
+        if (!QFileInfo(folder.path).isDir())
+            continue;
+        anyConnected = true;
+        // The next MP3s without a current result: most-sung songs first, then
+        // folder by folder (kind to a spinning drive).
+        QStringList skipped;
+        for (const qint64 id : std::as_const(m_keySkip))
+            skipped.append(QString::number(id));
+        QSqlQuery targets(database);
+        targets.prepare(QStringLiteral(
+            "SELECT m.id,m.rel_path,m.content_sha256,max(COALESCE(p.play_count,0)) AS plays "
+            "FROM sources s JOIN files m ON m.id=s.mp3_file_id "
+            "LEFT JOIN song_plays p ON p.song_id=s.song_id "
+            "WHERE s.root_id=? AND s.kind='loose_cdg' AND s.playable=1 AND m.present=1 "
+            "AND (m.content_sha256 IS NULL OR NOT EXISTS(SELECT 1 FROM enrich.song_keys k "
+            "WHERE k.mp3_audio_sha256=m.content_sha256 AND k.version>=?))%1 "
+            "GROUP BY m.id ORDER BY plays DESC,m.rel_dir,m.id LIMIT 40")
+            .arg(skipped.isEmpty() ? QString()
+                                   : QStringLiteral(" AND m.id NOT IN (%1)").arg(skipped.join(QLatin1Char(',')))));
+        targets.addBindValue(folder.id);
+        targets.addBindValue(kSongKeyAnalysisVersion);
+        if (!targets.exec()) {
+            detail = queryError(targets, QStringLiteral("could not list songs"));
+            qWarning().noquote() << "Song keys:" << detail;
+            finish(QStringLiteral("unavailable"), std::nullopt);
+            return;
+        }
+        while (targets.next())
+            list.append({targets.value(0).toLongLong(), targets.value(1).toString(), targets.value(2).toByteArray()});
+        targets.finish();
+        if (!list.isEmpty()) {
+            root = folder;
+            break;
+        }
+    }
+    if (root.id == 0) {
+        // Nothing left in any connected folder (or none is connected).
+        finish(anyConnected || folders.isEmpty() ? QStringLiteral("done") : QStringLiteral("offline"),
                Catalogue::songKeySummaryOn(database, &error));
         return;
     }
-
-    // The next MP3s without a current result: most-sung songs first, then
-    // folder by folder (kind to a spinning drive).
-    QStringList skipped;
-    for (const qint64 id : std::as_const(m_keySkip))
-        skipped.append(QString::number(id));
-    QSqlQuery targets(database);
-    targets.prepare(QStringLiteral(
-        "SELECT m.id,m.rel_path,m.content_sha256,max(COALESCE(p.play_count,0)) AS plays "
-        "FROM sources s JOIN files m ON m.id=s.mp3_file_id "
-        "LEFT JOIN song_plays p ON p.song_id=s.song_id "
-        "WHERE s.root_id=? AND s.kind='loose_cdg' AND s.playable=1 AND m.present=1 "
-        "AND (m.content_sha256 IS NULL OR NOT EXISTS(SELECT 1 FROM enrich.song_keys k "
-        "WHERE k.mp3_audio_sha256=m.content_sha256 AND k.version>=?))%1 "
-        "GROUP BY m.id ORDER BY plays DESC,m.rel_dir,m.id LIMIT 40")
-        .arg(skipped.isEmpty() ? QString()
-                               : QStringLiteral(" AND m.id NOT IN (%1)").arg(skipped.join(QLatin1Char(',')))));
-    targets.addBindValue(root.id);
-    targets.addBindValue(kSongKeyAnalysisVersion);
-    if (!targets.exec()) {
-        detail = queryError(targets, QStringLiteral("could not list songs"));
-        qWarning().noquote() << "Song keys:" << detail;
-        finish(QStringLiteral("unavailable"), std::nullopt);
-        return;
-    }
-    struct Target { qint64 id; QString relPath; QByteArray digest; };
-    QList<Target> list;
-    while (targets.next())
-        list.append({targets.value(0).toLongLong(), targets.value(1).toString(), targets.value(2).toByteArray()});
-    targets.finish();
-
     // Each result is written on its own (no transaction is ever held across
     // a decode), so other connections are never kept waiting.
     const auto store = [&](const QByteArray& digest, const QString& status, int keyIndex,

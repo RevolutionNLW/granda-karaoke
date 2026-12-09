@@ -174,14 +174,16 @@ int main(int argc, char* argv[])
         AppPreferences& settings = libraryController.hasPreferences() ? storedPreferences : preferences;
         theme::setScalePercent(settings.number(pref::ScalePercent, 100));
         {
-            const CatalogueRoot root = libraryController.activeRoot();
             qCInfo(lcApp).noquote() << "Catalogue:" << cataloguePath
                                     << (libraryController.isAvailable() ? QString() : QStringLiteral("(unavailable)"));
-            qCInfo(lcApp).noquote() << "Music folder:"
-                                    << (root.path.isEmpty() ? QStringLiteral("(none chosen)") : root.path)
-                                    << (root.path.isEmpty() ? QString()
-                                        : libraryController.isRootConnected() ? QStringLiteral("(connected)")
-                                                                              : QStringLiteral("(not connected)"));
+            const QList<CatalogueRoot> folders = libraryController.musicFolders();
+            if (folders.isEmpty())
+                qCInfo(lcApp).noquote() << "Music folder: (none chosen)";
+            for (const CatalogueRoot& root : folders) {
+                qCInfo(lcApp).noquote() << "Music folder:" << root.path
+                                        << (LibraryController::isFolderConnected(root) ? QStringLiteral("(connected)")
+                                                                                       : QStringLiteral("(not connected)"));
+            }
             const QString output = settings.text(pref::AudioOutput);
             qCInfo(lcApp).noquote() << "Sound output:"
                                     << (output.isEmpty() ? QStringLiteral("system default") : output)

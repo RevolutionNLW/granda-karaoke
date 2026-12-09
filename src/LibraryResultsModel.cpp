@@ -61,13 +61,18 @@ QVariant LibraryResultsModel::data(const QModelIndex& index, int role) const
         case ArtistColumn: return row.displayArtist;
         case LabelColumn: return row.label;
         case KeyColumn: return songKey(row.songId);
-        case DiscColumn: return compactDiscId(row);
+        case DiscColumn:
+            // A song on a music drive that is not plugged in.
+            return row.playable ? compactDiscId(row) : QStringLiteral("Not connected");
         case PlaysColumn: {
             const int plays = playCount(row.songId);
             return plays > 0 ? QVariant(plays) : QVariant(QString());
         }
         default: return row.displayTitle;
         }
+    case Qt::ToolTipRole:
+        return row.playable ? QVariant()
+                            : QVariant(QStringLiteral("This song's music drive is not connected"));
     case LabelRole:
         return row.label;
     case DiscIdRole:

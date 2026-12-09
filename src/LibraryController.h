@@ -4,6 +4,7 @@
 #include "library/MetadataOverrideStore.h"
 
 #include <QObject>
+#include <QHash>
 #include <QPointer>
 #include <QSet>
 #include <QThread>
@@ -45,9 +46,28 @@ public:
     // could not be used this session.
     QString enrichmentCachePath() const;
     QString openError() const { return m_openError; }
+    // The library may hold several music folders (a music drive and a folder
+    // of new songs on this computer, say), searched and played together.
+    // True when at least one folder is in the library.
     bool hasActiveRoot() const;
+    // The first (oldest) folder in the library.
     CatalogueRoot activeRoot() const;
+    // True when at least one of the library's folders can be reached.
     bool isRootConnected() const;
+    // The library's folders, oldest first.
+    QList<CatalogueRoot> musicFolders() const;
+    static bool isFolderConnected(const CatalogueRoot& folder);
+    // Whether the folder holding this song can be reached now.
+    bool songFolderConnected(qint64 songId) const;
+    // Adds a folder beside the others (nothing in any folder is changed) and
+    // checks it. A folder inside or around one already there is refused.
+    bool addMusicFolder(const QString& path, QString* error = nullptr);
+    // Takes a folder out of the library. Its files are not touched, and what
+    // was learned about its songs is kept, so adding it again is quick.
+    bool removeMusicFolder(qint64 rootId, QString* error = nullptr);
+    bool renameMusicFolder(qint64 rootId, const QString& name, QString* error = nullptr);
+    // Checks one folder again (when it is connected).
+    void rescanFolder(qint64 rootId);
     bool isScanning() const { return m_scanning; }
     bool scannerPaused() const;
     // Closing: asks the background scanner to stop, takes no new work, and
@@ -77,7 +97,8 @@ public:
     bool setPreferences(const QList<QPair<QString, QString>>& values);
     QString databasePath() const;
     QString userStatePath() const;
-    // When the active music folder was last fully scanned (0 if never).
+    // When every music folder had last been fully checked: the oldest of
+    // their last checks (0 if one never has been).
     qint64 lastScanCompletedMs() const;
     // Title-screen text as a JSON file (for moving it between computers).
     // Refused while the library is being scanned, and for files inside a
@@ -120,8 +141,12 @@ public:
         m_protectedStoragePaths = std::move(paths);
     }
 
+    // Makes this the only music folder (the first folder chosen).
     bool chooseRoot(const QString& path, QString* error = nullptr);
     void startConfiguredScan();
+    // Looks at each folder: one connected since the last look is checked
+    // again; one gone (an unplugged drive) has its songs shown as not
+    // available, keeping them, their settings and playlists.
     void recheckRoot();
     void requestRefreshScan();
     void requestMetadataReprocess();
@@ -273,7 +298,8 @@ private:
     void invalidateBrowseCache();
     void startReviewSummary();
     void finishReviewSummary(const std::optional<ReviewSummary>& summary, quint64 generation);
-    void startScan(const QString& rootPath);
+    // replace: this folder only (the others' turns are dropped).
+    void startScan(const QString& rootPath, bool replace = false);
     void startPendingWork();
     // Why the key timer runs (the longest wait asked for wins).
     enum class KeyWait { Start, Rest, AfterSong, Retry };
@@ -309,7 +335,7 @@ private:
     bool m_scanning = false;
     bool m_ready = false;  // The current scan has made its songs searchable.
     QString m_scanningRoot;
-    QString m_pendingRoot;
+    QStringList m_pendingRoots;  // folders waiting to be checked, in turn
     bool m_reprocessing = false;
     bool m_titleScreenOcrAvailable = false;
     bool m_pendingReprocess = false;
@@ -317,7 +343,7 @@ private:
     QString m_phase;
     qint64 m_done = 0;
     qint64 m_total = -1;
-    bool m_rootWasConnected = false;
+    QHash<qint64, bool> m_rootWasConnected;  // by folder, at the last look
     mutable qint64 m_songCount = -1;  // -1: not known (see statusText)
     std::optional<ReviewSummary> m_reviewSummary;
     quint64 m_summaryGeneration = 0;

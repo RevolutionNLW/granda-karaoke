@@ -61,6 +61,10 @@ public:
         const QString& keys, const QString& fromAction, const QString& toAction)>;
     // Asked before every song's Key/Tempo is forgotten (tests replace it).
     using ForgetConfirmation = std::function<bool()>;
+    // Asked before a music folder is taken out of the library (tests replace it).
+    using RemoveFolderConfirmation = std::function<bool(const QString& folderName)>;
+    // Chooses a folder to add (tests replace the file dialog).
+    using FolderChooser = std::function<QString(QWidget* parent)>;
 
     explicit SettingsDialog(Context context, QWidget* parent = nullptr);
 
@@ -75,6 +79,11 @@ public:
     bool assignShortcut(const QString& id, const QKeySequence& keys, QString* message = nullptr);
     void setReassignConfirmation(ReassignConfirmation confirm) { m_reassign = std::move(confirm); }
     void setForgetConfirmation(ForgetConfirmation confirm) { m_forget = std::move(confirm); }
+    void setRemoveFolderConfirmation(RemoveFolderConfirmation confirm) { m_removeFolder = std::move(confirm); }
+    void setFolderChooser(FolderChooser chooser) { m_folderChooser = std::move(chooser); }
+    // The Library page's list of music folders (one "musicFolder" frame each).
+    QWidget* musicFolderList();
+    QLabel* musicFolderMessage() const { return m_folderMessage; }
 
     // (Each makes its page if it is not made yet.)
     QLabel* scaleValueLabel();
@@ -120,6 +129,8 @@ private:
     void refreshScale();
     void fitToScreen();
     void refreshLibraryStatus();
+    void refreshMusicFolders();
+    void addMusicFolder();
     void refreshShortcutList();
     void loadShortcutEditor();
     void applyShortcutEditor();
@@ -143,6 +154,8 @@ private:
     QList<std::function<void()>> m_refreshers;
     ReassignConfirmation m_reassign;
     ForgetConfirmation m_forget;
+    RemoveFolderConfirmation m_removeFolder;
+    FolderChooser m_folderChooser;
     QListWidget* m_nav;
     QStackedWidget* m_pages;
     QLabel* m_pageTitle;
@@ -151,7 +164,9 @@ private:
     QPushButton* m_scaleUp = nullptr;
     QPushButton* m_scaleReset = nullptr;
     QLabel* m_scaleLimited = nullptr;
-    QLabel* m_folderLabel = nullptr;
+    QWidget* m_folderList = nullptr;
+    QString m_folderListShown;  // what the list shows, so it is made again only when that changes
+    QLabel* m_folderMessage = nullptr;
     QLabel* m_libraryStatus = nullptr;
     QLabel* m_lastScan = nullptr;
     QComboBox* m_sortChoice = nullptr;

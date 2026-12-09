@@ -139,6 +139,21 @@ LibraryView::LibraryView(LibraryController* controller, QWidget* parent)
     header->addWidget(title);
     header->addStretch();
     header->addWidget(m_statusLabel);
+    // Rescan: songs copied into a music folder (from a phone, say) appear.
+    m_rescanButton = new QPushButton(QStringLiteral("Rescan"), headerFrame);
+    m_rescanButton->setObjectName(QStringLiteral("linkButton"));  // as the playlist pane's Rename
+    m_rescanButton->setAccessibleName(QStringLiteral("Rescan the music folders"));
+    m_rescanButton->setToolTip(QStringLiteral("Look in every music folder again for new songs"));
+    m_rescanButton->setFocusPolicy(Qt::NoFocus);
+    header->addSpacing(8);
+    header->addWidget(m_rescanButton);
+    connect(m_rescanButton, &QPushButton::clicked, this, [this] {
+        if (!m_controller)
+            return;
+        m_controller->recheckRoot();
+        m_controller->requestRefreshScan();
+        updateState();
+    });
 
     m_content = new QStackedWidget(pane);
     m_setupPage = new QWidget(m_content);
@@ -498,6 +513,7 @@ void LibraryView::updateState()
 {
     if (!m_controller || !m_controller->isAvailable()) {
         m_statusLabel->setText(QStringLiteral("Song library is unavailable"));
+        m_rescanButton->hide();
         m_setupLabel->setText(QStringLiteral(
             "The song library could not be opened. You can still use Open Song."));
         m_chooseFolderButton->hide();
@@ -507,6 +523,10 @@ void LibraryView::updateState()
     }
     m_statusLabel->setText(m_controller->statusText());
     const bool configured = m_controller->hasActiveRoot();
+    m_rescanButton->setVisible(configured);
+    m_rescanButton->setEnabled(!m_controller->isScanning());
+    m_rescanButton->setText(m_controller->isScanning() ? QStringLiteral("Checking\u2026")
+                                                       : QStringLiteral("Rescan"));
     m_chooseFolderButton->show();
     m_setupLabel->setText(QStringLiteral("Choose the folder that holds your karaoke songs"));
     m_content->setCurrentWidget(configured ? m_searchPage : m_setupPage);
@@ -523,9 +543,15 @@ void LibraryView::chooseFolder()
         return;
     }
     QString error;
-    if (!m_controller || !m_controller->chooseRoot(folder, &error)) {
+    // The first folder; after that, another beside the ones already there.
+    const bool added = m_controller
+        && (m_controller->hasActiveRoot() ? m_controller->addMusicFolder(folder, &error)
+                                          : m_controller->chooseRoot(folder, &error));
+    if (!added) {
         m_content->setCurrentWidget(m_searchPage);
-        showMessage(QStringLiteral("The song library could not use that folder."));
+        showMessage(error.startsWith(QLatin1String("That folder"))
+                        ? error
+                        : QStringLiteral("The song library could not use that folder."));
         return;
     }
     updateState();

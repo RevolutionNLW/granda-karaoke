@@ -36,6 +36,7 @@ public:
     QPushButton* addToPlaylistButton() const { return m_addToPlaylistButton; }
     QPushButton* setKeyButton() const { return m_setKeyButton; }
     QLabel* statusLabel() const { return m_statusLabel; }
+    QPushButton* rescanButton() const { return m_rescanButton; }
     QLabel* hintLabel() const { return m_hintLabel; }
     QLabel* messageLabel() const { return m_messageLabel; }
     int songResultCount() const;
@@ -95,6 +96,7 @@ private:
 
     LibraryController* m_controller;
     QLabel* m_statusLabel;
+    QPushButton* m_rescanButton = nullptr;  // checks every music folder again
     QStackedWidget* m_content;
     QWidget* m_setupPage;
     QWidget* m_searchPage;

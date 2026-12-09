@@ -1129,8 +1129,9 @@ void MainWindow::singLibrarySong(qint64 songId)
     m_playlistPlayback->cancelPendingAutoplay();
     if (!m_libraryController)
         return;
-    if (!m_libraryController->isRootConnected()) {
+    if (!m_libraryController->songFolderConnected(songId)) {
         m_library->showMessage(QStringLiteral("This song's music drive is not connected."));
+        m_libraryController->recheckRoot();  // shown as not available
         return;
     }
     QString error;

@@ -74,6 +74,27 @@ UserChange writeUserChange(Catalogue& catalogue, Write write, QString* error)
     }
 }
 
+// A change to the music folders, written before background work's next
+// step (it steps aside); false with the reason when the library stayed busy.
+template <typename Write>
+bool writeFolderChange(Catalogue& catalogue, Write write, QString* error)
+{
+    const writepriority::UserWrite priority;
+    QString why;
+    switch (writeUserChange(catalogue, write, &why)) {
+    case UserChange::Written:
+        return true;
+    case UserChange::Busy:
+        why = QStringLiteral("The library is busy. Please try again in a moment.");
+        break;
+    case UserChange::Failed:
+        break;
+    }
+    if (error)
+        *error = why;
+    return false;
+}
+
 // Stored names of the library sorts; unknown values fall back to Artist A-Z.
 const std::pair<LibrarySort, const char*> kSortNames[] = {
     {LibrarySort::ArtistAsc, "artist_asc"},
@@ -319,8 +340,130 @@ CatalogueRoot LibraryController::activeRoot() const
 
 bool LibraryController::isRootConnected() const
 {
-    const CatalogueRoot root = activeRoot();
-    return root.id != 0 && QFileInfo(root.path).isDir();
+    const QList<CatalogueRoot> folders = musicFolders();
+    return std::any_of(folders.cbegin(), folders.cend(), &LibraryController::isFolderConnected);
+}
+
+QList<CatalogueRoot> LibraryController::musicFolders() const
+{
+    if (!isAvailable())
+        return {};
+    return m_catalogue.includedRoots();
+}
+
+bool LibraryController::isFolderConnected(const CatalogueRoot& folder)
+{
+    return folder.id != 0 && QFileInfo(folder.path).isDir();
+}
+
+bool LibraryController::songFolderConnected(qint64 songId) const
+{
+    const auto song = songRef(songId);
+    return song && !song->rootPath.isEmpty() && QFileInfo(song->rootPath).isDir();
+}
+
+bool LibraryController::addMusicFolder(const QString& path, QString* error)
+{
+    if (!isAvailable()) {
+        if (error)
+            *error = m_openError;
+        return false;
+    }
+    if (!hasActiveRoot())
+        return chooseRoot(path, error);
+    for (const QString& protectedPath : std::as_const(m_protectedStoragePaths)) {
+        if (Catalogue::mayBeInsideOrEqual(protectedPath, path)) {
+            if (error) {
+                *error = QStringLiteral(
+                    "Application storage must not be inside library root: %1").arg(path);
+            }
+            return false;
+        }
+    }
+    // A folder inside (or around) one already in the library would show its
+    // songs twice.
+    for (const CatalogueRoot& folder : musicFolders()) {
+        if (Catalogue::mayBeInsideOrEqual(path, folder.path)
+            || Catalogue::mayBeInsideOrEqual(folder.path, path)) {
+            if (error) {
+                *error = Catalogue::canonicalPath(path) == Catalogue::canonicalPath(folder.path)
+                    ? QStringLiteral("That folder is already in the library.")
+                    : QStringLiteral("That folder is inside, or holds, the music folder \"%1\".")
+                          .arg(folder.displayName());
+            }
+            return false;
+        }
+    }
+    qint64 rootId = 0;
+    if (!writeFolderChange(m_catalogue, [&](QString* writeError) {
+            return m_catalogue.addRoot(path, &rootId, writeError)
+                && m_catalogue.setRootIncluded(rootId, true, writeError);
+        }, error))
+        return false;
+    qCInfo(lcLibraryController).noquote() << "Music folder added:" << Catalogue::canonicalPath(path);
+    invalidateBrowseCache();
+    emit catalogueChanged();
+    m_rootWasConnected.insert(rootId, true);
+    emit stateChanged();
+    requestSongKeySummary();
+    startScan(Catalogue::canonicalPath(path));
+    return true;
+}
+
+bool LibraryController::removeMusicFolder(qint64 rootId, QString* error)
+{
+    if (!isAvailable()) {
+        if (error)
+            *error = m_openError;
+        return false;
+    }
+    QString path;
+    for (const CatalogueRoot& folder : musicFolders()) {
+        if (folder.id == rootId)
+            path = folder.path;
+    }
+    if (path.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("That folder is not in the library.");
+        return false;
+    }
+    if (!writeFolderChange(m_catalogue, [&](QString* writeError) {
+            return m_catalogue.setRootIncluded(rootId, false, writeError);
+        }, error))
+        return false;
+    qCInfo(lcLibraryController).noquote() << "Music folder taken out of the library (nothing deleted):" << path;
+    m_pendingRoots.removeAll(path);
+    if (m_scanning && m_scanningRoot == path && m_scanner)
+        m_scanner->requestCancel();
+    m_rootWasConnected.remove(rootId);
+    invalidateBrowseCache();
+    emit catalogueChanged();
+    emit stateChanged();
+    requestSongKeySummary();
+    return true;
+}
+
+bool LibraryController::renameMusicFolder(qint64 rootId, const QString& name, QString* error)
+{
+    if (!isAvailable()) {
+        if (error)
+            *error = m_openError;
+        return false;
+    }
+    if (!writeFolderChange(m_catalogue, [&](QString* writeError) {
+            return m_catalogue.setRootName(rootId, name, writeError);
+        }, error))
+        return false;
+    emit stateChanged();
+    return true;
+}
+
+void LibraryController::rescanFolder(qint64 rootId)
+{
+    for (const CatalogueRoot& folder : musicFolders()) {
+        if (folder.id == rootId && isFolderConnected(folder))
+            startScan(folder.path);
+    }
 }
 
 bool LibraryController::scannerPaused() const
@@ -334,8 +477,19 @@ QString LibraryController::statusText() const
         return QStringLiteral("Song library is unavailable");
     if (!hasActiveRoot())
         return QString();
-    if (!isRootConnected())
+    const QList<CatalogueRoot> folders = musicFolders();
+    const auto away = std::count_if(folders.cbegin(), folders.cend(),
+                                    [](const CatalogueRoot& folder) { return !isFolderConnected(folder); });
+    if (away == folders.size())
         return QStringLiteral("Music drive not connected");
+    // Songs in a folder that is not there are listed, but cannot be sung.
+    const QString notConnected = away == 0 ? QString()
+        : folders.size() == 2 || away == 1
+            ? QStringLiteral(" (\"%1\" is not connected)").arg(
+                  std::find_if(folders.cbegin(), folders.cend(), [](const CatalogueRoot& folder) {
+                      return !isFolderConnected(folder);
+                  })->displayName())
+            : QStringLiteral(" (%1 music folders are not connected)").arg(away);
     QString error;
     if (m_songCount < 0) {
         m_songCount = m_catalogue.activeSongCount(&error);
@@ -353,8 +507,8 @@ QString LibraryController::statusText() const
             return QStringLiteral("Finding songs... %L1 files checked").arg(m_done);
         return QStringLiteral("Finding songs...");
     }
-    return count == 1 ? QStringLiteral("1 song")
-                      : QStringLiteral("%L1 songs").arg(count);
+    return (count == 1 ? QStringLiteral("1 song")
+                       : QStringLiteral("%L1 songs").arg(count)) + notConnected;
 }
 
 QList<CatalogueSearchRow> LibraryController::search(const QString& text, int limit,
@@ -518,7 +672,13 @@ QString LibraryController::userStatePath() const
 
 qint64 LibraryController::lastScanCompletedMs() const
 {
-    return hasActiveRoot() ? activeRoot().lastScanCompleted : 0;
+    const QList<CatalogueRoot> folders = musicFolders();
+    if (folders.isEmpty())
+        return 0;
+    qint64 oldest = folders.first().lastScanCompleted;
+    for (const CatalogueRoot& folder : folders)
+        oldest = std::min(oldest, folder.lastScanCompleted);
+    return oldest;
 }
 
 namespace {
@@ -658,8 +818,8 @@ QHash<QString, qint64> LibraryController::songIdsForRememberedFiles(const QStrin
     if (!isAvailable() || mp3Paths.isEmpty())
         return found;
     const QList<CatalogueRoot> roots = m_catalogue.roots();
-    const auto active = std::find_if(roots.cbegin(), roots.cend(),
-                                     [](const CatalogueRoot& root) { return root.active; });
+    const bool hasActive = std::any_of(roots.cbegin(), roots.cend(),
+                                       [](const CatalogueRoot& root) { return root.active; });
     // The path inside a music folder, by name alone (empty when outside it).
     const auto relativeTo = [](const QString& file, const QString& rootPath) {
 #ifdef Q_OS_WIN
@@ -681,26 +841,22 @@ QHash<QString, qint64> LibraryController::songIdsForRememberedFiles(const QStrin
     };
     for (const QString& path : mp3Paths) {
         qint64 songId = 0;
-        if (active != roots.cend()) {
-            if (const QString relative = relativeTo(path, active->path); !relative.isEmpty())
-                songId = m_catalogue.findSongByMp3Path(active->path, relative);
-            // Only from a folder that is no longer there: two folders that
-            // both exist may hold different songs at the same place.
-            for (const CatalogueRoot& root : roots) {
-                if (songId != 0)
-                    break;
-                if (root.id == active->id)
-                    continue;
-                if (const QString relative = relativeTo(path, root.path);
-                    !relative.isEmpty() && !folderStillThere(root.path))
-                    songId = m_catalogue.findSongByMp3Path(active->path, relative);
-            }
-        }
         for (const CatalogueRoot& root : roots) {
+            const QString relative = relativeTo(path, root.path);
+            if (relative.isEmpty())
+                continue;
+            // A folder replaced by another and no longer there (a drive under
+            // another letter): the one song at the same place in the
+            // library's folders. Two folders that both exist, or the same
+            // name in two of the library's folders, are never matched by
+            // name; a folder in the library (even unplugged) or taken out by
+            // the user keeps its own songs.
+            if (!root.active && !root.removed && hasActive && !folderStillThere(root.path))
+                songId = m_catalogue.findUniqueActiveSongByMp3Path(relative);
+            if (songId == 0)
+                songId = m_catalogue.findSongByMp3Path(root.path, relative);
             if (songId != 0)
                 break;
-            if (const QString relative = relativeTo(path, root.path); !relative.isEmpty())
-                songId = m_catalogue.findSongByMp3Path(root.path, relative);
         }
         // Spelt differently from its folder (a link, say): ask the file system.
         if (songId == 0)
@@ -888,10 +1044,11 @@ bool LibraryController::chooseRoot(const QString& path, QString* error)
         return false;
     invalidateBrowseCache();
     emit catalogueChanged();
-    m_rootWasConnected = true;
+    m_rootWasConnected.clear();
+    m_rootWasConnected.insert(rootId, true);
     emit stateChanged();
     requestSongKeySummary();  // another folder: other songs, other keys
-    startScan(m_catalogue.activeRoot().path);
+    startScan(m_catalogue.activeRoot().path, true);
     return true;
 }
 
@@ -906,17 +1063,45 @@ void LibraryController::startConfiguredScan()
 
 void LibraryController::recheckRoot()
 {
-    const bool connected = isRootConnected();
+    bool changed = false;
+    for (const CatalogueRoot& folder : musicFolders()) {
+        const bool connected = isFolderConnected(folder);
+        const auto was = m_rootWasConnected.constFind(folder.id);
+        const bool wasConnected = was != m_rootWasConnected.cend() && *was;
+        m_rootWasConnected.insert(folder.id, connected);
+        if (connected && !wasConnected) {
+            // Back (or seen for the first time): checked again, so nothing
+            // is imported afresh; unchanged files are only looked at.
+            startScan(folder.path);
+        } else if (!connected && folder.online
+                   && !(m_scanning && m_scanningRoot == folder.path)) {
+            // Gone: its songs stay in the library, shown as not available.
+            QString error;
+            if (writeFolderChange(m_catalogue, [&](QString* writeError) {
+                    return m_catalogue.markRootOffline(folder.id, writeError);
+                }, &error)) {
+                qCInfo(lcLibraryController).noquote() << "Music folder not connected:" << folder.path;
+                changed = true;
+            } else {
+                qCWarning(lcLibraryController).noquote() << error;
+                m_rootWasConnected.remove(folder.id);  // tried again at the next look
+            }
+        }
+    }
+    if (changed) {
+        invalidateBrowseCache();
+        emit catalogueChanged();
+    }
     emit stateChanged();
-    if (connected && !m_rootWasConnected)
-        startScan(activeRoot().path);
-    m_rootWasConnected = connected;
 }
 
 void LibraryController::requestRefreshScan()
 {
-    if (isRootConnected())
-        startScan(activeRoot().path);
+    // Rescan All: each connected folder in turn.
+    for (const CatalogueRoot& folder : musicFolders()) {
+        if (isFolderConnected(folder))
+            startScan(folder.path);
+    }
 }
 
 void LibraryController::requestMetadataReprocess()
@@ -1203,18 +1388,33 @@ void LibraryController::setPlaybackActive(bool active)
     keyActivityChanged();
 }
 
-void LibraryController::startScan(const QString& rootPath)
+void LibraryController::startScan(const QString& rootPath, bool replace)
 {
     if (!m_scanner || rootPath.isEmpty())
         return;
+    // Only a folder in the library is ever looked at: one taken out (or
+    // replaced) while its turn was waiting is not.
+    const QList<CatalogueRoot> folders = musicFolders();
+    if (std::none_of(folders.cbegin(), folders.cend(), [&rootPath](const CatalogueRoot& folder) {
+            return folder.path == rootPath;
+        })) {
+        qCInfo(lcLibraryController).noquote() << "Not checked (no longer a music folder):" << rootPath;
+        m_pendingRoots.removeAll(rootPath);
+        return;
+    }
     m_scanner->setKeyYield(true);  // a key batch in progress ends at once
+    if (replace)
+        m_pendingRoots.clear();
     if (m_scanning) {
         if (m_scanningRoot == rootPath)
             return;
-        m_pendingRoot = rootPath;
-        m_scanner->requestCancel();
+        if (!m_pendingRoots.contains(rootPath))
+            m_pendingRoots.append(rootPath);
+        if (replace)
+            m_scanner->requestCancel();
         return;
     }
+    m_pendingRoots.removeAll(rootPath);
     m_scanning = true;
     m_reprocessing = false;
     m_ready = false;
@@ -1298,9 +1498,8 @@ void LibraryController::onFailed(const QString& message)
 
 void LibraryController::startPendingWork()
 {
-    if (!m_pendingRoot.isEmpty()) {
-        const QString root = m_pendingRoot;
-        m_pendingRoot.clear();
+    if (!m_pendingRoots.isEmpty()) {
+        const QString root = m_pendingRoots.takeFirst();
         QTimer::singleShot(0, this, [this, root] { startScan(root); });
         return;
     }
@@ -1345,7 +1544,7 @@ bool LibraryController::keyBatchAllowed() const
     // Whether the music drive is there is left to the batch (on the worker
     // thread): a drive that stopped answering never holds up the interface.
     return m_keysEnabled && m_scanner && isAvailable() && !m_scanning && !m_keyBatchInFlight
-        && m_pendingRoot.isEmpty() && !m_pendingReprocess && !m_playbackActive;
+        && m_pendingRoots.isEmpty() && !m_pendingReprocess && !m_playbackActive;
 }
 
 void LibraryController::holdSongKeysForSong()
@@ -1476,7 +1675,7 @@ LibraryController::SongKeyActivity LibraryController::songKeyActivity() const
         return SongKeyActivity::Working;
     if (m_playbackActive)
         return SongKeyActivity::PausedForSong;
-    if (m_scanning || !m_pendingRoot.isEmpty() || m_pendingReprocess)
+    if (m_scanning || !m_pendingRoots.isEmpty() || m_pendingReprocess)
         return SongKeyActivity::WaitingForScan;
     if (m_keyUnavailable)
         return SongKeyActivity::Stopped;

@@ -13,13 +13,26 @@
 #include <functional>
 #include <optional>
 
+// A music folder. Several can be in the library at once (the collection on
+// a music drive and a folder of new songs, say): those with `active` set
+// ("included") are searched, browsed and played together. A folder taken
+// out of the library keeps its catalogue rows (nothing in it is ever
+// changed), so adding it again needs no new import.
 struct CatalogueRoot {
     qint64 id = 0;
     QString path;
     bool online = false;
-    bool active = false;
+    bool active = false;  // in the library
     // When the last full scan of this folder finished (ms since epoch, 0 if never).
     qint64 lastScanCompleted = 0;
+    QString name;  // given by the user; empty: the folder's own name
+    // Taken out of the library by the user (not replaced by another folder,
+    // as a drive given a new letter is): its songs' corrections stay with it
+    // and are never moved to a song of the same name in another folder.
+    bool removed = false;
+
+    // The name shown for the folder: the user's, else its own.
+    QString displayName() const;
 };
 
 struct CatalogueSearchRow {
@@ -146,9 +159,19 @@ public:
     QString lastError() const { return m_lastError; }
 
     bool addRoot(const QString& path, qint64* id = nullptr, QString* error = nullptr);
+    // Makes this the only folder in the library.
     bool setActiveRoot(qint64 rootId, QString* error = nullptr);
+    // The first folder in the library (the oldest), or none.
     CatalogueRoot activeRoot(QString* error = nullptr) const;
     QList<CatalogueRoot> roots(QString* error = nullptr) const;
+    // The folders in the library, oldest first.
+    QList<CatalogueRoot> includedRoots(QString* error = nullptr) const;
+    // Puts a folder in the library or takes it out (its rows are kept).
+    bool setRootIncluded(qint64 rootId, bool included, QString* error = nullptr);
+    bool setRootName(qint64 rootId, const QString& name, QString* error = nullptr);
+    // A folder that cannot be reached (an unplugged drive): its songs stay
+    // in the library, shown as not available, until it is back and scanned.
+    bool markRootOffline(qint64 rootId, QString* error = nullptr);
     QList<CatalogueSearchRow> search(const QString& text, int limit = 100,
                                      bool includeUnplayable = false,
                                      QString* error = nullptr) const;

@@ -65,7 +65,7 @@ const QList<Action>& actions()
          keys(Qt::CTRL | Qt::SHIFT | Qt::Key_M)},
         {QStringLiteral("app.openFile"), QStringLiteral("Application"), QStringLiteral("Open Song File"),
          keys(Qt::CTRL | Qt::Key_O)},
-        {QStringLiteral("app.changeFolder"), QStringLiteral("Application"), QStringLiteral("Change Music Folder"), {}},
+        {QStringLiteral("app.changeFolder"), QStringLiteral("Application"), QStringLiteral("Add Music Folder"), {}},
         {QStringLiteral("app.rescan"), QStringLiteral("Application"), QStringLiteral("Rescan Library"), {}},
         {QStringLiteral("app.exit"), QStringLiteral("Application"), QStringLiteral("Exit"), {}},
     };

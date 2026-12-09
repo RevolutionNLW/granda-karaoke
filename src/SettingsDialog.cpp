@@ -632,32 +632,42 @@ QWidget* SettingsDialog::buildLibrary()
     QWidget* page = addPage(QStringLiteral("Library"), &layout);
     LibraryController* controller = m_context.libraryController;
 
-    addSection(layout, QStringLiteral("Music folder"), page);
-    m_folderLabel = makeLabel(QString(), page, QStringLiteral("settingsPath"));
-    m_folderLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(m_folderLabel);
+    addSection(layout, QStringLiteral("Music folders"), page);
+    addHint(layout, QStringLiteral("All the songs in these folders are in the one library, searched "
+                                   "together. A folder on a music drive that is not plugged in keeps "
+                                   "its songs listed (they can be sung again when it is back)."), page);
+    m_folderList = new QWidget(page);
+    m_folderList->setObjectName(QStringLiteral("musicFolders"));
+    auto* folderRows = new QVBoxLayout(m_folderList);
+    folderRows->setContentsMargins(0, 0, 0, 0);
+    folderRows->setSpacing(8);
+    layout->addWidget(m_folderList);
     auto* folderButtons = new QHBoxLayout;
     folderButtons->setSpacing(8);
-    auto* change = makeButton(QStringLiteral("Change…"), page, QStringLiteral("ghostButton"));
-    auto* rescan = makeButton(QStringLiteral("Rescan"), page, QStringLiteral("ghostButton"));
-    folderButtons->addWidget(change);
+    auto* add = makeButton(QStringLiteral("Add a Music Folder\u2026"), page, QStringLiteral("ghostButton"));
+    add->setAccessibleName(QStringLiteral("Add a music folder"));
+    auto* rescan = makeButton(QStringLiteral("Rescan All"), page, QStringLiteral("ghostButton"));
+    rescan->setAccessibleName(QStringLiteral("Rescan all music folders"));
+    folderButtons->addWidget(add);
     folderButtons->addWidget(rescan);
     folderButtons->addStretch();
     layout->addLayout(folderButtons);
+    m_folderMessage = makeLabel(QString(), page, QStringLiteral("settingsHint"));
+    m_folderMessage->setWordWrap(true);
+    layout->addWidget(m_folderMessage);
     m_libraryStatus = makeLabel(QString(), page);
     m_lastScan = makeLabel(QString(), page, QStringLiteral("settingsHint"));
     layout->addWidget(m_libraryStatus);
     layout->addWidget(m_lastScan);
-    addHint(layout, QStringLiteral("The music folder is only ever read: nothing in it is "
-                                   "renamed, changed or deleted."), page);
-    change->setEnabled(m_context.libraryView != nullptr);
+    addHint(layout, QStringLiteral("Music folders are only ever read: nothing in them is renamed, "
+                                   "changed or deleted. Removing a folder only takes it out of the "
+                                   "library; its songs and files stay where they are."), page);
+    add->setEnabled(controller != nullptr);
     rescan->setEnabled(controller != nullptr);
-    connect(change, &QPushButton::clicked, this, [this] {
-        if (m_context.libraryView)
-            m_context.libraryView->chooseFolder();
-        refreshLibraryStatus();
-    });
+    connect(add, &QPushButton::clicked, this, &SettingsDialog::addMusicFolder);
     connect(rescan, &QPushButton::clicked, this, [this, controller] {
+        m_folderMessage->clear();
+        controller->recheckRoot();
         controller->requestRefreshScan();
         refreshLibraryStatus();
     });
@@ -711,18 +721,140 @@ QWidget* SettingsDialog::buildLibrary()
     return page;
 }
 
+QWidget* SettingsDialog::musicFolderList()
+{
+    ensureBuilt(pageIndex(QStringLiteral("Library")));
+    return m_folderList;
+}
+
+void SettingsDialog::addMusicFolder()
+{
+    LibraryController* controller = m_context.libraryController;
+    if (!controller)
+        return;
+    const QString folder = m_folderChooser
+        ? m_folderChooser(this)
+        : QFileDialog::getExistingDirectory(this, QStringLiteral("Add a Music Folder"));
+    if (folder.isEmpty())
+        return;
+    QString error;
+    if (controller->addMusicFolder(folder, &error)) {
+        m_folderMessage->setText(QStringLiteral("Added. Its songs appear in the library as they are found."));
+    } else {
+        m_folderMessage->setText(error.startsWith(QLatin1String("That folder"))
+                                     ? error
+                                     : QStringLiteral("The library could not use that folder."));
+        qCWarning(lcUi).noquote() << "Music folder not added:" << error;
+    }
+    refreshLibraryStatus();
+}
+
+void SettingsDialog::refreshMusicFolders()
+{
+    LibraryController* controller = m_context.libraryController;
+    const QList<CatalogueRoot> folders = controller ? controller->musicFolders() : QList<CatalogueRoot>{};
+    QStringList shown;
+    for (const CatalogueRoot& folder : folders) {
+        shown.append(QString::number(folder.id) + QLatin1Char('|') + folder.path + QLatin1Char('|')
+                     + folder.name + QLatin1Char('|')
+                     + QString::number(LibraryController::isFolderConnected(folder)));
+    }
+    const QString signature = shown.join(QLatin1Char('\n'));
+    if (signature == m_folderListShown && !m_folderList->findChildren<QFrame*>().isEmpty())
+        return;
+    // A name being typed is never thrown away: the list is made again later.
+    for (const QLineEdit* name : m_folderList->findChildren<QLineEdit*>(QStringLiteral("folderName"))) {
+        if (name->hasFocus() && name->isModified())
+            return;
+    }
+    m_folderListShown = signature;
+    auto* rows = static_cast<QVBoxLayout*>(m_folderList->layout());
+    while (QLayoutItem* item = rows->takeAt(0)) {
+        if (QWidget* widget = item->widget())
+            widget->deleteLater();
+        delete item;
+    }
+    if (folders.isEmpty()) {
+        rows->addWidget(makeLabel(QStringLiteral("No music folder chosen yet."), m_folderList));
+        return;
+    }
+    for (const CatalogueRoot& folder : folders) {
+        auto* row = new QFrame(m_folderList);
+        row->setObjectName(QStringLiteral("musicFolder"));
+        row->setProperty("rootId", folder.id);
+        auto* rowLayout = new QVBoxLayout(row);
+        rowLayout->setContentsMargins(0, 4, 0, 4);
+        rowLayout->setSpacing(4);
+        auto* top = new QHBoxLayout;
+        top->setSpacing(8);
+        auto* name = new QLineEdit(folder.name, row);
+        name->setObjectName(QStringLiteral("folderName"));
+        name->setPlaceholderText(folder.displayName());
+        name->setAccessibleName(QStringLiteral("Name of the music folder"));
+        name->setToolTip(QStringLiteral("A name for this folder (for example \"Music drive\" or \"New songs\")"));
+        name->setMaxLength(80);
+        top->addWidget(name, 1);
+        const bool connected = LibraryController::isFolderConnected(folder);
+        auto* state = makeLabel(connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"),
+                                row, QStringLiteral("settingsHint"));
+        state->setObjectName(QStringLiteral("folderState"));
+        top->addWidget(state);
+        auto* rescan = makeButton(QStringLiteral("Rescan"), row, QStringLiteral("ghostButton"));
+        rescan->setObjectName(QStringLiteral("folderRescan"));
+        rescan->setAccessibleName(QStringLiteral("Rescan %1").arg(folder.displayName()));
+        rescan->setEnabled(connected);
+        auto* remove = makeButton(QStringLiteral("Remove"), row, QStringLiteral("ghostButton"));
+        remove->setObjectName(QStringLiteral("folderRemove"));
+        remove->setAccessibleName(QStringLiteral("Remove %1 from the library").arg(folder.displayName()));
+        top->addWidget(rescan);
+        top->addWidget(remove);
+        rowLayout->addLayout(top);
+        auto* path = makeLabel(QDir::toNativeSeparators(folder.path), row, QStringLiteral("settingsPath"));
+        path->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        rowLayout->addWidget(path);
+        rows->addWidget(row);
+        const qint64 id = folder.id;
+        connect(name, &QLineEdit::editingFinished, this, [this, controller, name, id] {
+            QString error;
+            if (!controller->renameMusicFolder(id, name->text(), &error))
+                m_folderMessage->setText(error);
+        });
+        connect(rescan, &QPushButton::clicked, this, [this, controller, id] {
+            m_folderMessage->clear();
+            controller->rescanFolder(id);
+            refreshLibraryStatus();
+        });
+        const QString shownName = folder.displayName();
+        connect(remove, &QPushButton::clicked, this, [this, controller, id, shownName] {
+            const bool confirmed = m_removeFolder
+                ? m_removeFolder(shownName)
+                : QMessageBox::question(this, QStringLiteral("Remove Music Folder"),
+                      QStringLiteral("Take \"%1\" out of the library?\n\nIts songs will no longer be "
+                                     "listed. Nothing is deleted: the folder and its songs stay where "
+                                     "they are, and adding it again brings them back.").arg(shownName))
+                    == QMessageBox::Yes;
+            if (!confirmed)
+                return;
+            QString error;
+            m_folderMessage->setText(controller->removeMusicFolder(id, &error)
+                                         ? QStringLiteral("\"%1\" was taken out of the library. Nothing was deleted.").arg(shownName)
+                                         : error);
+            refreshLibraryStatus();
+        });
+    }
+}
+
 void SettingsDialog::refreshLibraryStatus()
 {
     const Timed timed("library status");
     LibraryController* controller = m_context.libraryController;
     if (!controller || !controller->isAvailable()) {
-        m_folderLabel->setText(QStringLiteral("The song library is unavailable."));
+        m_folderMessage->setText(QStringLiteral("The song library is unavailable."));
         m_libraryStatus->clear();
         m_lastScan->clear();
         return;
     }
-    m_folderLabel->setText(controller->hasActiveRoot() ? controller->activeRoot().path
-                                                       : QStringLiteral("No music folder chosen yet."));
+    refreshMusicFolders();
     QString status = controller->statusText();
     if (controller->isScanning())
         status += status.isEmpty() ? QStringLiteral("Checking the music folder…")
@@ -730,7 +862,7 @@ void SettingsDialog::refreshLibraryStatus()
     m_libraryStatus->setText(status);
     const qint64 scanned = controller->lastScanCompletedMs();
     m_lastScan->setText(scanned > 0
-        ? QStringLiteral("Last full check: %1").arg(
+        ? QStringLiteral("Every folder checked by: %1").arg(
               QLocale().toString(QDateTime::fromMSecsSinceEpoch(scanned), QLocale::ShortFormat))
         : QString());
     if (m_context.libraryView) {

@@ -16,6 +16,7 @@
 #include <QFontDatabase>
 #include <QFrame>
 #include <QFileInfo>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -798,9 +799,11 @@ void PlaylistView::refreshItems(qint64 selectItemId, bool ensureVisible)
 
     setMessageText({});
     QListWidgetItem* selected = nullptr;
+    QHash<QString, bool> folderThere;  // each music folder looked at once
     for (const PlaylistEntry& entry : m_store->items(playlistId)) {
         PlaylistEntry displayEntry = entry;
         qint64 songId = 0;
+        bool notConnected = false;
         if (m_libraryController) {
             const PlaylistSongResolution resolution =
                 m_libraryController->resolvePlaylistSong(entry);
@@ -814,6 +817,12 @@ void PlaylistView::refreshItems(qint64 selectItemId, bool ensureVisible)
                 displayEntry.artist = current->artist;
                 displayEntry.discId = current->discId;
                 displayEntry.track = current->track;
+                if (!current->rootPath.isEmpty()) {
+                    auto there = folderThere.constFind(current->rootPath);
+                    if (there == folderThere.cend())
+                        there = folderThere.insert(current->rootPath, QFileInfo(current->rootPath).isDir());
+                    notConnected = !*there;
+                }
             }
         }
         const QString text = displayText(displayEntry);
@@ -826,7 +835,10 @@ void PlaylistView::refreshItems(qint64 selectItemId, bool ensureVisible)
         QString disc = displayEntry.discId.trimmed();
         if (!disc.isEmpty() && displayEntry.track > 0)
             disc += QStringLiteral("-%1").arg(displayEntry.track, 2, 10, QLatin1Char('0'));
-        row->setData(DiscRole, disc);
+        // Kept in the playlist; sung again when its music drive is back.
+        row->setData(DiscRole, notConnected ? QStringLiteral("Not connected") : disc);
+        if (notConnected)
+            row->setToolTip(QStringLiteral("This song's music drive is not connected"));
         row->setData(SongIdRole, songId);
         if (entry.itemId == selectItemId)
             selected = row;
