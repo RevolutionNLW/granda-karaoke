@@ -142,6 +142,14 @@ int main(int argc, char** argv)
     }
 
     if (separating) {
+        // The cleanest music needs the RoFormer weights (fks_separate.py).
+        if (argAfter(args, "--instrumental") == "ensemble") {
+            const std::string weights = argAfter(args, "--roformer");
+            if (weights.empty() || !std::ifstream(weights)) {
+                std::cout << "{\"error\": \"the cleaner music needs the RoFormer weights (--roformer)\"}" << std::endl;
+                return 2;
+            }
+        }
         if (mode == "error") {
             std::cout << "{\"error\": \"the separation failed (out of memory)\"}" << std::endl;
             return 4;

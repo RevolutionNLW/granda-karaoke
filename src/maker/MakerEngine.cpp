@@ -25,8 +25,11 @@ namespace {
 
 // Rough processing seconds per minute of music on the reference Mac (M5,
 // Apple GPU), used for estimates before a stage has measured itself.
-double expectedSecondsPerMinute(MakeJob::Stage stage)
+double expectedSecondsPerMinute(MakeJob::Stage stage, const QString& method = {})
 {
+    // Both models (measured: 37 s + 114 s for a 3 min 20 s song).
+    if (stage == MakeJob::Stage::Separating && method == QLatin1String("ensemble"))
+        return 46.0;
     switch (stage) {
     case MakeJob::Stage::Reading:
         return 1.0;
@@ -86,6 +89,7 @@ std::optional<EngineSetup> EngineSetup::load(const QString& folder, QString* why
     s.whisperCli = path("whisperCli");
     s.whisperModel = path("whisperModel");
     s.vadModel = path("vadModel");
+    s.roformerModel = path("roformerModel");
     if (o.contains(QStringLiteral("separationModel")))
         s.separationModel = o.value(QStringLiteral("separationModel")).toString();
     if (o.contains(QStringLiteral("whisperDtw")))
@@ -98,8 +102,10 @@ std::optional<EngineSetup> EngineSetup::load(const QString& folder, QString* why
                             .arg(required.isEmpty() ? QStringLiteral("not set") : QFileInfo(required).fileName()));
     }
     // (Optional: named, it must be there.)
-    if (!s.alignScript.isEmpty() && !QFileInfo::exists(s.alignScript))
-        return fail(QStringLiteral("part of the Song Maker engine is missing (%1)").arg(QFileInfo(s.alignScript).fileName()));
+    for (const QString& optional : {s.alignScript, s.roformerModel}) {
+        if (!optional.isEmpty() && !QFileInfo::exists(optional))
+            return fail(QStringLiteral("part of the Song Maker engine is missing (%1)").arg(QFileInfo(optional).fileName()));
+    }
     return s;
 }
 
@@ -189,12 +195,12 @@ int MakeJob::secondsLeft() const
     for (const Stage s : kOrder) {
         if (s == m_stage) {
             const double elapsed = m_stageClock.isValid() ? m_stageClock.elapsed() / 1000.0 : 0.0;
-            const double expected = expectedSecondsPerMinute(s) * minutes;
+            const double expected = expectedSecondsPerMinute(s, m_method) * minutes;
             left += m_stageFraction > 0.05 ? elapsed * (1 - m_stageFraction) / m_stageFraction
                                            : std::max(0.0, expected - elapsed);
             after = true;
         } else if (after) {
-            left += expectedSecondsPerMinute(s) * minutes;
+            left += expectedSecondsPerMinute(s, m_method) * minutes;
         }
     }
     return int(left + 0.5);
@@ -207,7 +213,8 @@ QString MakeJob::levelJson() const { return QDir(m_work).filePath(QStringLiteral
 
 void MakeJob::setInstrumentalMethod(const QString& method, bool musicOnly)
 {
-    m_method = method == QLatin1String("stems") ? method : QStringLiteral("difference");
+    m_method = method == QLatin1String("stems") || method == QLatin1String("ensemble") ? method
+                                                                                       : QStringLiteral("difference");
     m_musicOnly = musicOnly;
 }
 QString MakeJob::heardJson() const { return QDir(m_work).filePath(QStringLiteral("heard.json")); }
@@ -370,6 +377,14 @@ void MakeJob::separate()
     // (Only asked for when wanted: engines set up before it knew no other way.)
     if (m_method == QLatin1String("stems"))
         arguments << QStringLiteral("--instrumental") << m_method;
+    if (m_method == QLatin1String("ensemble")) {
+        if (m_setup.roformerModel.isEmpty()) {
+            fail(QStringLiteral("the Song Maker engine needs setting up again to make the cleaner music"));
+            return;
+        }
+        arguments << QStringLiteral("--instrumental") << m_method << QStringLiteral("--roformer")
+                  << m_setup.roformerModel;
+    }
     startProcess(m_setup.python, arguments);
 }
 
@@ -657,7 +672,7 @@ void MakeJob::onProcessFinished(int exitCode, QProcess::ExitStatus status)
     if (m_stage == Stage::Separating) {
         if (!ok || !m_processDone || !QFileInfo::exists(vocalsWav())
             || !QFileInfo::exists(QDir(m_work).filePath(QStringLiteral("sep/instrumental.wav")))) {
-            if (m_method == QLatin1String("stems") && (m_stderrTail.contains("unrecognized arguments")
+            if (m_method != QLatin1String("difference") && (m_stderrTail.contains("unrecognized arguments")
                                                       || m_stderrTail.contains("--instrumental"))) {
                 fail(QStringLiteral("the Song Maker engine needs setting up again to make the music the other way"));
                 return;

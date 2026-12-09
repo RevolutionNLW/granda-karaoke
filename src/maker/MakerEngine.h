@@ -41,6 +41,9 @@ struct EngineSetup {
     QString whisperModel;     // ggml model file
     QString whisperDtw = QStringLiteral("large.v3");  // DTW preset of that model
     QString vadModel;         // Silero VAD for whisper.cpp
+    // Mel-Band RoFormer vocal weights (fks_roformer.py): the cleaner
+    // ("ensemble") music. Empty in engines set up before it existed.
+    QString roformerModel;
     QString language = QStringLiteral("en");
 
     // <application data>/maker-engine
@@ -75,10 +78,13 @@ public:
     ~MakeJob() override;
 
     // How the music without the voice is made: "difference" (the original
-    // minus the voice; the default) or "stems" (the model's own). musicOnly:
+    // minus the voice; the default), "stems" (the model's own) or "ensemble"
+    // (the original minus the average of Demucs's and RoFormer's voices; the
+    // engine needs roformerModel; the voice kept is still Demucs's). musicOnly:
     // only the music is made (nothing is listened to; for making the music
     // of a song again). Before start().
     void setInstrumentalMethod(const QString& method, bool musicOnly = false);
+    QString instrumentalMethod() const { return m_method; }
     // The user's words, only to find where listening missed them: after the
     // first listening, the parts of the voice where lines could not be
     // timed (or where it sings and nothing was heard) are listened to again

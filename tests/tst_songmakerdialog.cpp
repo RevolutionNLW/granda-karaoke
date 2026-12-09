@@ -125,6 +125,7 @@ private slots:
     void theEditorFitsALaptopScreen();
     void openedFromSettingsOnlyWhereSongsAreMade();
     void theMusicCanBeMadeAgainTheOtherWay();
+    void theCleanestMusicIsMadeWhenTheEngineCan();
     void aSongGoesAllTheWayFromMakingToPlaying();
     void theWordsGivenAreTheFirstChoice();
     void aWordHeardButNotGivenNeverReachesTheSong();
@@ -859,6 +860,50 @@ void TestSongMakerDialog::theEditorFitsALaptopScreen()
     QCoreApplication::processEvents();
 }
 
+void TestSongMakerDialog::theCleanestMusicIsMadeWhenTheEngineCan()
+{
+    // An engine without the RoFormer weights: the first way, and asking for
+    // the cleanest says what to do.
+    makeSong(QStringLiteral("Clean"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
+    emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("ensemble"));
+    QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
+    QVERIFY(!m_dialog->isRemakingMusic());
+
+    // With them: new songs are made the cleanest way, said in the project;
+    // the other ways can still be chosen (undoably).
+    const QString engine = QDir(m_data->path()).filePath(QStringLiteral("maker-engine"));
+    QFile json(QDir(engine).filePath(QStringLiteral("engine.json")));
+    QVERIFY(json.open(QIODevice::ReadOnly));
+    QByteArray text = json.readAll();
+    json.close();
+    text.replace("\"vadModel\"", "\"roformerModel\":\"roformer.ckpt\",\"vadModel\"");
+    QVERIFY(json.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    json.write(text);
+    json.close();
+    touch(QDir(engine).filePath(QStringLiteral("roformer.ckpt")));
+    m_answer = QMessageBox::Discard;  // leave the first song unsaved
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QTRY_COMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    makeSong(QStringLiteral("Cleaner"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("ensemble"));
+    QVERIFY(m_dialog->project().separationModel.contains(QStringLiteral("RoFormer")));
+    const QString cleanest = m_dialog->editor()->instrumental();
+    emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("difference"));
+    QTRY_VERIFY_WITH_TIMEOUT(m_dialog->project().instrumentalMethod.isEmpty(), 30000);
+    QVERIFY(m_dialog->editor()->instrumental() != cleanest);
+    m_dialog->editor()->undoStack()->undo();
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("ensemble"));
+    QCOMPARE(m_dialog->editor()->instrumental(), cleanest);
+    CLICK_SAVE(m_dialog);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    KaraokeProject saved;
+    QVERIFY(loadProject(m_dialog->songList()->item(0)->data(Qt::UserRole).toString(), &saved, nullptr));
+    QCOMPARE(saved.instrumentalMethod, QStringLiteral("ensemble"));
+}
+
 void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
 {
     makeSong(QStringLiteral("Again"), QStringLiteral("a little tune"));
@@ -878,7 +923,7 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     }));
     // Made again the other way (only the music: the words are kept).
     const auto lines = m_dialog->project().lyrics.lines;
-    emit editor->remakeMusicRequested();
+    emit editor->remakeMusicRequested(QStringLiteral("stems"));
     QTRY_COMPARE_WITH_TIMEOUT(m_dialog->project().instrumentalMethod, QStringLiteral("stems"), 30000);
     QVERIFY(!m_dialog->project().checked.contains(QStringLiteral("sound")));
     const QString other = editor->instrumental();
@@ -895,7 +940,7 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     editor->undoStack()->redo();
     QCOMPARE(editor->instrumental(), other);
     // Asked again: back to the first way at once (nothing made again).
-    emit editor->remakeMusicRequested();
+    emit editor->remakeMusicRequested(QStringLiteral("difference"));
     QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
     QCOMPARE(editor->instrumental(), first);
     editor->undoStack()->undo();
@@ -914,7 +959,7 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     // A saved song: made again the first way, saved; its work is tidied away.
     QVERIFY(m_dialog->editSong(projectPath));
     const QString songMusic = m_dialog->editor()->instrumental();
-    emit m_dialog->editor()->remakeMusicRequested();
+    emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("difference"));
     QTRY_VERIFY_WITH_TIMEOUT(m_dialog->project().instrumentalMethod.isEmpty(), 30000);
     QVERIFY(m_dialog->editor()->instrumental() != songMusic);
     QVERIFY(m_dialog->editor()->instrumental().startsWith(m_dialog->workFolder()));
@@ -925,7 +970,7 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     QVERIFY(QDir(m_dialog->workFolder()).entryList({QStringLiteral("remake-*")}, QDir::Dirs).isEmpty());
     // Started and left: the work goes, nothing is changed.
     QVERIFY(m_dialog->editSong(projectPath));
-    emit m_dialog->editor()->remakeMusicRequested();
+    emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("stems"));
     QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
     QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
     QVERIFY(QDir(m_dialog->workFolder()).entryList({QStringLiteral("remake-*")}, QDir::Dirs).isEmpty());

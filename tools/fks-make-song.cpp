@@ -350,8 +350,9 @@ int main(int argc, char** argv)
     if (!supplied.isEmpty())
         job.setWordsToTime(supplied);
     const QString way = parser.value(QStringLiteral("music-way"));
-    if (!way.isEmpty() && way != QLatin1String("difference") && way != QLatin1String("stems")) {
-        out << "--music-way is difference or stems" << Qt::endl;
+    if (!way.isEmpty() && way != QLatin1String("difference") && way != QLatin1String("stems")
+        && way != QLatin1String("ensemble")) {
+        out << "--music-way is difference, stems or ensemble" << Qt::endl;
         return 1;
     }
     job.setInstrumentalMethod(way.isEmpty() ? QStringLiteral("difference") : way);
@@ -455,6 +456,10 @@ int main(int argc, char** argv)
     if (way == QLatin1String("stems")) {
         project.instrumentalMethod = way;
         project.separationModel = setup->separationModel + QStringLiteral("; instrumental = the model's own");
+    } else if (way == QLatin1String("ensemble")) {
+        project.instrumentalMethod = way;
+        project.separationModel = setup->separationModel
+                                  + QStringLiteral(" + Mel-Band RoFormer (Kim) vocals, averaged; instrumental = original - vocals");
     }
     if (project.level.measured)
         out << QStringLiteral("Music: peak %1 dBFS, average %2 dBFS, clipped in %3 place(s) (%4 ms)")

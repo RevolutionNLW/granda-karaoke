@@ -101,6 +101,7 @@ private slots:
     void cancelWhileListening();
     void listeningProblemIsReported();
     void theMusicIsMadeAgainOnItsOwn();
+    void theCleanestMusicNeedsItsWeights();
     void wordsMissedAreListenedForAgain();
     void theToolListensAgainToo();
     void aPartTheEngineIsStuckOnIsGivenUp();
@@ -238,6 +239,49 @@ void TestSongMakerEngine::listeningProblemIsReported()
     const Run run = runJob(job);
     QCOMPARE(run.stage, MakeJob::Stage::Failed);
     QVERIFY(job.message().contains(QStringLiteral("listening")));
+}
+
+void TestSongMakerEngine::theCleanestMusicNeedsItsWeights()
+{
+    // An engine set up before the cleaner way: refused with plain words,
+    // before anything runs.
+    QTemporaryDir work;
+    {
+        MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("old")));
+        job.setInstrumentalMethod(QStringLiteral("ensemble"), true);
+        QCOMPARE(job.instrumentalMethod(), QStringLiteral("ensemble"));
+        const Run run = runJob(job, {});
+        QCOMPARE(run.stage, MakeJob::Stage::Failed);
+        QVERIFY2(job.message().contains(QStringLiteral("setting up again")), qPrintable(job.message()));
+    }
+    // Named in engine.json, the weights must be there.
+    QTemporaryDir root;
+    const QString engine = makeEngineFolder(root.path());
+    QFile json(QDir(engine).filePath(QStringLiteral("engine.json")));
+    QVERIFY(json.open(QIODevice::ReadOnly));
+    QByteArray text = json.readAll();
+    json.close();
+    text.replace("\"torchHome\"", "\"roformerModel\":\"roformer.ckpt\",\"torchHome\"");
+    QVERIFY(json.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    json.write(text);
+    json.close();
+    QString why;
+    QVERIFY(!EngineSetup::load(engine, &why));
+    QVERIFY2(why.contains(QStringLiteral("roformer.ckpt")), qPrintable(why));
+    touch(QDir(engine).filePath(QStringLiteral("roformer.ckpt")));
+    const auto setup = EngineSetup::load(engine, &why);
+    QVERIFY2(setup, qPrintable(why));
+    QCOMPARE(setup->roformerModel, QDir(engine).absoluteFilePath(QStringLiteral("roformer.ckpt")));
+    // With them: made (the engine is given the weights; the fake refuses
+    // the ensemble without them).
+    MakeJob job(*setup, m_song, work.filePath(QStringLiteral("new")));
+    job.setInstrumentalMethod(QStringLiteral("ensemble"), true);
+    const Run run = runJob(job, {});
+    QCOMPARE(run.stage, MakeJob::Stage::Done);
+    QVERIFY(readAll(job.instrumentalMp3()).size() > 10000);
+    // Anything else is the first way.
+    job.setInstrumentalMethod(QStringLiteral("cleanest"));
+    QCOMPARE(job.instrumentalMethod(), QStringLiteral("difference"));
 }
 
 void TestSongMakerEngine::theMusicIsMadeAgainOnItsOwn()

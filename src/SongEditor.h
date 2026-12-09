@@ -173,9 +173,10 @@ signals:
     // The whole song's timing is to be refined (chosenLines: offered as
     // "only these").
     void refineTimingRequested(const QList<int>& chosenLines);
-    // "Make the Music Again": the window makes it (from the original) and
-    // gives it back with setInstrumental().
-    void remakeMusicRequested();
+    // "Make the Music Again" a given way ("ensemble", "difference" or
+    // "stems"): the window makes it (from the original) and gives it back
+    // with setInstrumental().
+    void remakeMusicRequested(const QString& method);
 
 private:
     friend class SnapshotCommand;

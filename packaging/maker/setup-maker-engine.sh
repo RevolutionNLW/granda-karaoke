@@ -9,7 +9,7 @@
 # git), CMake, and Python 3.12 (python.org or Homebrew); nothing else on the
 # system is changed.
 #
-# Downloads (about 3 GB, over HTTPS only, from the projects' own servers);
+# Downloads (about 4 GB, over HTTPS only, from the projects' own servers);
 # every file is checked against a SHA-256 recorded here or in the lock files
 # before it is used:
 #   - Python packages: engine/requirements-macos-arm64.lock (ready-built
@@ -18,7 +18,9 @@
 #   - whisper.cpp (MIT): an exact commit, built here with Metal;
 #   - models: Demucs htdemucs_ft weights (Meta), Whisper large-v3 q5_0, Silero VAD,
 #     and the word timing model (wav2vec 2.0 base fine-tuned on LibriSpeech
-#     960 h; Meta, MIT licence; 378 MB, as published for torchaudio).
+#     960 h; Meta, MIT licence; 378 MB, as published for torchaudio), and
+#     Kimberley Jensen's Mel-Band RoFormer vocal model (MIT licence; 913 MB,
+#     from Hugging Face) for the cleanest music (fks_roformer.py).
 #
 # Each installation goes into its own folder (versions/<date-time>); only
 # when it is complete and working does engine.json switch to it (one
@@ -45,6 +47,11 @@ DEMUCS_URL=https://dl.fbaipublicfiles.com/demucs/hybrid_transformer
 ALIGN_MODEL=wav2vec2_fairseq_base_ls960_asr_ls960.pth
 ALIGN_MODEL_SHA256=488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d
 ALIGN_URL=https://download.pytorch.org/torchaudio/models
+# The cleanest music ("ensemble", fks_roformer.py): Mel-Band RoFormer vocals
+# by Kimberley Jensen, MIT licence (huggingface.co/KimberleyJSN/melbandroformer).
+ROFORMER_MODEL=MelBandRoformer.ckpt
+ROFORMER_MODEL_SHA256=87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e
+ROFORMER_URL=https://huggingface.co/KimberleyJSN/melbandroformer/resolve/main
 # htdemucs_ft's four weight files as published by Meta.
 DEMUCS_WEIGHTS=(
     "f7e0c4bc-ba3fe64a.th ba3fe64ae8ef66ac9a4857222ce48efbdc5eb3ad375cb79dd13debee5aaa4066"
@@ -125,6 +132,15 @@ import torchaudio
 torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H.get_model()
 print('   word timing model loads')"
 
+say "Cleanest music: RoFormer script and weights (checked before they are loaded)"
+cp "$HERE/engine/fks_roformer.py" fks_roformer.py
+download "models/$ROFORMER_MODEL" "$ROFORMER_URL/$ROFORMER_MODEL" "$ROFORMER_MODEL_SHA256"
+venv/bin/python -I -c "
+import sys; sys.path.insert(0, '.')
+import fks_roformer
+fks_roformer.load('models/$ROFORMER_MODEL', 'cpu')
+print('   RoFormer weights load')"
+
 say "whisper.cpp (Metal, commit ${WHISPER_COMMIT:0:7})"
 git init --quiet whisper-src
 git -C whisper-src fetch --quiet --depth 1 https://github.com/ggml-org/whisper.cpp.git "$WHISPER_COMMIT"
@@ -157,6 +173,7 @@ cat > engine.json.partial <<EOF
   "whisperModel": "$VERSION/models/$WHISPER_MODEL",
   "whisperDtw": "large.v3",
   "vadModel": "$VERSION/models/$VAD_MODEL",
+  "roformerModel": "$VERSION/models/$ROFORMER_MODEL",
   "language": "en"
 }
 EOF

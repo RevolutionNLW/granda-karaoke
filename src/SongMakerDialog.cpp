@@ -61,6 +61,37 @@ using namespace maker;
 
 namespace {
 
+// A project's music method ("" is the first way) from the engine's name.
+QString projectMethod(const QString& method)
+{
+    return method == QLatin1String("stems") || method == QLatin1String("ensemble") ? method : QString();
+}
+
+QString methodWords(const QString& method)
+{
+    if (method == QLatin1String("ensemble"))
+        return QStringLiteral("the cleanest way (two models together)");
+    if (method == QLatin1String("stems"))
+        return QStringLiteral("from the model's own instruments");
+    return QStringLiteral("the first way (one model)");
+}
+
+QString separationModelFor(const QString& method)
+{
+    if (method == QLatin1String("ensemble"))
+        return QStringLiteral("htdemucs_ft + Mel-Band RoFormer (Kim) vocals, averaged; instrumental = original - vocals");
+    if (method == QLatin1String("stems"))
+        return QStringLiteral("htdemucs_ft; instrumental = the model's own");
+    return QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
+}
+
+// The music a new song's work was first made with (written when it starts;
+// work begun before the cleaner way existed has none: the first way).
+QString jobMethodFile(const QString& jobFolder)
+{
+    return QDir(jobFolder).filePath(QStringLiteral("music-method.txt"));
+}
+
 QLabel* label(const QString& text, QWidget* parent, const QString& objectName = {})
 {
     auto* l = new QLabel(text, parent);
@@ -739,6 +770,15 @@ void SongMakerDialog::startMaking()
     m_suppliedWords = m_computerWrites ? QString() : m_lyricsText->toPlainText();
     m_jobFolder = QDir(workFolder()).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces));
     m_job = new MakeJob(*setup, m_musicFile, m_jobFolder, this);
+    // The cleanest music when the engine can make it (two models together:
+    // clearly less voice left in the music, measured on real songs).
+    m_job->setInstrumentalMethod(setup->roformerModel.isEmpty() ? QStringLiteral("difference")
+                                                                : QStringLiteral("ensemble"));
+    if (QDir().mkpath(m_jobFolder)) {
+        QFile method(jobMethodFile(m_jobFolder));
+        if (method.open(QIODevice::WriteOnly))
+            method.write(projectMethod(m_job->instrumentalMethod()).toUtf8());
+    }
     // The words given, so that where they were not heard can be listened to
     // again (only their times are ever taken).
     if (!m_computerWrites)
@@ -847,7 +887,8 @@ void SongMakerDialog::onJobFinished()
     m_project.sourcePath = m_musicFile;
     m_project.sourceSize = QFileInfo(m_musicFile).size();
     m_project.sourceSha256 = fileSha256(m_musicFile);
-    m_project.separationModel = QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
+    m_project.instrumentalMethod = projectMethod(job->instrumentalMethod());
+    m_project.separationModel = separationModelFor(m_project.instrumentalMethod);
     m_project.created = QDateTime::currentDateTimeUtc();
     m_project.heard = heard.mid(0, kMaxProjectHeardWords);
     if (m_computerWrites) {
@@ -1431,7 +1472,9 @@ void SongMakerDialog::openEditor()
         m_voicePath = m_project.voiceFile.isEmpty() ? QString() : song.filePath(m_project.voiceFile);
     } else {
         // A new (or unfinished) song: the music as the engine first made it.
-        m_baseMethod.clear();
+        QFile method(jobMethodFile(m_jobFolder));
+        m_baseMethod = method.open(QIODevice::ReadOnly) ? projectMethod(QString::fromUtf8(method.readAll().trimmed()))
+                                                        : QString();
         m_baseInstrumental = QDir(m_jobFolder).filePath(QStringLiteral("instrumental.mp3"));
         m_baseLevel = readLevelFile(QDir(m_jobFolder).filePath(QStringLiteral("level.json")));
         m_voicePath = QDir(m_jobFolder).filePath(QStringLiteral("voice.mp3"));
@@ -1500,21 +1543,18 @@ void SongMakerDialog::stopRemaking()
 
 void SongMakerDialog::useMethod(const QString& method, const SoundLevel& level)
 {
-    m_editor->edit(method == QLatin1String("stems") ? QStringLiteral("Use the music made the other way")
-                                                    : QStringLiteral("Use the music made the first way"),
+    m_editor->edit(QStringLiteral("Use the music made ") + methodWords(method),
                    [&](KaraokeProject& p) {
                        p.instrumentalMethod = method;
                        p.level = level;
                        // Other music: what was said of the sound is asked again.
                        p.checked.removeAll(QStringLiteral("sound"));
-                       p.separationModel = method == QLatin1String("stems")
-                                               ? QStringLiteral("htdemucs_ft; instrumental = the model's own")
-                                               : QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
+                       p.separationModel = separationModelFor(method);
                        return true;
                    });
 }
 
-void SongMakerDialog::remakeMusic()
+void SongMakerDialog::remakeMusic(const QString& wanted)
 {
     if (!m_editor->isOpen())
         return;
@@ -1522,13 +1562,16 @@ void SongMakerDialog::remakeMusic()
         setStatus(QStringLiteral("The music is already being made again."));
         return;
     }
-    const QString other = m_project.instrumentalMethod == QLatin1String("stems") ? QString() : QStringLiteral("stems");
+    const QString other = projectMethod(wanted);
+    if (other == m_project.instrumentalMethod) {
+        setStatus(QStringLiteral("This music is already made %1.").arg(methodWords(other)));
+        return;
+    }
     // Made already: just listened to (and undoable like any change).
     if (const QString made = instrumentalFor(other); !made.isEmpty()) {
         useMethod(other, other == m_baseMethod ? m_baseLevel
                                                : readLevelFile(QDir(remakeFolder(other)).filePath(QStringLiteral("level.json"))));
-        setStatus(other.isEmpty() ? QStringLiteral("Back to the music made the first way.")
-                                  : QStringLiteral("Now the music made the other way."));
+        setStatus(QStringLiteral("Now the music made %1.").arg(methodWords(other)));
         return;
     }
     const QString source = m_project.sourcePath;
@@ -1556,6 +1599,12 @@ void SongMakerDialog::remakeMusic()
         setStatus(why, true);
         return;
     }
+    if (other == QLatin1String("ensemble") && setup->roformerModel.isEmpty()) {
+        setStatus(QStringLiteral("The Song Maker engine needs setting up again to make the cleanest music "
+                                 "(packaging/maker/setup-maker-engine.sh)."),
+                  true);
+        return;
+    }
     const QString folder = remakeFolder(other);
     QDir(folder).removeRecursively();
     if (!QDir().mkpath(folder)) {
@@ -1568,7 +1617,7 @@ void SongMakerDialog::remakeMusic()
     m_remakingFolder = folder;
     connect(job, &MakeJob::changed, this, [this, job] {
         if (job == m_remakeJob && job->stage() != MakeJob::Stage::Done)
-            setStatus(QStringLiteral("Making the music again the other way (%1 %): you can carry on checking.")
+            setStatus(QStringLiteral("Making the music again (%1 %): you can carry on checking.")
                           .arg(qRound(job->progress() * 100)));
     });
     connect(job, &MakeJob::finished, this, [this, job, folder, other] {
@@ -1589,10 +1638,12 @@ void SongMakerDialog::remakeMusic()
         if (!m_editor->isOpen())
             return;
         useMethod(other, readLevelFile(job->levelJson()));
-        setStatus(QStringLiteral("The music was made again the other way: listen to it. Undo goes back to the "
-                                 "first way."));
+        setStatus(QStringLiteral("The music was made again %1: listen to it. Undo goes back to the music "
+                                 "before.")
+                      .arg(methodWords(other)));
     });
-    qCInfo(lcUi).noquote() << "Song Maker: making the music again" << (other.isEmpty() ? "(difference)" : "(stems)");
+    qCInfo(lcUi).noquote() << "Song Maker: making the music again"
+                           << (other.isEmpty() ? QStringLiteral("difference") : other);
     job->start();
 }
 

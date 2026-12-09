@@ -40,7 +40,8 @@ struct KaraokeProject {
     // audio) that the MP3 with the opening was made from.
     QByteArray introMadeFrom;
     // How the music without the voice was made: "difference" (the original
-    // minus the voice; also when empty) or "stems" (the model's own).
+    // minus the voice; also when empty), "stems" (the model's own) or
+    // "ensemble" (the original minus the average of two models' voices).
     QString instrumentalMethod;
     QString voiceFile;          // the voice alone (MP3, for listening; may be missing)
     SoundLevel level;           // of the music without the voice

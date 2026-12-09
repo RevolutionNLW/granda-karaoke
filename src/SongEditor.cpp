@@ -261,10 +261,17 @@ SongEditor::SongEditor(QWidget* parent)
     m_refine = againMenu->addAction(tr("Refine Timing Automatically…"), this, &SongEditor::refineTiming);
     m_refine->setObjectName(QStringLiteral("editorRefineTiming"));
     againMenu->addSeparator();
-    againMenu->addAction(tr("Make the Music Again (the Other Way)"), this, [this] {
-        if (m_project)
-            emit remakeMusicRequested();
-    });
+    QMenu* remake = againMenu->addMenu(tr("Make the Music Again"));
+    remake->setObjectName(QStringLiteral("editorRemakeMusic"));
+    for (const auto& [method, text] :
+         {std::pair{QStringLiteral("ensemble"), tr("The Cleanest Way (Two Models Together)")},
+          std::pair{QStringLiteral("difference"), tr("The First Way (One Model)")},
+          std::pair{QStringLiteral("stems"), tr("The Model's Own Instruments")}}) {
+        remake->addAction(text, this, [this, method] {
+            if (m_project)
+                emit remakeMusicRequested(method);
+        });
+    }
     m_again->setMenu(againMenu);
     checkRow->addWidget(m_checkLabel, 1);
     checkRow->addWidget(m_nextCheck);

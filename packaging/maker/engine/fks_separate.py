@@ -44,8 +44,18 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--model", default="htdemucs_ft")
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--instrumental", default="difference", choices=["difference", "stems"])
+    parser.add_argument("--instrumental", default="difference", choices=["difference", "stems", "ensemble"])
+    # ensemble: the voice is also found by Mel-Band RoFormer (fks_roformer.py,
+    # these weights); the music is the original minus the average of the two
+    # voices. The voice kept (for listening and word timing) is Demucs's.
+    parser.add_argument("--roformer", default="")
     args = parser.parse_args()
+    if args.instrumental == "ensemble" and not args.roformer:
+        say(error="the cleaner music needs the RoFormer weights (--roformer)")
+        return 2
+    # Of the whole job, Demucs's part (the rest is RoFormer's, about three
+    # times as long on the reference Mac).
+    share = 0.25 if args.instrumental == "ensemble" else 1.0
 
     started = time.monotonic()
     try:
@@ -81,7 +91,7 @@ def main():
                 self._seen += 1
                 if self._total:
                     done = (state["model"] + self._seen / self._total) / models
-                    say(progress=round(min(done, 0.999), 3))
+                    say(progress=round(min(done * share, 0.999), 3))
             state["model"] += 1
 
     demucs.apply.tqdm.tqdm = Progress
@@ -111,6 +121,20 @@ def main():
     if args.instrumental == "stems":
         others = [i for i in range(len(model.sources)) if i != vocal_index]
         instrumental = sum(sources[i] for i in others).cpu().numpy().T[: len(mix)]
+    elif args.instrumental == "ensemble":
+        del sources, model
+        try:
+            import os
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import fks_roformer
+            roformer = fks_roformer.load(args.roformer, device)
+            other = fks_roformer.separate_voice(
+                roformer, torch.from_numpy(mix.T.copy()), device,
+                progress=lambda f: say(progress=round(min(share + (1 - share) * f, 0.999), 3))).numpy().T
+        except Exception as error:  # noqa: BLE001
+            say(error=f"the separation failed ({error})")
+            return 4
+        instrumental = mix - (vocals[: len(mix)] + other[: len(mix)]) / 2
     else:
         instrumental = mix - vocals[: len(mix)]
 

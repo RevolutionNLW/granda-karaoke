@@ -96,6 +96,7 @@ public:
     QCheckBox* openingChoice() const { return m_opening; }
     // The MP3 with the opening is being made before saving.
     bool makingOpening() const { return m_openingThread != nullptr; }
+    bool isRemakingMusic() const { return m_remakeJob != nullptr; }
     // The main window's playing changed (it started, paused, stopped,
     // finished, or moved to another song): the Play It buttons follow.
     void playbackChanged();
@@ -174,7 +175,7 @@ private:
     QString remakeFolder(const QString& method) const;
     QString instrumentalFor(const QString& method) const;
     QString currentInstrumental() const;
-    void remakeMusic();
+    void remakeMusic(const QString& method);
     void useMethod(const QString& method, const maker::SoundLevel& level);
     void stopRemaking();
     void releasePreview();
