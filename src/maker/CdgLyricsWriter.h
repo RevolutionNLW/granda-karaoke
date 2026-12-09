@@ -27,6 +27,10 @@ struct CdgLyricsStyle {
     std::uint32_t titleColour = 0x80D0F0;
     qint64 leadMs = 4000;   // first lyrics shown this long before they start
     qint64 holdMs = 250;    // a sung line stays this long before being replaced
+    // The FKS opening (maker/CdgIntro.h) in the first fksIntroMs (0: none).
+    // Everything else starts at fksIntroMs; the lyrics' times already
+    // include it.
+    qint64 fksIntroMs = 0;
 };
 
 struct CdgLyricsReport {

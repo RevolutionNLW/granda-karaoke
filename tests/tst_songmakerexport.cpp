@@ -17,10 +17,15 @@
 #include "maker/SongSaver.h"
 #include <cmath>
 #include <numbers>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include "maker/ReviewFlags.h"
 #include "maker/SoundLevel.h"
 #include "maker/PlaybackLyrics.h"
+#include "maker/CdgIntro.h"
+#include "maker/IntroAudio.h"
+#include "cdg/CdgEncoder.h"
+#include "lyrics/FksIntro.h"
 #include "lyrics/ModernLyrics.h"
 
 #include <QDir>
@@ -129,6 +134,11 @@ private slots:
     void theVoiceAndMusicMadeAgainGoWithTheSong();
     void soundLevelIsMeasured();
     void handWorkSurvivesSavingAndReopening();
+    void theOpeningIsExactlyThreeSecondsOfSilence();
+    void theOpeningIsKeptMadeAgainOrTurnedOff();
+    void aSongSavedBeforeTheOpeningGetsIt();
+    void theCdgOpeningFitsItsThreeSeconds();
+    void singingAtOnceIsOnScreenWhenTheMusicStarts();
 };
 
 namespace {
@@ -659,8 +669,9 @@ void TestSongMakerExport::modernLyricsAreShownOrTheCdgIsUsed()
         auto player = load(out.mp3Path);
         QVERIFY(player->modernLyrics());
         QCOMPARE(player->modernLyrics()->lines.size(), 2);
-        // Times as the player meets them: moved later by the MP3's delay.
-        QCOMPARE(player->modernLyrics()->lines[0].startMs, 1000 + kMp3LyricsOffsetMs);
+        // Times as the player meets them: moved later by the MP3's delay
+        // and the FKS opening.
+        QCOMPARE(player->modernLyrics()->lines[0].startMs, 1000 + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
         player->setKeySemitones(-1);
         player->setTempoPercent(110);
         player->play();
@@ -950,7 +961,9 @@ void TestSongMakerExport::theVoiceAndMusicMadeAgainGoWithTheSong()
     QVERIFY(loadProject(saved.projectPath, &loaded, &error));
     loaded.instrumentalMethod = QStringLiteral("stems");
     QVERIFY2(updateSavedSong(loaded, saved.projectPath, &error, again.mp3Path), qPrintable(error));
-    QCOMPARE(mp3Audio(readAll(saved.mp3Path)), mp3Audio(againBefore));
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    QCOMPARE(mp3Audio(readAll(folder.filePath(loaded.instrumentalFile))), mp3Audio(againBefore));
+    QCOMPARE(loaded.introMadeFrom, musicSha256(again.mp3Path));  // the opening was made again for it
     QCOMPARE(readAll(again.mp3Path), againBefore);
     lyrics::ModernLyrics shown;
     QString why;
@@ -1093,6 +1106,7 @@ void TestSongMakerExport::handWorkSurvivesSavingAndReopening()
         a.created = b.created = {};
         a.instrumentalFile = b.instrumentalFile;
         a.lyricsFile = b.lyricsFile;
+        a.introMadeFrom = b.introMadeFrom;
         return projectToJson(a) == projectToJson(b);
     };
     KaraokeProject reopened;
@@ -1106,12 +1120,433 @@ void TestSongMakerExport::handWorkSurvivesSavingAndReopening()
     QCOMPARE(reopened.countIns.size(), 2);  // the hand-made one, and the first line's
     QVERIFY(std::any_of(reopened.countIns.begin(), reopened.countIns.end(),
                         [](const CountIn& c) { return c.manual && c.entranceMs == 3000 && c.dots == 3; }));
-    // Saved again unchanged: still the same.
+    // Played: every time (count-in dots and entrances, the break, the beat
+    // anchors, lines and words) moved by the opening exactly once, on top of
+    // the MP3's 26 ms; the project keeps the music's own times.
+    const auto movedOnce = [&](qint64 by) {
+        lyrics::ModernLyrics shown;
+        QString whyNot;
+        if (!lyrics::loadFor(saved.mp3Path, &shown, &whyNot))
+            return QStringLiteral("not loaded: ") + whyNot;
+        KaraokeProject now;
+        if (!loadProject(saved.projectPath, &now, &whyNot))
+            return QStringLiteral("project: ") + whyNot;
+        const lyrics::ModernLyrics plain = modernLyricsFor(now, shown.audioSha256, shown.audioFile);
+        if (shown.introMs != by || plain.lines.size() != shown.lines.size()
+            || plain.countIns.size() != shown.countIns.size() || plain.sections.size() != shown.sections.size()
+            || plain.timing.anchors.size() != shown.timing.anchors.size() || plain.countIns.isEmpty()
+            || plain.sections.isEmpty() || plain.timing.anchors.size() < 2)
+            return QStringLiteral("not the same things");
+        if (plain.lines[0].startMs != now.lyrics.lines[0].startMs + kMp3LyricsOffsetMs)
+            return QStringLiteral("the MP3's own delay");
+        for (int i = 0; i < plain.lines.size(); ++i) {
+            if (shown.lines[i].startMs != plain.lines[i].startMs + by || shown.lines[i].endMs != plain.lines[i].endMs + by)
+                return QStringLiteral("line %1").arg(i);
+            for (int w = 0; w < plain.lines[i].words.size(); ++w)
+                if (shown.lines[i].words[w].startMs != plain.lines[i].words[w].startMs + by)
+                    return QStringLiteral("word %1 of line %2").arg(w).arg(i);
+        }
+        for (int i = 0; i < plain.countIns.size(); ++i) {
+            if (shown.countIns[i].entranceMs != plain.countIns[i].entranceMs + by
+                || shown.countIns[i].beatsMs.size() != plain.countIns[i].beatsMs.size())
+                return QStringLiteral("count-in %1").arg(i);
+            for (int d = 0; d < plain.countIns[i].beatsMs.size(); ++d)
+                if (shown.countIns[i].beatsMs[d] != plain.countIns[i].beatsMs[d] + by)
+                    return QStringLiteral("dot %1 of count-in %2").arg(d).arg(i);
+        }
+        for (int i = 0; i < plain.sections.size(); ++i)
+            if (shown.sections[i].startMs != plain.sections[i].startMs + by
+                || shown.sections[i].endMs != plain.sections[i].endMs + by)
+                return QStringLiteral("section %1").arg(i);
+        for (int i = 0; i < plain.timing.anchors.size(); ++i)
+            if (shown.timing.anchors[i].ms != plain.timing.anchors[i].ms + by
+                || shown.timing.anchors[i].beat != plain.timing.anchors[i].beat)
+                return QStringLiteral("anchor %1").arg(i);
+        return QString();
+    };
+    QString moved = movedOnce(lyrics::kFksIntroMs);
+    QVERIFY2(moved.isEmpty(), qPrintable(moved));
+    // Saved again unchanged (the MP3 with the opening kept): still the same,
+    // and moved still only once.
     QVERIFY2(updateSavedSong(reopened, saved.projectPath, &error), qPrintable(error));
     KaraokeProject again;
     QVERIFY(loadProject(saved.projectPath, &again, &error));
     QVERIFY(same(again, project));
+    moved = movedOnce(lyrics::kFksIntroMs);
+    QVERIFY2(moved.isEmpty(), qPrintable(moved));
+    // Without the opening: only the MP3's own 26 ms.
+    again.fksIntro = false;
+    QVERIFY2(updateSavedSong(again, saved.projectPath, &error), qPrintable(error));
+    moved = movedOnce(0);
+    QVERIFY2(moved.isEmpty(), qPrintable(moved));
+    QVERIFY(loadProject(saved.projectPath, &again, &error));
+    again.fksIntro = true;
+    QVERIFY(same(again, project));
     QCOMPARE(readAll(song.mp3Path), sourceBefore);  // the music it was made from: only read
+}
+
+namespace {
+
+// 16-bit stereo 44.1 kHz silence with a short loud click at each given
+// sample (both channels).
+QByteArray clickWav(int seconds, const QList<int>& clicks)
+{
+    const int rate = 44100;
+    QByteArray pcm(qsizetype(seconds) * rate * 4, '\0');
+    for (const int at : clicks) {
+        for (int i = at; i < at + 200; ++i) {
+            qToLittleEndian<qint16>(26000, pcm.data() + qsizetype(i) * 4);
+            qToLittleEndian<qint16>(26000, pcm.data() + qsizetype(i) * 4 + 2);
+        }
+    }
+    QByteArray header("RIFF");
+    const auto le32 = [&header](quint32 v) { char b[4]; qToLittleEndian(v, b); header.append(b, 4); };
+    const auto le16 = [&header](quint16 v) { char b[2]; qToLittleEndian(v, b); header.append(b, 2); };
+    le32(quint32(36 + pcm.size()));
+    header.append("WAVEfmt ");
+    le32(16); le16(1); le16(2); le32(rate); le32(rate * 4); le16(4); le16(16);
+    header.append("data");
+    le32(quint32(pcm.size()));
+    return header + pcm;
+}
+
+// The left channel of an MP3, decoded the way the player decodes it.
+QList<qint16> decodedLeft(const QString& mp3)
+{
+    QTemporaryDir dir;
+    const QString wav = dir.filePath(QStringLiteral("decoded.wav"));
+    QString error;
+    if (!convertAudio(mp3, wav, AudioTarget::Wav44kStereo, &error))
+        qFatal("decode failed: %s", qPrintable(error));
+    const QByteArray bytes = readAll(wav);
+    const qsizetype data = bytes.indexOf("data") + 8;
+    QList<qint16> left;
+    for (qsizetype i = data; i + 4 <= bytes.size(); i += 4)
+        left.append(qFromLittleEndian<qint16>(bytes.constData() + i));
+    return left;
+}
+
+qsizetype firstLoud(const QList<qint16>& pcm, qsizetype from = 0)
+{
+    for (qsizetype i = from; i < pcm.size(); ++i) {
+        if (qAbs(pcm[i]) > 12000)
+            return i;
+    }
+    return -1;
+}
+
+// The lag (within lo..hi) at which `b` best matches `a` moved later.
+qsizetype bestLag(const QList<qint16>& a, const QList<qint16>& b, qsizetype lo, qsizetype hi)
+{
+    qsizetype best = lo;
+    double bestScore = -1e300;
+    for (qsizetype lag = lo; lag <= hi; ++lag) {
+        double score = 0;
+        for (qsizetype i = 0; i < a.size() && i + lag < b.size(); ++i)
+            score += double(a[i]) * double(b[i + lag]);
+        if (score > bestScore) {
+            bestScore = score;
+            best = lag;
+        }
+    }
+    return best;
+}
+
+KaraokeProject clickProject()
+{
+    KaraokeProject project;
+    project.lyrics.title = QStringLiteral("Click Song");
+    project.lyrics.artist = QStringLiteral("Test Singers");
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("first words\nlast words"));
+    project.lyrics.lines[0].startMs = 1000;  // the first click
+    project.lyrics.lines[0].endMs = 2000;
+    project.lyrics.lines[1].startMs = 4500;
+    project.lyrics.lines[1].endMs = 5000;    // the last word ends at the second click
+    QString error;
+    if (!completeTimes(project.lyrics, &error))
+        qFatal("%s", qPrintable(error));
+    return project;
+}
+
+} // namespace
+
+void TestSongMakerExport::theOpeningIsExactlyThreeSecondsOfSilence()
+{
+    // Clicks at exactly 1.000 s and 5.000 s of the music, made into an MP3
+    // as the Song Maker makes its music; the song saved with the opening.
+    QTemporaryDir dir;
+    const QString wav = dir.filePath(QStringLiteral("clicks.wav"));
+    QVERIFY(testmedia::writeFile(wav, clickWav(6, {44100, 5 * 44100})));
+    const QString music = dir.filePath(QStringLiteral("music.mp3"));
+    QString error;
+    QVERIFY2(convertAudio(wav, music, AudioTarget::Mp3, &error), qPrintable(error));
+    const QByteArray musicBefore = readAll(music);
+    const KaraokeProject project = clickProject();
+    SavedSong saved;
+    QVERIFY2(saveNewSong(project, music, dir.filePath(QStringLiteral("songs")), &saved, &error), qPrintable(error));
+    QCOMPARE(readAll(music), musicBefore);  // only read
+
+    // Decoded as the player decodes it: exactly kFksIntroSamples later, and
+    // nothing at all before the opening ends.
+    const QList<qint16> before = decodedLeft(music);
+    const QList<qint16> after = decodedLeft(saved.mp3Path);
+    qint16 loudest = 0;
+    for (qsizetype i = 0; i < lyrics::kFksIntroSamples; ++i)
+        loudest = std::max<qint16>(loudest, qint16(qAbs(after[i])));
+    QVERIFY2(loudest <= 2, "the opening is not silent");
+    const qsizetype firstClick = firstLoud(after);
+    QCOMPARE(bestLag(before, after, lyrics::kFksIntroSamples - 40, lyrics::kFksIntroSamples + 40),
+             qsizetype(lyrics::kFksIntroSamples));
+    const qsizetype lastClick = firstLoud(after, firstClick + 44100);
+    QCOMPARE(firstClick - firstLoud(before), qsizetype(lyrics::kFksIntroSamples));
+    QCOMPARE(lastClick - firstLoud(before, firstLoud(before) + 44100), qsizetype(lyrics::kFksIntroSamples));
+    QVERIFY(qAbs(double(after.size() - before.size())) < 2 * 1152 + lyrics::kFksIntroSamples);
+    QVERIFY(after.size() - before.size() > lyrics::kFksIntroSamples - 2 * 1152);
+    const double firstMs = firstClick * 1000.0 / 44100;
+    const double lastMs = lastClick * 1000.0 / 44100;
+    qInfo("clicks heard at %.2f ms and %.2f ms of the song with the opening", firstMs, lastMs);
+
+    // The modern lyrics: the first word starts, and the last word ends, just
+    // as its click is heard (never before; within the MP3 delay rounding).
+    lyrics::ModernLyrics shown;
+    QString why;
+    QVERIFY2(lyrics::loadFor(saved.mp3Path, &shown, &why), qPrintable(why));
+    QCOMPARE(shown.introMs, lyrics::kFksIntroMs);
+    QCOMPARE(shown.intro, QString::fromLatin1(lyrics::kFksIntroStyle));
+    const qint64 firstWord = shown.lines.first().words.first().startMs;
+    const qint64 lastWordEnd = shown.lines.last().words.last().endMs;
+    QCOMPARE(firstWord, 1000 + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+    QCOMPARE(lastWordEnd, 5000 + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+    QVERIFY2(double(firstWord) >= firstMs && double(firstWord) - firstMs < 2.0, "first word out of step");
+    QVERIFY2(double(lastWordEnd) >= lastMs && double(lastWordEnd) - lastMs < 2.0, "last word out of step");
+    QVERIFY(shown.durationMs >= 6000 + lyrics::kFksIntroMs);
+
+    // The CD+G: the opening (logo up, then black) before 3 s, then the
+    // song's screen; the first word is not coloured before its click.
+    cdg::CdgDecoder cdg;
+    const QByteArray cdgBytes = readAll(saved.cdgPath);
+    cdg.setData(std::vector<std::uint8_t>(cdgBytes.begin(), cdgBytes.end()));
+    QCOMPARE(cdg.trailingBytes(), std::size_t(0));
+    cdg.advanceTo(1500);
+    int lit = 0;
+    for (int y = 0; y < cdg::CdgDecoder::kHeight; ++y)
+        for (int x = 0; x < cdg::CdgDecoder::kWidth; ++x)
+            lit += (cdg.paletteColor(cdg.pixel(x, y)) & 0xFFFFFF) != 0;
+    QVERIFY2(lit > 500, "the logo is not shown during the opening");
+    cdg.advanceTo(2990);
+    for (int i = 0; i < 16; ++i)
+        QCOMPARE(cdg.paletteColor(i) & 0xFFFFFF, 0u);  // faded to black before the music
+    QCOMPARE(cdg.skippedInstructions(), std::size_t(0));
+    const auto sungPixels = [&cdg] {
+        int n = 0;
+        for (int y = 0; y < cdg::CdgDecoder::kHeight; ++y)
+            for (int x = 0; x < cdg::CdgDecoder::kWidth; ++x)
+                n += cdg.pixel(x, y) == 2;
+        return n;
+    };
+    cdg.advanceTo(firstWord - 1);
+    QCOMPARE(sungPixels(), 0);
+    cdg.advanceTo(firstWord + 600);
+    QVERIFY(sungPixels() > 0);
+
+    // The project keeps the music's own times; the music is kept as it was.
+    KaraokeProject reopened;
+    QVERIFY(loadProject(saved.projectPath, &reopened, &error));
+    QCOMPARE(reopened.lyrics.lines[0].startMs, qint64(1000));
+    QCOMPARE(reopened.lyrics.lines[1].endMs, qint64(5000));
+    QVERIFY(reopened.fksIntro);
+    QCOMPARE(reopened.instrumentalFile, QStringLiteral("Test Singers - Click Song.instrumental.mp3"));
+    QCOMPARE(readAll(QDir(saved.folder).filePath(reopened.instrumentalFile)), mp3Audio(musicBefore));
+    QCOMPARE(reopened.introMadeFrom, musicSha256(music));
+    // The pair plays, and the music kept beside it is not a song.
+    QVERIFY(resolveSongPair(saved.mp3Path).pair.isValid());
+    const QList<LibrarySong> library =
+        scanLibrary(dir.filePath(QStringLiteral("songs")), dir.filePath(QStringLiteral("library.sqlite")));
+    QCOMPARE(library.size(), 1);
+}
+
+void TestSongMakerExport::theOpeningIsKeptMadeAgainOrTurnedOff()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Click Song"),
+                               QStringLiteral("Test Singers"), 6);
+    KaraokeProject project = clickProject();
+    // Made beforehand (as the Song Maker does, so saving does not wait).
+    const QString made = work.filePath(QStringLiteral("opening.mp3"));
+    QString error;
+    QVERIFY2(makeIntroMp3(song.mp3Path, made, &error), qPrintable(error));
+    QVERIFY(introMp3Needed(project, {}, song.mp3Path));
+    SavedSong saved;
+    // One made for other music is refused.
+    QVERIFY(!saveNewSong(project, song.mp3Path, data.filePath(QStringLiteral("songs")), &saved, &error, {},
+                         IntroMp3{made, QByteArray(32, 'x')}));
+    QVERIFY2(saveNewSong(project, song.mp3Path, data.filePath(QStringLiteral("songs")), &saved, &error, {},
+                         IntroMp3{made, musicSha256(song.mp3Path)}),
+             qPrintable(error));
+    QCOMPARE(mp3Audio(readAll(saved.mp3Path)), mp3Audio(readAll(made)));
+    const QByteArray withOpening = readAll(saved.mp3Path);
+
+    // Only the lyrics changed: the same MP3, not made again.
+    KaraokeProject loaded;
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    QVERIFY(!introMp3Needed(loaded, saved.projectPath, QDir(saved.folder).filePath(loaded.instrumentalFile)));
+    loaded.lyrics.lines[0].startMs = 1100;
+    QVERIFY2(updateSavedSong(loaded, saved.projectPath, &error), qPrintable(error));
+    QCOMPARE(readAll(saved.mp3Path), withOpening);
+
+    // Turned off: the song plays from the music itself, times as before.
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    loaded.fksIntro = false;
+    QVERIFY2(updateSavedSong(loaded, saved.projectPath, &error), qPrintable(error));
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    QCOMPARE(loaded.instrumentalFile, QStringLiteral("Test Singers - Click Song.mp3"));
+    QVERIFY(loaded.introMadeFrom.isEmpty());
+    QVERIFY(!QFile::exists(QDir(saved.folder).filePath(QStringLiteral("Test Singers - Click Song.instrumental.mp3"))));
+    QCOMPARE(mp3Audio(readAll(saved.mp3Path)), mp3Audio(readAll(song.mp3Path)));
+    lyrics::ModernLyrics shown;
+    QString why;
+    QVERIFY2(lyrics::loadFor(saved.mp3Path, &shown, &why), qPrintable(why));
+    QCOMPARE(shown.introMs, qint64(0));
+    QVERIFY(shown.intro.isEmpty());
+    QCOMPARE(shown.lines[0].startMs, 1100 + kMp3LyricsOffsetMs);
+
+    // On again: made again from the music.
+    loaded.fksIntro = true;
+    QVERIFY(introMp3Needed(loaded, saved.projectPath, saved.mp3Path));
+    QVERIFY2(updateSavedSong(loaded, saved.projectPath, &error), qPrintable(error));
+    QVERIFY(loadProject(saved.projectPath, &loaded, &error));
+    QCOMPARE(readAll(QDir(saved.folder).filePath(loaded.instrumentalFile)), mp3Audio(readAll(song.mp3Path)));
+    QVERIFY2(lyrics::loadFor(saved.mp3Path, &shown, &why), qPrintable(why));
+    QCOMPARE(shown.lines[0].startMs, 1100 + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+}
+
+void TestSongMakerExport::aSongSavedBeforeTheOpeningGetsIt()
+{
+    // A song saved before the opening existed: its project has no word of
+    // it and its MP3 is the music itself.
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Click Song"),
+                               QStringLiteral("Test Singers"), 6);
+    KaraokeProject project = clickProject();
+    project.fksIntro = false;
+    SavedSong saved;
+    QString error;
+    QVERIFY2(saveNewSong(project, song.mp3Path, data.filePath(QStringLiteral("songs")), &saved, &error),
+             qPrintable(error));
+    QJsonObject json = QJsonDocument::fromJson(readAll(saved.projectPath)).object();
+    json.remove(QStringLiteral("fksIntro"));
+    json.remove(QStringLiteral("introMadeFrom"));
+    QVERIFY(testmedia::writeFile(saved.projectPath, QJsonDocument(json).toJson()));
+    const QByteArray oldMusic = mp3Audio(readAll(saved.mp3Path));
+
+    KaraokeProject old;
+    QVERIFY(loadProject(saved.projectPath, &old, &error));
+    QVERIFY(old.fksIntro);  // on, unless turned off
+    QCOMPARE(old.instrumentalFile, QStringLiteral("Test Singers - Click Song.mp3"));
+    QVERIFY(introMp3Needed(old, saved.projectPath, saved.mp3Path));
+    // Saved again (with nothing changed): the opening is added; the music and
+    // every time in the project stay as they were.
+    QVERIFY2(updateSavedSong(old, saved.projectPath, &error), qPrintable(error));
+    KaraokeProject now;
+    QVERIFY(loadProject(saved.projectPath, &now, &error));
+    QCOMPARE(readAll(QDir(saved.folder).filePath(now.instrumentalFile)), oldMusic);
+    QCOMPARE(now.lyrics.lines[0].startMs, old.lyrics.lines[0].startMs);
+    QCOMPARE(now.lyrics.lines[1].endMs, old.lyrics.lines[1].endMs);
+    lyrics::ModernLyrics shown;
+    QString why;
+    QVERIFY2(lyrics::loadFor(saved.mp3Path, &shown, &why), qPrintable(why));
+    QCOMPARE(shown.lines[0].startMs, 1000 + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+    QCOMPARE(readId3Tags(saved.mp3Path).title, QStringLiteral("Click Song"));
+}
+
+void TestSongMakerExport::singingAtOnceIsOnScreenWhenTheMusicStarts()
+{
+    // The singing starts with the music: the first page is drawn unseen
+    // while the opening is black and is all there at 3.000 s, before the
+    // first word (and never lit before 3 s).
+    KaraokeProject project = clickProject();
+    project.lyrics.lines = linesFromText(QStringLiteral(
+        "every word of a long first line right away\nand a second line under it\nthird\nfourth line here"));
+    for (int i = 0; i < project.lyrics.lines.size(); ++i) {
+        project.lyrics.lines[i].startMs = i * 1200;
+        project.lyrics.lines[i].endMs = i * 1200 + 1100;
+    }
+    QString error;
+    QVERIFY(completeTimes(project.lyrics, &error));
+    const QByteArray cdg = cdgFor(project, PlaybackIntro{lyrics::kFksIntroMs});
+    cdg::CdgDecoder decoder;
+    decoder.setData(std::vector<std::uint8_t>(cdg.begin(), cdg.end()));
+    const auto lit = [&decoder](qint64 at) {
+        decoder.reset();
+        decoder.advanceTo(at);
+        QImage frame(cdg::CdgDecoder::kWidth, cdg::CdgDecoder::kHeight, QImage::Format_ARGB32);
+        decoder.renderArgb32(reinterpret_cast<std::uint32_t*>(frame.bits()), frame.bytesPerLine() / 4);
+        int n = 0;
+        for (int y = 0; y < frame.height(); ++y)
+            for (int x = 0; x < frame.width(); ++x)
+                n += qGray(frame.pixel(x, y)) > 100;
+        return n;
+    };
+    QVERIFY(lit(1700) > 1000);  // the opening still shows
+    qint64 dark = 1700;
+    while (dark < lyrics::kFksIntroMs && lit(dark) > 0)
+        dark += 20;
+    qInfo("CD+G opening with the singing at once: dark from %lld ms", static_cast<long long>(dark));
+    QVERIFY(dark >= lyrics::kFksIntroMs - 1300);
+    QCOMPARE(lit(2995), 0);
+    const int atStart = lit(lyrics::kFksIntroMs + kMp3LyricsOffsetMs - 1);
+    QVERIFY(atStart > 1000);
+    QCOMPARE(lit(lyrics::kFksIntroMs + 10), atStart);  // all at once
+    // Nothing more of the page is drawn after that: what is lit later is
+    // only the sweep of the sung words (same pixels, other colour).
+    QCOMPARE(decoder.skippedInstructions(), std::size_t(0));
+}
+
+void TestSongMakerExport::theCdgOpeningFitsItsThreeSeconds()
+{
+    // Only standard instructions, finished (faded to black) before the music,
+    // with time to spare for the song's own screen.
+    cdg::CdgEncoder encoder;
+    drawFksIntro(encoder, lyrics::kFksIntroMs);
+    const std::int64_t last = cdg::CdgEncoder::packetTimeMs(encoder.packetCount() - 1);
+    qInfo("CD+G opening: %zu packets, the last at %lld ms", encoder.packetCount(), static_cast<long long>(last));
+    QVERIFY(last < lyrics::kFksIntroMs);
+    const CdgIntroPicture picture = cdgIntroPicture();
+    int logo = 0;
+    int name = 0;
+    for (int y = 0; y < picture.indices.height(); ++y) {
+        for (int x = 0; x < picture.indices.width(); ++x) {
+            const int i = picture.indices.pixelIndex(x, y);
+            logo += i >= 1 && i <= 6;
+            name += i == 9 || i == 10;
+            if (i != 0) {
+                // Inside the safe area of every player.
+                QVERIFY(x >= 6 && x < 294 && y >= 12 && y < 204);
+            }
+        }
+    }
+    QVERIFY(logo > 800);
+    QVERIFY(name > 200);
+    // The finished stream decodes cleanly from the start.
+    const std::vector<std::uint8_t> stream = encoder.finish(lyrics::kFksIntroMs);
+    cdg::CdgDecoder decoder;
+    decoder.setData(stream);
+    decoder.advanceTo(lyrics::kFksIntroMs);
+    QCOMPARE(decoder.skippedInstructions(), std::size_t(0));
+    // For looking at by eye: FKS_SNAPSHOT_DIR=<folder> (3x, as a player shows it).
+    const QString folder = qEnvironmentVariable("FKS_SNAPSHOT_DIR");
+    if (!folder.isEmpty()) {
+        decoder.reset();
+        for (const qint64 at : {800, 1300, 2000, 2700}) {
+            decoder.advanceTo(at);
+            QImage frame(cdg::CdgDecoder::kWidth, cdg::CdgDecoder::kHeight, QImage::Format_ARGB32);
+            decoder.renderArgb32(reinterpret_cast<std::uint32_t*>(frame.bits()), frame.bytesPerLine() / 4);
+            frame.scaled(frame.size() * 3).save(QDir(folder).filePath(QStringLiteral("cdg-opening-%1ms.png").arg(at)));
+        }
+    }
 }
 
 QTEST_MAIN(TestSongMakerExport)

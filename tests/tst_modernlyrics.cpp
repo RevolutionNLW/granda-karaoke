@@ -1,5 +1,6 @@
 // Modern lyrics (.fkslyrics): the format, its checks, what is on screen when,
 // and the painting. Invented lyrics only.
+#include "lyrics/FksIntro.h"
 #include "lyrics/LyricsPainter.h"
 #include "lyrics/ModernLyrics.h"
 
@@ -139,6 +140,7 @@ private slots:
     void theLongestTitlesStayOnTheSmallestScreen();
     void keptLayoutFollowsTheAreaWhenItMoves();
     void snapshots();
+    void theFksOpeningComesBeforeTheMusic();
 };
 
 void TestModernLyrics::roundTrip()
@@ -912,6 +914,67 @@ void TestModernLyrics::snapshots()
             render(m, at, size).save(QDir(folder).filePath(
                 QStringLiteral("modern-%1x%2-%3.png").arg(size.width()).arg(size.height()).arg(name)));
     }
+    // The FKS opening through its three seconds.
+    ModernLyrics opening = m;
+    opening.introMs = kFksIntroMs;
+    opening.intro = QString::fromLatin1(kFksIntroStyle);
+    for (const QSize size : {QSize(1920, 1080), QSize(1024, 768)}) {
+        for (const qint64 at : {500, 1000, 1700, 2300, 2800})
+            render(opening, at, size).save(QDir(folder).filePath(
+                QStringLiteral("opening-%1x%2-%3ms.png").arg(size.width()).arg(size.height()).arg(at)));
+    }
+}
+
+
+void TestModernLyrics::theFksOpeningComesBeforeTheMusic()
+{
+    // A song with the opening: every time is already 3 s later; the card is
+    // shown until then, the song's title page after it.
+    ModernLyrics m = song();
+    m.introMs = kFksIntroMs;
+    m.intro = QString::fromLatin1(kFksIntroStyle);
+    QVERIFY(screenAt(m, 0).fksIntro);
+    QVERIFY(screenAt(m, kFksIntroMs - 1).fksIntro);
+    QVERIFY(!screenAt(m, kFksIntroMs).fksIntro);
+    QVERIFY(screenAt(m, kFksIntroMs).titlePage);
+    // Kept through the file, and only within limits.
+    ModernLyrics back;
+    QString error;
+    QVERIFY2(parse(serialize(m), &back, &error), qPrintable(error));
+    QCOMPARE(back.introMs, kFksIntroMs);
+    QCOMPARE(back.intro, m.intro);
+    m.introMs = kMaxIntroMs + 1;
+    QVERIFY(!parse(serialize(m), &back, &error));
+    m.introMs = kFksIntroMs;
+    // Without the opening (or an opening this program does not know): no card.
+    ModernLyrics plain = m;
+    plain.intro = QStringLiteral("other");
+    QVERIFY(!screenAt(plain, 1000).fksIntro);
+    QVERIFY(!screenAt(song(), 1000).fksIntro);
+
+    // The approved logo is in the program, and the card shows it: bright in
+    // the middle once it has come up, dark again just before the music.
+    QVERIFY(!fksLogo().isNull());
+    QCOMPARE(fksLogo().size(), QSize(512, 512));
+    const auto lit = [&m](qint64 at) {
+        QImage image(640, 360, QImage::Format_ARGB32_Premultiplied);
+        QPainter p(&image);
+        paintLyrics(p, QRectF(0, 0, 640, 360), m, at);
+        p.end();
+        int n = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                n += qGray(image.pixel(x, y)) > 80;
+        return n;
+    };
+    QVERIFY(lit(0) < 50);
+    const int shown = lit(1700);
+    QVERIFY2(shown > 3000, qPrintable(QString::number(shown)));
+    QVERIFY(lit(kFksIntroMs - 20) < shown / 20);
+    const FksIntroState middle = fksIntroStateAt(1700);
+    QCOMPARE(middle.logo, 1.0);
+    QCOMPARE(middle.name, 1.0);
+    QCOMPARE(fksIntroStateAt(kFksIntroMs).fade, 0.0);
 }
 
 QTEST_MAIN(TestModernLyrics)

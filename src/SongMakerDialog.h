@@ -5,13 +5,18 @@
 #include "maker/MakerEngine.h"
 
 #include <QDialog>
+
+#include <atomic>
+#include <memory>
 #include <QMessageBox>
 #include <QPointer>
 
 #include <functional>
 
 class QButtonGroup;
+class QCheckBox;
 class QLabel;
+class QThread;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
@@ -87,6 +92,10 @@ public:
     QPushButton* goToCheckButton() const { return m_goToCheck; }
     QPushButton* pausePreviewButton() const { return m_pausePreview; }
     QPushButton* stopPreviewButton() const { return m_stopPreview; }
+    // The FKS opening for this song (on unless turned off).
+    QCheckBox* openingChoice() const { return m_opening; }
+    // The MP3 with the opening is being made before saving.
+    bool makingOpening() const { return m_openingThread != nullptr; }
     // The main window's playing changed (it started, paused, stopped,
     // finished, or moved to another song): the Play It buttons follow.
     void playbackChanged();
@@ -223,6 +232,7 @@ private:
     QPushButton* m_pausePreview = nullptr;
     QPushButton* m_stopPreview = nullptr;
     QPushButton* m_save = nullptr;
+    QCheckBox* m_opening = nullptr;
     QPushButton* m_reviewBack = nullptr;
     QLabel* m_status = nullptr;
 
@@ -247,6 +257,15 @@ private:
     QPointer<maker::MakeJob> m_remakeJob;
     QString m_remakingFolder;  // where m_remakeJob writes
     QString m_previewMp3;      // last given to the main window to play (Play It)
+    // The music with the FKS opening, made in the background before saving
+    // (saving starts again when it is ready).
+    QThread* m_openingThread = nullptr;
+    std::shared_ptr<std::atomic_bool> m_openingStop;
+    QString m_openingMp3;          // made, for the music whose SHA-256 is m_openingFrom
+    QByteArray m_openingFrom;
+    void makeOpening(const QString& music, const QByteArray& madeFrom);
+    void stopMakingOpening();
+    void syncOpeningChoice();
     maker::KaraokeProject m_project;
     QString m_projectPath;  // the saved song being edited (empty for a new one)
     bool m_filling = false;

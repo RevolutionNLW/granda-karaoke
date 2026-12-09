@@ -141,6 +141,10 @@ bool convertAudio(const QString& input, const QString& output, AudioTarget targe
         // exactly (VBR frames differ in size).
         encoder = QStringLiteral("lamemp3enc target=quality quality=2 ! xingmux");
         break;
+    case AudioTarget::Mp3Best:
+        caps = QStringLiteral("audio/x-raw,rate=44100,channels=2");
+        encoder = QStringLiteral("lamemp3enc target=quality quality=0 ! xingmux");
+        break;
     }
     const QString partial = output + QStringLiteral(".partial");
     QFile::remove(partial);

@@ -1,4 +1,9 @@
 #include "SongMakerDialog.h"
+#include <QEventLoop>
+#include "maker/IntroAudio.h"
+#include <QSignalBlocker>
+#include <QThread>
+#include <QCheckBox>
 
 #include "SongEditor.h"
 #include "RefineTimingDialog.h"
@@ -220,6 +225,7 @@ SongMakerDialog::~SongMakerDialog()
         m_job->cancel();
     stopRemaking();
     stopTimingWords();  // its work folder goes too
+    stopMakingOpening();
     // The editor's history goes with the window: that is not "undone back to
     // what was saved" (the kept copy of unsaved changes stays).
     if (m_editor) {
@@ -253,6 +259,9 @@ void SongMakerDialog::showPage(Page page)
         m_editor->releaseRecordings();  // nothing left reading files about to be removed
         releasePreview();
         m_editor->close();  // the music stops; what can be undone is forgotten
+        // A save waiting for its FKS opening is not made once the song is
+        // left (what was left unsaved stays unsaved).
+        stopMakingOpening();
         // Music made again for a saved song and not saved is not wanted (a
         // new song keeps it with its unfinished work).
         stopRemaking();
@@ -452,7 +461,7 @@ void SongMakerDialog::playSelected()
         setStatus(error, true);
         return;
     }
-    if (!m_context.preview(QFileInfo(paths.first()).dir().filePath(project.instrumentalFile)))
+    if (!m_context.preview(QFileInfo(paths.first()).dir().filePath(playedMp3File(project))))
         setStatus(QStringLiteral("The song could not be played."), true);
 }
 
@@ -536,9 +545,10 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
             continue;
         }
         const QDir dir = QFileInfo(path).dir();
-        const QString modern = dir.filePath(QFileInfo(project.instrumentalFile).completeBaseName()
-                                            + QStringLiteral(".fkslyrics"));
-        songs.append(ExportSong{dir.filePath(project.instrumentalFile), dir.filePath(project.lyricsFile),
+        // The MP3 that plays (with the FKS opening when the song has it).
+        const QString played = playedMp3File(project);
+        const QString modern = dir.filePath(QFileInfo(played).completeBaseName() + QStringLiteral(".fkslyrics"));
+        songs.append(ExportSong{dir.filePath(played), dir.filePath(project.lyricsFile),
                                 project.lyrics.title, project.lyrics.artist,
                                 QFileInfo::exists(modern) ? modern : QString()});
     }
@@ -1365,6 +1375,11 @@ QWidget* SongMakerDialog::buildReviewPage()
     m_stopPreview = button(QStringLiteral("Stop Playing"), page);
     m_stopPreview->setObjectName(QStringLiteral("stopPreview"));
     m_save = button(QStringLiteral("Save"), page);
+    m_opening = new QCheckBox(QStringLiteral("FKS opening"), page);
+    m_opening->setObjectName(QStringLiteral("fksOpening"));
+    m_opening->setToolTip(QStringLiteral(
+        "The song starts with 3 seconds of the Frankie's Karaoke Studio opening (the logo, then the music). "
+        "The lyrics are moved to match when the song is saved; the times here stay those of the music."));
     row->addWidget(back);
     row->addWidget(m_goToCheck);
     row->addStretch();
@@ -1376,8 +1391,19 @@ QWidget* SongMakerDialog::buildReviewPage()
     row->addWidget(m_pausePreview);
     row->addWidget(m_stopPreview);
     row->addSpacing(theme::px(12));
+    row->addWidget(m_opening);
     row->addWidget(m_save);
     layout->addLayout(row);
+    connect(m_opening, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_filling || !m_editor->isOpen() || m_project.fksIntro == on)
+            return;
+        m_editor->edit(on ? QStringLiteral("Start with the FKS opening") : QStringLiteral("No FKS opening"),
+                       [on](KaraokeProject& p) {
+                           p.fksIntro = on;
+                           return true;
+                       });
+    });
+    connect(m_editor->undoStack(), &QUndoStack::indexChanged, this, &SongMakerDialog::syncOpeningChoice);
 
     connect(m_lines, &QTableWidget::cellChanged, this, &SongMakerDialog::onLineEdited);
     connect(m_earlier, &QPushButton::clicked, this, [this] { shiftSelected(-200); });
@@ -1417,6 +1443,7 @@ void SongMakerDialog::openEditor()
         m_project.level = m_baseLevel;
     }
     m_editor->open(&m_project, currentInstrumental(), m_project.sourcePath, m_voicePath);
+    syncOpeningChoice();
 }
 
 QString SongMakerDialog::remakeRoot() const
@@ -1732,6 +1759,29 @@ void SongMakerDialog::saveCurrent()
         setStatus(QStringLiteral("Not ready to save: %1.").arg(error), true);
         return;
     }
+    if (makingOpening()) {
+        setStatus(QStringLiteral("Adding the FKS opening: the song is saved in a moment."));
+        return;
+    }
+    // The music with the FKS opening, made first in the background (saving
+    // starts again by itself when it is ready).
+    const bool newMusic = !m_projectPath.isEmpty() && m_project.instrumentalMethod != m_baseMethod;
+    const QString music = m_projectPath.isEmpty() || newMusic
+                              ? currentInstrumental()
+                              : QFileInfo(m_projectPath).dir().filePath(m_project.instrumentalFile);
+    IntroMp3 opening;
+    if (introMp3Needed(m_project, m_projectPath, music)) {
+        const QByteArray madeFrom = musicSha256(music);
+        if (madeFrom.isEmpty()) {
+            setStatus(QStringLiteral("The song could not be saved: its music cannot be read."), true);
+            return;
+        }
+        if (m_openingFrom != madeFrom || !QFileInfo::exists(m_openingMp3)) {
+            makeOpening(music, madeFrom);
+            return;
+        }
+        opening = IntroMp3{m_openingMp3, m_openingFrom};
+    }
     // Nothing may hold the song's files open while they are written or the
     // work folder is removed (on Windows an open file cannot be).
     stopRemaking();
@@ -1747,28 +1797,94 @@ void SongMakerDialog::saveCurrent()
         SavedSong saved;
         const QString voice = QDir(m_jobFolder).filePath(QStringLiteral("voice.mp3"));
         if (!saveNewSong(m_project, currentInstrumental(), songsFolder(), &saved, &error,
-                         QFileInfo::exists(voice) ? voice : QString())) {
+                         QFileInfo::exists(voice) ? voice : QString(), opening)) {
             failed(error);
             return;
         }
         qCInfo(lcUi).noquote() << "Song Maker: saved" << saved.mp3Path;
+        stopMakingOpening();
         discardWork();
         m_dirty = false;
         showPage(Page::Songs);
         setStatus(saved.note.isEmpty() ? QStringLiteral("Saved in My Karaoke Songs.")
                                        : QStringLiteral("Saved in My Karaoke Songs (%1).").arg(saved.note));
     } else {
-        const bool newMusic = m_project.instrumentalMethod != m_baseMethod;
-        if (!updateSavedSong(m_project, m_projectPath, &error, newMusic ? currentInstrumental() : QString())) {
+        if (!updateSavedSong(m_project, m_projectPath, &error, newMusic ? currentInstrumental() : QString(), opening)) {
             failed(error);
             return;
         }
+        stopMakingOpening();
         removeAutosave();
         m_dirty = false;
         m_recovered = false;
         showPage(Page::Songs);
         setStatus(QStringLiteral("Saved."));
     }
+}
+
+void SongMakerDialog::syncOpeningChoice()
+{
+    if (!m_opening)
+        return;
+    const QSignalBlocker block(m_opening);
+    m_opening->setChecked(m_project.fksIntro);
+}
+
+void SongMakerDialog::makeOpening(const QString& music, const QByteArray& madeFrom)
+{
+    stopMakingOpening();
+    QDir().mkpath(workFolder());
+    const QString out = QDir(workFolder()).filePath(
+        QStringLiteral("opening-%1.mp3").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+    auto stop = std::make_shared<std::atomic_bool>(false);
+    auto result = std::make_shared<QString>();
+    auto ok = std::make_shared<bool>(false);
+    QThread* thread = QThread::create([music, out, stop, result, ok] {
+        ConvertControl control;
+        control.stop = [stop] { return stop->load(); };
+        *ok = makeIntroMp3(music, out, result.get(), control);
+    });
+    m_openingThread = thread;
+    m_openingStop = stop;
+    const QPointer<SongMakerDialog> self(this);
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [self, thread, out, madeFrom, stop, result, ok] {
+        if (!self || self->m_openingThread != thread) {
+            QFile::remove(out);
+            return;
+        }
+        self->m_openingThread = nullptr;
+        self->m_save->setEnabled(true);
+        if (stop->load() || !*ok) {
+            QFile::remove(out);
+            if (!stop->load())
+                self->setStatus(QStringLiteral("The song could not be saved: the FKS opening could not be added (%1).")
+                                    .arg(*result), true);
+            return;
+        }
+        self->m_openingMp3 = out;
+        self->m_openingFrom = madeFrom;
+        self->saveCurrent();  // the opening is ready: save now
+    });
+    m_save->setEnabled(false);
+    setStatus(QStringLiteral("Adding the FKS opening: the song is saved in a moment."));
+    thread->start(QThread::LowPriority);
+}
+
+void SongMakerDialog::stopMakingOpening()
+{
+    if (m_openingThread) {
+        m_openingStop->store(true);
+        QThread* thread = m_openingThread;
+        m_openingThread = nullptr;
+        thread->wait();  // stops within a moment (the conversion checks the flag)
+        if (m_save)
+            m_save->setEnabled(true);
+    }
+    if (!m_openingMp3.isEmpty())
+        QFile::remove(m_openingMp3);
+    m_openingMp3.clear();
+    m_openingFrom.clear();
 }
 
 QString SongMakerDialog::draftPath() const
@@ -1841,6 +1957,17 @@ bool SongMakerDialog::leaveReview()
         return false;
     if (choice == QMessageBox::Save) {
         saveCurrent();
+        // Saving first makes the FKS opening (a few seconds): waited for
+        // here, and the song is saved when it is ready.
+        if (QThread* opening = m_openingThread) {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            while (m_openingThread == opening) {  // until its result is taken (and the song saved)
+                QEventLoop wait;
+                QTimer::singleShot(50, &wait, &QEventLoop::quit);
+                wait.exec(QEventLoop::ExcludeUserInputEvents);
+            }
+            QApplication::restoreOverrideCursor();
+        }
         return !m_dirty;  // stays if saving failed
     }
     removeAutosave();

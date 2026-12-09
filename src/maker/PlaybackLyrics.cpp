@@ -1,17 +1,20 @@
 #include "maker/PlaybackLyrics.h"
 
 #include "maker/CdgLyricsWriter.h"
+#include "lyrics/FksIntro.h"
 
 #include <algorithm>
 
 namespace maker {
 
-SongLyrics forPlayback(const SongLyrics& lyrics)
+SongLyrics forPlayback(const SongLyrics& lyrics, const PlaybackIntro& intro)
 {
     // Every time moves by the whole offset, the last words too: the MP3's
     // audio (and so its end) comes that much later as well.
     SongLyrics out = lyrics;
-    const auto shift = [](qint64 t) { return t < 0 ? t : t + kMp3LyricsOffsetMs; };
+    out.durationMs += intro.introMs;
+    const qint64 by = intro.shiftMs();
+    const auto shift = [by](qint64 t) { return t < 0 ? t : t + by; };
     for (LyricLine& line : out.lines) {
         line.startMs = shift(line.startMs);
         line.endMs = shift(line.endMs);
@@ -23,8 +26,9 @@ SongLyrics forPlayback(const SongLyrics& lyrics)
     return out;
 }
 
-QList<PlaybackCountIn> countInsForPlayback(const KaraokeProject& project)
+QList<PlaybackCountIn> countInsForPlayback(const KaraokeProject& project, const PlaybackIntro& intro)
 {
+    const qint64 by = intro.shiftMs();
     QList<PlaybackCountIn> out;
     for (const CountIn& c : project.countIns) {
         const QList<qint64> dots = clearCountInDotTimes(c, project.timing, project.lyrics);
@@ -32,26 +36,29 @@ QList<PlaybackCountIn> countInsForPlayback(const KaraokeProject& project)
             continue;
         PlaybackCountIn p;
         for (const qint64 t : dots)
-            p.dotsMs.append(t + kMp3LyricsOffsetMs);
-        p.entranceMs = c.entranceMs + kMp3LyricsOffsetMs;
+            p.dotsMs.append(t + by);
+        p.entranceMs = c.entranceMs + by;
         out.append(p);
     }
     return out;
 }
 
-QByteArray cdgFor(const KaraokeProject& project)
+QByteArray cdgFor(const KaraokeProject& project, const PlaybackIntro& intro)
 {
     QList<CdgCountIn> countIns;
-    for (const PlaybackCountIn& c : countInsForPlayback(project))
+    for (const PlaybackCountIn& c : countInsForPlayback(project, intro))
         countIns.append(CdgCountIn{c.dotsMs, c.entranceMs});
-    const std::vector<std::uint8_t> data = writeCdgLyrics(forPlayback(project.lyrics), {}, nullptr, countIns);
+    CdgLyricsStyle style;
+    style.fksIntroMs = intro.introMs;
+    const std::vector<std::uint8_t> data = writeCdgLyrics(forPlayback(project.lyrics, intro), style, nullptr, countIns);
     return QByteArray(reinterpret_cast<const char*>(data.data()), static_cast<qsizetype>(data.size()));
 }
 
 lyrics::ModernLyrics modernLyricsFor(const KaraokeProject& project, const QByteArray& audioSha256,
-                                     const QString& mp3FileName)
+                                     const QString& mp3FileName, const PlaybackIntro& intro)
 {
-    const SongLyrics played = forPlayback(project.lyrics);
+    const SongLyrics played = forPlayback(project.lyrics, intro);
+    const qint64 by = intro.shiftMs();
     lyrics::ModernLyrics m;
     m.title = played.title;
     m.artist = played.artist;
@@ -59,6 +66,9 @@ lyrics::ModernLyrics modernLyricsFor(const KaraokeProject& project, const QByteA
     m.durationMs = played.durationMs;
     m.audioSha256 = audioSha256;
     m.offsetMs = kMp3LyricsOffsetMs;
+    m.introMs = intro.introMs;
+    if (intro.introMs > 0)
+        m.intro = QLatin1String(lyrics::kFksIntroStyle);
     for (const LyricLine& line : played.lines) {
         lyrics::Line l;
         l.startMs = line.startMs;
@@ -70,7 +80,7 @@ lyrics::ModernLyrics modernLyricsFor(const KaraokeProject& project, const QByteA
     // Everything else moves with the words, and stays inside what a player
     // accepts (up to a few seconds past the end).
     const qint64 last = m.durationMs + lyrics::kEndSlackMs;
-    for (const PlaybackCountIn& c : countInsForPlayback(project)) {
+    for (const PlaybackCountIn& c : countInsForPlayback(project, intro)) {
         if (c.entranceMs <= last)
             m.countIns.append(lyrics::CountIn{c.dotsMs, c.entranceMs});
     }
@@ -79,8 +89,8 @@ lyrics::ModernLyrics modernLyricsFor(const KaraokeProject& project, const QByteA
     for (const SongSection& s : project.sections) {
         if (s.kind != QLatin1String("instrumental"))
             continue;
-        const qint64 start = s.startMs + kMp3LyricsOffsetMs;
-        const qint64 end = std::min(last, s.endMs + kMp3LyricsOffsetMs);
+        const qint64 start = s.startMs + by;
+        const qint64 end = std::min(last, s.endMs + by);
         if (end > start && m.sections.size() < lyrics::kMaxSections)
             m.sections.append(lyrics::Section{s.kind, start, end, s.label});
     }
@@ -88,7 +98,7 @@ lyrics::ModernLyrics modernLyricsFor(const KaraokeProject& project, const QByteA
     m.timing.confidence = project.timing.confidence;
     m.timing.manual = project.timing.tempoManual;
     for (const BeatAnchor& a : project.timing.anchors) {
-        const qint64 ms = a.ms + kMp3LyricsOffsetMs;
+        const qint64 ms = a.ms + by;
         if (ms <= last && m.timing.anchors.size() < lyrics::kMaxAnchors)
             m.timing.anchors.append(lyrics::TimingAnchor{a.beat, ms});
     }

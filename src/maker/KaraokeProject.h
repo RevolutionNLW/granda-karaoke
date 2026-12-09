@@ -26,7 +26,19 @@ struct KaraokeProject {
     QString sourcePath;         // the original recording (never changed)
     qint64 sourceSize = 0;
     QByteArray sourceSha256;    // of the original file, to recognise it again
-    QString instrumentalFile;   // the MP3 next to the project
+    // The music as it was made (MP3 next to the project): what the editor
+    // plays and every time in the project is measured on. With the FKS
+    // opening it is "<name>.instrumental.mp3" and the song plays from
+    // "<name>.mp3", made from it (see IntroAudio.h); without, the song plays
+    // from this file itself ("<name>.mp3").
+    QString instrumentalFile;
+    // The FKS opening: lyrics::kFksIntroMs of silence at the start of the MP3
+    // the song plays from, with the opening card. On unless turned off (also
+    // for songs saved before it existed).
+    bool fksIntro = true;
+    // With the opening: the SHA-256 of the music (instrumentalFile's MPEG
+    // audio) that the MP3 with the opening was made from.
+    QByteArray introMadeFrom;
     // How the music without the voice was made: "difference" (the original
     // minus the voice; also when empty) or "stems" (the model's own).
     QString instrumentalMethod;
@@ -57,6 +69,10 @@ struct KaraokeProject {
 // the song named by typed labels ("Verse", "Chorus": from each labelled
 // line to the end of the line before the next label).
 void updateAutomaticTiming(KaraokeProject& project);
+
+// The MP3 the song plays from (beside its CD+G, with the same name) inside
+// the song's folder.
+QString playedMp3File(const KaraokeProject& project);
 
 // What a project may hold (more is a damaged or hostile file): it is read
 // whole, so its size is limited before it is read.

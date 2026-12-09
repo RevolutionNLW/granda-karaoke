@@ -1,6 +1,7 @@
 #include "maker/CdgLyricsWriter.h"
 
 #include "cdg/CdgEncoder.h"
+#include "maker/CdgIntro.h"
 
 #include <QFont>
 #include <QFontMetrics>
@@ -44,6 +45,9 @@ struct PlacedWord {
     int x0;  // area x where the word's text begins and ends
     int x1;
 };
+
+// The longest the FKS opening is shortened by to draw a first page unseen.
+constexpr qint64 kMaxHiddenPageMs = 1200;
 
 struct DisplayLine {
     QList<PlacedWord> words;
@@ -211,6 +215,7 @@ std::vector<std::uint8_t> writeCdgLyrics(const SongLyrics& lyrics, const CdgLyri
     r.displayLines = static_cast<int>(lines.size());
 
     CdgEncoder encoder;
+    const qint64 start = std::max<qint64>(0, style.fksIntroMs);
     std::array<std::uint32_t, 16> palette{};
     palette.fill(style.background);
     palette[kBackground] = style.background;
@@ -218,30 +223,59 @@ std::vector<std::uint8_t> writeCdgLyrics(const SongLyrics& lyrics, const CdgLyri
     palette[kSung] = style.sung;
     palette[kTitle] = style.titleColour;
     palette[kDot] = style.sung;
-    encoder.setPalette(0, palette);
-    encoder.clear(0, kBackground);
 
     const qint64 firstStart = lines.isEmpty() ? lyrics.durationMs : lines.first().startMs;
-    qint64 lyricsFrom = std::max<qint64>(0, firstStart - style.leadMs);
+    qint64 lyricsFrom = std::max<qint64>(start, firstStart - style.leadMs);
     // The first page is up before any of its count-in dots are due.
     for (auto it = countInBefore.cbegin(); it != countInBefore.cend(); ++it) {
         if (it.key() < kSlots) {
             const QList<qint64>& d = it.value().dotsMs;
             const qint64 beat = d.size() > 1 ? d[1] - d[0] : 600;
-            lyricsFrom = std::min(lyricsFrom, std::max<qint64>(0, d.first() - beat - 250));
+            lyricsFrom = std::min(lyricsFrom, std::max<qint64>(start, d.first() - beat - 250));
         }
     }
     // Title page while the introduction plays (if there is time to read it).
-    if (lyricsFrom >= 2000) {
+    const bool titlePage = lyricsFrom - start >= 2000;
+    if (!titlePage)
+        lyricsFrom = start;
+
+    if (start > 0) {
+        // The FKS opening. When the singing starts at once, the first page
+        // is drawn unseen while the opening is black (all its colours are)
+        // and appears whole at `start` with the song's colours: the opening
+        // gives up the time that takes (at most kMaxHiddenPageMs).
+        CdgEncoder::Screen firstPage;
+        qint64 openingEnd = start;
+        if (!titlePage && !lines.isEmpty()) {
+            firstPage.assign(static_cast<std::size_t>(CdgEncoder::kWidth) * CdgEncoder::kHeight, kBackground);
+            for (int k = 0; k < std::min<int>(kSlots, static_cast<int>(lines.size())); ++k)
+                paintSlot(firstPage, k, &lines[k].mask, kUnsung);
+            CdgEncoder probe;
+            probe.clear(0, kBackground);
+            const qint64 needed = CdgEncoder::packetTimeMs(probe.drawScreen(0, firstPage)) + 40;
+            openingEnd = start - std::min(needed, kMaxHiddenPageMs);
+        }
+        drawFksIntro(encoder, openingEnd);
+        if (!firstPage.empty()) {
+            encoder.clear(openingEnd, kBackground);
+            encoder.drawScreen(openingEnd, firstPage);
+            lyricsFrom = CdgEncoder::packetTimeMs(encoder.setPalette(start, palette));
+        } else {
+            encoder.setPalette(start, palette);
+            encoder.clear(start, kBackground);
+        }
+    } else {
+        encoder.setPalette(start, palette);
+        encoder.clear(start, kBackground);
+    }
+    if (titlePage) {
         CdgEncoder::Screen title = encoder.screen();
         const QImage name = textMask(lyrics.title, lyricFont(style, style.pixelSize));
         const QImage by = textMask(lyrics.artist, lyricFont(style, std::max(style.minimumPixelSize, style.pixelSize * 2 / 3)));
         paintSlot(title, 1, &name, kUnsung);
         paintSlot(title, 2, &by, kTitle);
-        encoder.drawScreen(0, title);
+        encoder.drawScreen(start, title);
         encoder.clear(lyricsFrom, kBackground);
-    } else {
-        lyricsFrom = 0;
     }
 
     r.shortestLeadMs = std::numeric_limits<qint64>::max();
@@ -277,7 +311,7 @@ std::vector<std::uint8_t> writeCdgLyrics(const SongLyrics& lyrics, const CdgLyri
             for (int i = 0; i < n; ++i)
                 dotPixels(shown, i, true);
             const qint64 beat = dots.size() > 1 ? dots[1] - dots[0] : 600;
-            encoder.drawScreen(std::max<qint64>(0, dots.first() - beat), shown);
+            encoder.drawScreen(std::max<qint64>(start, dots.first() - beat), shown);
             // With more dots than fit, the first ones go before any is shown.
             const int skipped = int(dots.size()) - n;
             for (int i = 0; i < n; ++i) {

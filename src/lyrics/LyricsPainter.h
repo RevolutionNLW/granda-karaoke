@@ -72,6 +72,7 @@ struct ScreenState {
     int dotsLeft = 0;        // dots still shown
     bool titlePage = false;
     bool instrumental = false;
+    bool fksIntro = false;   // the FKS opening card (before the music starts)
 };
 
 ScreenState screenAt(const ModernLyrics& lyrics, const QList<Page>& pages, qint64 positionMs);

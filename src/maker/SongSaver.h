@@ -8,7 +8,11 @@
 // Saving songs made by the Karaoke Song Maker into the program's own
 // "My Karaoke Songs" folder. Each song has a folder of its own:
 //
-//   My Karaoke Songs/<Artist - Title>/<Artist - Title>.mp3   (instrumental, ID3 tags)
+//   My Karaoke Songs/<Artist - Title>/<Artist - Title>.mp3   (what plays: the music,
+//                                     with the FKS opening when it is on; ID3 tags)
+//                                    /<Artist - Title>.instrumental.mp3 (with the
+//                                     opening: the music as made, without it; the
+//                                     editor's and the project's times; not a song)
 //                                    /<Artist - Title>.cdg   (lyrics)
 //                                    /<Artist - Title>.fkslyrics (modern lyrics)
 //                                    /<Artist - Title>.fksproj (the editable project)
@@ -31,18 +35,36 @@ struct SavedSong {
     QString note;  // e.g. saved under another name because the name was taken
 };
 
+// The music with the FKS opening (makeIntroMp3), made beforehand so that
+// saving need not wait for it. madeFrom: musicSha256 of the music it was
+// made from (it is used only for that music).
+struct IntroMp3 {
+    QString path;
+    QByteArray madeFrom;
+};
+
 // Every lyric line must be timed. The instrumental MP3 is copied with title
-// and artist tags; the CD+G is written from the project's lyrics.
-// voiceMp3: the voice alone (optional).
+// and artist tags (with the opening: the MP3 with the opening gets them and
+// the music is kept beside it as it is); the CD+G and modern lyrics are
+// written from the project's lyrics, for the MP3 that plays.
+// voiceMp3: the voice alone (optional). intro: the MP3 with the opening, when
+// project.fksIntro (made here, which takes a few seconds, when not given).
 bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const QString& songsFolder,
-                 SavedSong* saved, QString* error, const QString& voiceMp3 = {});
+                 SavedSong* saved, QString* error, const QString& voiceMp3 = {}, const IntroMp3& intro = {});
 
 // After editing a saved song (its project file): the whole song folder is
 // written again (CD+G, MP3 tags, project) and swapped in for the old one.
 // newInstrumentalMp3: music made again, to use instead of the song's own
-// (optional); the voice alone is kept as it is.
+// (optional); the voice alone is kept as it is. The MP3 with the opening is
+// kept when it was made from the same music; otherwise it is made again
+// (from intro, when given).
 bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString* error,
-                     const QString& newInstrumentalMp3 = {});
+                     const QString& newInstrumentalMp3 = {}, const IntroMp3& intro = {});
+
+// Whether saving this project with this music (a saved song: projectPath)
+// would have to make the MP3 with the opening (and so could be given one made
+// beforehand).
+bool introMp3Needed(const KaraokeProject& project, const QString& projectPath, const QString& musicMp3);
 
 // Puts right what an interrupted save left (an old version moved aside but
 // not replaced is put back; unfinished staging goes). Returns, in plain

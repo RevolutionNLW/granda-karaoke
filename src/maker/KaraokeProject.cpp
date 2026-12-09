@@ -1,5 +1,7 @@
 #include "maker/KaraokeProject.h"
 
+#include <QFileInfo>
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -95,6 +97,14 @@ TimingMap timingFromJson(const QJsonObject& o, qint64 latestMs)
 
 } // namespace
 
+QString playedMp3File(const KaraokeProject& project)
+{
+    // The pair shares its name: "<name>.cdg" plays with "<name>.mp3".
+    if (project.lyricsFile.isEmpty())
+        return project.instrumentalFile;
+    return QFileInfo(project.lyricsFile).completeBaseName() + QStringLiteral(".mp3");
+}
+
 void updateAutomaticTiming(KaraokeProject& project)
 {
     project.countIns = automaticCountIns(project.lyrics, project.timing, project.countIns);
@@ -179,6 +189,8 @@ QByteArray projectToJson(const KaraokeProject& project)
                                                {QStringLiteral("sha256"), QString::fromLatin1(project.sourceSha256.toHex())}}},
         {QStringLiteral("instrumentalFile"), project.instrumentalFile},
         {QStringLiteral("instrumentalMethod"), project.instrumentalMethod},
+        {QStringLiteral("fksIntro"), project.fksIntro},
+        {QStringLiteral("introMadeFrom"), QString::fromLatin1(project.introMadeFrom.toHex())},
         {QStringLiteral("voiceFile"), project.voiceFile},
         {QStringLiteral("level"), levelToJson(project.level)},
         {QStringLiteral("lyricsFile"), project.lyricsFile},
@@ -234,6 +246,10 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
     p.instrumentalMethod = root.value(QStringLiteral("instrumentalMethod")).toString();
     if (p.instrumentalMethod != QLatin1String("stems"))
         p.instrumentalMethod.clear();
+    p.fksIntro = root.value(QStringLiteral("fksIntro")).toBool(true);
+    p.introMadeFrom = QByteArray::fromHex(root.value(QStringLiteral("introMadeFrom")).toString().toLatin1());
+    if (p.introMadeFrom.size() != 32)
+        p.introMadeFrom.clear();
     p.voiceFile = root.value(QStringLiteral("voiceFile")).toString();
     if (p.voiceFile.contains(QLatin1Char('/')) || p.voiceFile.contains(QLatin1Char('\\')) || p.voiceFile.startsWith(QLatin1Char('.')))
         p.voiceFile.clear();  // only ever a file beside the project

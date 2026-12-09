@@ -17,6 +17,9 @@ enum class AudioTarget {
     Wav44kStereo,  // 16-bit PCM, 44.1 kHz, stereo: input to separation
     Wav16kMono,    // 16-bit PCM, 16 kHz, mono: input to transcription
     Mp3,           // LAME VBR (about 190 kbit/s), 44.1 kHz stereo, Xing header, no tags
+    Mp3Best,       // the same at LAME's best VBR quality (about 245 kbit/s): for an MP3
+                   // made again from a decoded MP3 (the FKS opening), so it loses as
+                   // little as possible
 };
 
 struct ConvertControl {

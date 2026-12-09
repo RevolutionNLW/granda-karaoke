@@ -35,6 +35,8 @@ target_include_directories(fks_cdg PUBLIC src)
 # Modern timed lyrics (.fkslyrics) and their painting: used by the player
 # everywhere and by the Song Maker.
 add_library(fks_lyrics STATIC
+    src/lyrics/FksIntro.cpp
+    src/lyrics/FksIntro.h
     src/lyrics/LyricsPainter.cpp
     src/lyrics/LyricsPainter.h
     src/lyrics/ModernLyrics.cpp
@@ -42,6 +44,9 @@ add_library(fks_lyrics STATIC
 )
 target_include_directories(fks_lyrics PUBLIC src)
 target_link_libraries(fks_lyrics PUBLIC Qt6::Core Qt6::Gui)
+# The approved logo for the FKS opening (made from packaging/icon/app-icon-master.png).
+qt_add_resources(fks_lyrics fks_branding PREFIX "/branding" BASE resources/branding
+    FILES resources/branding/fks-logo-512.png)
 
 # Karaoke Song Maker: timed lyrics and their CD+G (Qt Gui for text).
 add_library(fks_maker STATIC
@@ -49,8 +54,12 @@ add_library(fks_maker STATIC
     src/maker/AudioConvert.h
     src/maker/BeatTracker.cpp
     src/maker/BeatTracker.h
+    src/maker/CdgIntro.cpp
+    src/maker/CdgIntro.h
     src/maker/CdgLyricsWriter.cpp
     src/maker/CdgLyricsWriter.h
+    src/maker/IntroAudio.cpp
+    src/maker/IntroAudio.h
     src/maker/KaraokeExport.cpp
     src/maker/KaraokeExport.h
     src/maker/KaraokeProject.cpp

@@ -60,11 +60,17 @@ struct ModernLyrics {
     qint64 durationMs = 0;
     QByteArray audioSha256;   // of the MP3's MPEG audio (tags excluded)
     qint64 offsetMs = 0;      // already added to every time (MP3 encoder delay)
+    // Silence at the start of the MP3 itself, before the music (the FKS
+    // opening): already added to every time, like offsetMs.
+    qint64 introMs = 0;
     Timing timing;
     QList<Section> sections;
     QList<Line> lines;
     QList<CountIn> countIns;
     QString style = QStringLiteral("dark-gold");
+    // What is shown during the introMs of silence: "fks" (the Frankie's
+    // Karaoke Studio opening card), or empty (the song's title page).
+    QString intro;
 };
 
 // Limits (also documented in the format).
@@ -78,6 +84,7 @@ inline constexpr int kMaxAnchors = 20000;
 inline constexpr int kMaxSections = 1000;
 inline constexpr qint64 kMaxDurationMs = 2LL * 60 * 60 * 1000;
 inline constexpr qint64 kEndSlackMs = 5000;
+inline constexpr qint64 kMaxIntroMs = 10000;
 
 // Reads and checks a sidecar. False with *error (plain words) for anything
 // that is not a complete, consistent, supported version-1 document.

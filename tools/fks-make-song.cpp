@@ -87,7 +87,38 @@ int main(int argc, char** argv)
     parser.addOption({QStringLiteral("refine"), QStringLiteral("time the words to the singing, as Refine Timing "
                                                                "Automatically (keep-hand or all)"),
                       QStringLiteral("which")});
+    parser.addOption({QStringLiteral("brand"),
+                      QStringLiteral("save a made song (or an unfinished one's draft.fksproj; only read) again as a new "
+                                     "song in --out, with the FKS opening (nothing separated or timed again)"),
+                      QStringLiteral("project")});
+    parser.addOption({QStringLiteral("no-opening"), QStringLiteral("with --brand: without the FKS opening")});
     parser.process(app);
+    if (parser.isSet(QStringLiteral("brand"))) {
+        const QString path = parser.value(QStringLiteral("brand"));
+        QString error;
+        KaraokeProject project;
+        if (!loadProject(path, &project, &error) || !parser.isSet(QStringLiteral("out"))) {
+            out << "needs a readable project (" << error << ") and --out" << Qt::endl;
+            return 1;
+        }
+        // The music as made (a saved song's, or an unfinished song's work)
+        // and its voice; times are the music's own: the opening moves them.
+        const QDir folder = QFileInfo(path).dir();
+        const QString music = folder.filePath(project.instrumentalFile.isEmpty() ? QStringLiteral("instrumental.mp3")
+                                                                                 : project.instrumentalFile);
+        QString voice = folder.filePath(project.voiceFile.isEmpty() ? QStringLiteral("voice.mp3") : project.voiceFile);
+        if (!QFileInfo::exists(voice))
+            voice.clear();
+        project.fksIntro = !parser.isSet(QStringLiteral("no-opening"));
+        project.introMadeFrom.clear();
+        SavedSong saved;
+        if (!saveNewSong(project, music, parser.value(QStringLiteral("out")), &saved, &error, voice)) {
+            out << "not saved: " << error << Qt::endl;
+            return 1;
+        }
+        out << "saved: " << saved.mp3Path << (project.fksIntro ? " (with the FKS opening)" : "") << Qt::endl;
+        return 0;
+    }
     if (parser.isSet(QStringLiteral("project"))) {
         QString error;
         KaraokeProject project;

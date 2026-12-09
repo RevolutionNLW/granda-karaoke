@@ -106,6 +106,7 @@ bool parse(const QByteArray& json, ModernLyrics* out, QString* error)
     l.title = root.value(QStringLiteral("title")).toString().left(300);
     l.artist = root.value(QStringLiteral("artist")).toString().left(300);
     l.style = root.value(QStringLiteral("display")).toObject().value(QStringLiteral("style")).toString(l.style).left(40);
+    l.intro = root.value(QStringLiteral("display")).toObject().value(QStringLiteral("intro")).toString().left(40);
     // The parts every file must have, of the right kind (a file without
     // lines would hide a good CD+G behind a blank screen).
     if (!root.value(QStringLiteral("audio")).isObject() || !root.value(QStringLiteral("lines")).isArray()
@@ -128,6 +129,9 @@ bool parse(const QByteArray& json, ModernLyrics* out, QString* error)
     if (audio.contains(QStringLiteral("offsetMs"))
         && !timeIn(audio.value(QStringLiteral("offsetMs")), -10000, 10000, &l.offsetMs))
         return fail(QStringLiteral("invalid offset"));
+    if (audio.contains(QStringLiteral("introMs"))
+        && !timeIn(audio.value(QStringLiteral("introMs")), 0, kMaxIntroMs, &l.introMs))
+        return fail(QStringLiteral("invalid introduction"));
     const qint64 last = l.durationMs + kEndSlackMs;
 
     // Lines and words.
@@ -264,7 +268,8 @@ QByteArray serialize(const ModernLyrics& l)
         {QStringLiteral("audio"), QJsonObject{{QStringLiteral("file"), l.audioFile},
                                               {QStringLiteral("durationMs"), l.durationMs},
                                               {QStringLiteral("audioSha256"), QString::fromLatin1(l.audioSha256.toHex())},
-                                              {QStringLiteral("offsetMs"), l.offsetMs}}},
+                                              {QStringLiteral("offsetMs"), l.offsetMs},
+                                              {QStringLiteral("introMs"), l.introMs}}},
         {QStringLiteral("timing"), QJsonObject{{QStringLiteral("meter"), l.timing.meter},
                                                {QStringLiteral("anchors"), anchors},
                                                {QStringLiteral("confidence"), l.timing.confidence},
@@ -272,7 +277,7 @@ QByteArray serialize(const ModernLyrics& l)
         {QStringLiteral("sections"), sections},
         {QStringLiteral("lines"), lines},
         {QStringLiteral("countIns"), countIns},
-        {QStringLiteral("display"), QJsonObject{{QStringLiteral("style"), l.style}}},
+        {QStringLiteral("display"), QJsonObject{{QStringLiteral("style"), l.style}, {QStringLiteral("intro"), l.intro}}},
     };
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }

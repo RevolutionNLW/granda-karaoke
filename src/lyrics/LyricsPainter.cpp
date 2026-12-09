@@ -1,5 +1,7 @@
 #include "lyrics/LyricsPainter.h"
 
+#include "lyrics/FksIntro.h"
+
 #include <QFont>
 #include <QFontMetricsF>
 #include <QHash>
@@ -705,6 +707,10 @@ QList<Page> pagesFor(const ModernLyrics& l, const QSizeF& area)
 ScreenState screenAt(const ModernLyrics& l, const QList<Page>& pages, qint64 positionMs)
 {
     ScreenState s;
+    if (l.intro == QLatin1String(kFksIntroStyle) && positionMs < l.introMs) {
+        s.fksIntro = true;
+        return s;
+    }
     if (pages.isEmpty())
         return s;
     if (positionMs < pages.first().showMs) {
@@ -778,6 +784,11 @@ void paintLyrics(QPainter& p, const QRectF& area, const ModernLyrics& l, qint64 
     PageCacheData& d = pc.data();
     const ScreenState state = screenAt(l, pages, positionMs);
 
+    if (state.fksIntro) {
+        paintFksIntro(p, area, positionMs, l.introMs);
+        p.restore();
+        return;
+    }
     if (state.titlePage) {
         if (!d.title)
             d.title = layOutTitle(l, area);
