@@ -4,6 +4,7 @@
 
 #include "AppStorage.h"
 #include "AudioOutputs.h"
+#include "GstMp3Startup.h"
 #include "KaraokePlayer.h"
 #include "SongPair.h"
 #include "library/Catalogue.h"
@@ -357,9 +358,21 @@ int run(const QString& reportPath, const QString& songPath, const QStringList& m
     checkDataFolder(report);
     checkSecureConnections(report, packaged);
     checkAudioComponents(report, packaged);
-    if (!songPath.isEmpty() && gst_is_initialized())
+    // MP3s are decoded below (the test song, the Song Maker's conversions)
+    // only where that is safe: where the decoders' start-up race exists (ARM)
+    // the guard must be in place, as the program itself requires.
+    bool mp3Safe = false;
+    if (gst_is_initialized()) {
+        QString detail;
+        const bool serialised = gstmp3::serialiseDecoderStartup(&detail);
+        mp3Safe = serialised || !gstmp3::guardRequired();
+        report.check(mp3Safe, QStringLiteral("MP3 decoders start one at a time"),
+                     serialised ? detail
+                                : detail + QStringLiteral(" (not needed on this processor)"));
+    }
+    if (!songPath.isEmpty() && mp3Safe)
         checkPlayback(report, songPath);
-    if (gst_is_initialized())
+    if (mp3Safe)
         checkSongMaker(report, packaged, songPath);
     if (gst_is_initialized()) {
         noteSoundOutputs(report);
