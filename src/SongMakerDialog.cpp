@@ -1418,6 +1418,9 @@ QWidget* SongMakerDialog::buildReviewPage()
     m_save = button(QStringLiteral("Save"), page);
     m_opening = new QCheckBox(QStringLiteral("FKS opening"), page);
     m_opening->setObjectName(QStringLiteral("fksOpening"));
+    // The row is as tall as its buttons: on Windows a check box can be a
+    // little taller, and the editor must still fit a laptop screen.
+    m_opening->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
     m_opening->setToolTip(QStringLiteral(
         "The song starts with 3 seconds of the Frankie's Karaoke Studio opening (the logo, then the music). "
         "The lyrics are moved to match when the song is saved; the times here stay those of the music."));
