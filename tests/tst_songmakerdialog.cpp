@@ -38,6 +38,8 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QScopeGuard>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QDirIterator>
 #include <QTest>
 #include <QUndoStack>
@@ -864,6 +866,13 @@ void TestSongMakerDialog::theEditorFitsALaptopScreen()
         QWidget* page = editor->parentWidget();
         QVERIFY2(page->height() <= page->parentWidget()->height(),
                  qPrintable(at + QStringLiteral(" page %1, room %2").arg(page->height()).arg(page->parentWidget()->height())));
+        // Nor sideways (a row of buttons too wide brings a scroll bar that
+        // takes height: Windows CI, 150 %).
+        const auto* scroll = qobject_cast<const QScrollArea*>(page->parentWidget()->parentWidget());
+        QVERIFY(scroll);
+        QVERIFY2(!scroll->horizontalScrollBar()->isVisible(),
+                 qPrintable(at + QStringLiteral(" needs %1 of %2 wide").arg(page->minimumSizeHint().width())
+                                     .arg(page->parentWidget()->width())));
         for (QWidget* w : std::initializer_list<QWidget*>{editor->playButton(), editor->timeline(), editor->lineTable(),
                                                           editor->preview(), m_dialog->saveButton()}) {
             QVERIFY2(w->isVisible() && w->width() > 0 && w->height() > 0, qPrintable(at + QLatin1Char(' ') + w->objectName()));

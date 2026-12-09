@@ -1379,7 +1379,12 @@ QWidget* SongMakerDialog::buildReviewPage()
     scroll->setWidget(page);
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(label(QStringLiteral("Words and Timing"), page, QStringLiteral("settingsSection")));
+    // The heading's line also holds the FKS opening choice (the row of
+    // buttons below has no width to spare on a laptop at 150 %).
+    auto* heading = new QHBoxLayout;
+    heading->addWidget(label(QStringLiteral("Words and Timing"), page, QStringLiteral("settingsSection")));
+    heading->addStretch();
+    layout->addLayout(heading);
     m_reviewHint = label(QString(), page, QStringLiteral("settingsHint"));
     layout->addWidget(m_reviewHint);
     m_editor = new SongEditor(page);
@@ -1416,11 +1421,9 @@ QWidget* SongMakerDialog::buildReviewPage()
     m_stopPreview = button(QStringLiteral("Stop Playing"), page);
     m_stopPreview->setObjectName(QStringLiteral("stopPreview"));
     m_save = button(QStringLiteral("Save"), page);
-    m_opening = new QCheckBox(QStringLiteral("FKS opening"), page);
+    m_opening = new QCheckBox(QStringLiteral("Start with the FKS opening"), page);
     m_opening->setObjectName(QStringLiteral("fksOpening"));
-    // The row is as tall as its buttons: on Windows a check box can be a
-    // little taller, and the editor must still fit a laptop screen.
-    m_opening->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
+    heading->addWidget(m_opening);
     m_opening->setToolTip(QStringLiteral(
         "The song starts with 3 seconds of the Frankie's Karaoke Studio opening (the logo, then the music). "
         "The lyrics are moved to match when the song is saved; the times here stay those of the music."));
@@ -1435,7 +1438,6 @@ QWidget* SongMakerDialog::buildReviewPage()
     row->addWidget(m_pausePreview);
     row->addWidget(m_stopPreview);
     row->addSpacing(theme::px(12));
-    row->addWidget(m_opening);
     row->addWidget(m_save);
     layout->addLayout(row);
     connect(m_opening, &QCheckBox::toggled, this, [this](bool on) {
