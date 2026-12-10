@@ -80,6 +80,10 @@ public:
     // could not be made or changed nothing. Edits with the same mergeId one
     // after another are undone together.
     using Change = std::function<bool(maker::KaraokeProject&)>;
+    // Whether the music made a way ("ensemble", "difference", "stems") is
+    // ready to listen to at once (shown in Make the Music Again).
+    void setMusicReady(std::function<bool(const QString& method)> ready) { m_musicReady = std::move(ready); }
+    QMenu* remakeMenuForTesting() const { return m_remakeMenu; }
     bool edit(const QString& what, const Change& change, int mergeId = -1);
     // The project was replaced from outside (shown again; undo history kept).
     void refresh();
@@ -265,4 +269,6 @@ private:
     QAction* m_refine = nullptr;
     std::shared_ptr<std::atomic_bool> m_stop;
     QList<QPointer<QThread>> m_threads;
+    std::function<bool(const QString&)> m_musicReady;
+    QMenu* m_remakeMenu = nullptr;
 };

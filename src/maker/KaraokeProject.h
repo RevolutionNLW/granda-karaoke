@@ -37,8 +37,11 @@ struct KaraokeProject {
     // for songs saved before it existed).
     bool fksIntro = true;
     // With the opening: the SHA-256 of the music (instrumentalFile's MPEG
-    // audio) that the MP3 with the opening was made from.
+    // audio) that the MP3 with the opening was made from, and the length of
+    // the opening it was made with (a song saved before this was recorded:
+    // lyrics::kFksIntroMsBeforeRecorded). The lyrics are moved by that length.
     QByteArray introMadeFrom;
+    qint64 introMadeMs = 0;
     // How the music without the voice was made: "difference" (the original
     // minus the voice; also when empty), "stems" (the model's own) or
     // "ensemble" (the original minus the average of two models' voices).

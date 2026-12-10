@@ -12,6 +12,7 @@
 #include "maker/AudioConvert.h"
 #include "maker/CdgLyricsWriter.h"
 #include "maker/KaraokeExport.h"
+#include "maker/KeptMusic.h"
 #include "maker/LyricsEditing.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
@@ -19,6 +20,7 @@
 #include "maker/ReviewFlags.h"
 #include "maker/PlaybackLyrics.h"
 #include "maker/BeatTracker.h"
+#include "lyrics/FksIntro.h"
 #include "lyrics/ModernLyrics.h"
 #include "maker/SongSaver.h"
 #include "maker/SoundLevel.h"
@@ -1402,6 +1404,9 @@ QWidget* SongMakerDialog::buildReviewPage()
         changed();
     });
     connect(m_editor, &SongEditor::remakeMusicRequested, this, &SongMakerDialog::remakeMusic);
+    m_editor->setMusicReady([this](const QString& method) {
+        return !instrumentalFor(projectMethod(method)).isEmpty();
+    });
     connect(m_editor, &SongEditor::timeWordsRequested, this, &SongMakerDialog::timeWords);
     connect(m_editor, &SongEditor::refineTimingRequested, this, &SongMakerDialog::refineTiming);
     // After the undo history has moved (an edit, undo or redo).
@@ -1425,8 +1430,9 @@ QWidget* SongMakerDialog::buildReviewPage()
     m_opening->setObjectName(QStringLiteral("fksOpening"));
     heading->addWidget(m_opening);
     m_opening->setToolTip(QStringLiteral(
-        "The song starts with 3 seconds of the Frankie's Karaoke Studio opening (the logo, then the music). "
-        "The lyrics are moved to match when the song is saved; the times here stay those of the music."));
+        "The song starts with %1 seconds of the Frankie's Karaoke Studio opening (the logo, then the music). "
+        "The lyrics are moved to match when the song is saved; the times here stay those of the music.")
+                              .arg(lyrics::kFksIntroMs / 1000.0));
     row->addWidget(back);
     row->addWidget(m_goToCheck);
     row->addStretch();
@@ -1471,6 +1477,7 @@ QWidget* SongMakerDialog::buildReviewPage()
 void SongMakerDialog::openEditor()
 {
     stopRemaking();
+    m_keptChecked.clear();
     if (m_jobFolder.isEmpty()) {
         const QDir song = QFileInfo(m_projectPath).dir();
         m_baseInstrumental = song.filePath(m_project.instrumentalFile);
@@ -1518,7 +1525,26 @@ QString SongMakerDialog::instrumentalFor(const QString& method) const
     if (method == m_baseMethod)
         return m_baseInstrumental;
     const QString path = QDir(remakeFolder(method)).filePath(QStringLiteral("instrumental.mp3"));
-    return QFileInfo::exists(path) ? path : QString();
+    if (QFileInfo::exists(path))
+        return path;
+    // Made before, in another session, and kept: checked in full when first
+    // found (and again before it is chosen or saved: keptNow), looked for
+    // again whenever it is not there.
+    const QString known = m_keptChecked.value(method);
+    if (!known.isEmpty() && QFileInfo::exists(known))
+        return known;
+    const QString found = keptMusic(m_context.dataFolder, m_project.sourceSha256, method);
+    if (found.isEmpty())
+        m_keptChecked.remove(method);
+    else
+        m_keptChecked.insert(method, found);
+    return found;
+}
+
+QString SongMakerDialog::keptNow(const QString& method) const
+{
+    m_keptChecked.remove(method);
+    return instrumentalFor(method);
 }
 
 QString SongMakerDialog::currentInstrumental() const
@@ -1573,9 +1599,10 @@ void SongMakerDialog::remakeMusic(const QString& wanted)
         return;
     }
     // Made already: just listened to (and undoable like any change).
-    if (const QString made = instrumentalFor(other); !made.isEmpty()) {
-        useMethod(other, other == m_baseMethod ? m_baseLevel
-                                               : readLevelFile(QDir(remakeFolder(other)).filePath(QStringLiteral("level.json"))));
+    if (const QString made = keptNow(other); !made.isEmpty()) {
+        useMethod(other, other == m_baseMethod
+                             ? m_baseLevel
+                             : readLevelFile(QFileInfo(made).dir().filePath(QStringLiteral("level.json"))));
         setStatus(QStringLiteral("Now the music made %1.").arg(methodWords(other)));
         return;
     }
@@ -1637,9 +1664,15 @@ void SongMakerDialog::remakeMusic(const QString& wanted)
                 setStatus(QStringLiteral("The music could not be made again: %1").arg(job->message()), true);
             return;
         }
-        // Only the music is kept.
+        // Only the music is kept: here while the song is open, and in the
+        // program's kept music, to be chosen again at once another time.
         QDir(QDir(folder).filePath(QStringLiteral("sep"))).removeRecursively();
         QFile::remove(QDir(folder).filePath(QStringLiteral("mix.wav")));
+        QString why;
+        if (!keepMusic(m_context.dataFolder, m_project.sourceSha256, other,
+                       QDir(folder).filePath(QStringLiteral("instrumental.mp3")), readLevelFile(job->levelJson()), &why))
+            qCWarning(lcUi).noquote() << "Song Maker: the music made again could not be kept:" << why;
+        m_keptChecked.remove(other);
         if (!m_editor->isOpen())
             return;
         useMethod(other, readLevelFile(job->levelJson()));
@@ -1775,24 +1808,48 @@ void SongMakerDialog::previewCurrent()
     const QString folder = m_jobFolder.isEmpty() ? QDir(workFolder()).filePath(QStringLiteral("preview")) : m_jobFolder;
     QDir().mkpath(folder);
     const QString mp3 = QDir(folder).filePath(QStringLiteral("preview.mp3"));
-    const QString source = currentInstrumental();
+    QString source = currentInstrumental();
+    // With the FKS opening it plays as the saved song will: the MP3 with the
+    // opening (made first, in the background, when it is not ready yet).
+    PlaybackIntro intro;
+    if (m_project.fksIntro) {
+        if (makingOpening()) {
+            setStatus(m_openingThen == OpeningThen::Save
+                          ? QStringLiteral("Adding the FKS opening: the song is saved in a moment.")
+                          : QStringLiteral("Adding the FKS opening: the song plays in a moment."));
+            return;
+        }
+        const QByteArray madeFrom = musicSha256(source);
+        if (madeFrom.isEmpty()) {
+            setStatus(QStringLiteral("The song could not be prepared for playing."), true);
+            return;
+        }
+        const QString ready = openingReadyFor(source, madeFrom);
+        if (ready.isEmpty()) {
+            makeOpening(source, madeFrom, OpeningThen::Play);
+            return;
+        }
+        source = ready;
+        intro.introMs = lyrics::kFksIntroMs;
+    }
     // The last one may still be playing (and so open) in the main window.
     m_previewMp3 = mp3;
     releasePreview();
     QFile::remove(mp3);
     // Exactly what will be saved and exported: the CD+G and the modern
-    // lyrics, with the MP3's start-up delay allowed for.
+    // lyrics, with the MP3's start-up delay and the opening allowed for.
     KaraokeProject preview = m_project;
     preview.lyrics = lyrics;
     updateAutomaticTiming(preview);
-    const QByteArray cdg = cdgFor(preview);
+    const QByteArray cdg = cdgFor(preview, intro);
     const auto write = [](const QString& path, const QByteArray& bytes) {
         QSaveFile file(path);
         return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
     };
     if (!QFile::copy(source, mp3) || !write(QDir(folder).filePath(QStringLiteral("preview.cdg")), cdg)
         || !write(QDir(folder).filePath(QStringLiteral("preview.fkslyrics")),
-                  lyrics::serialize(modernLyricsFor(preview, lyrics::mp3AudioSha256(mp3), QStringLiteral("preview.mp3"))))) {
+                  lyrics::serialize(modernLyricsFor(preview, lyrics::mp3AudioSha256(mp3), QStringLiteral("preview.mp3"),
+                                                    intro)))) {
         setStatus(QStringLiteral("The song could not be prepared for playing."), true);
         return;
     }
@@ -1816,7 +1873,18 @@ void SongMakerDialog::saveCurrent()
         return;
     }
     if (makingOpening()) {
+        // (Also when it was being made to play it: saving comes first.)
+        m_openingThen = OpeningThen::Save;
+        m_save->setEnabled(false);
         setStatus(QStringLiteral("Adding the FKS opening: the song is saved in a moment."));
+        return;
+    }
+    // Other music than the song's own: still there and whole (checked again).
+    if (m_project.instrumentalMethod != m_baseMethod && keptNow(m_project.instrumentalMethod).isEmpty()) {
+        setStatus(QStringLiteral("The song could not be saved: the music made %1 is no longer there. Choose it "
+                                 "again with Make the Music Again.")
+                      .arg(methodWords(m_project.instrumentalMethod)),
+                  true);
         return;
     }
     // The music with the FKS opening, made first in the background (saving
@@ -1849,6 +1917,27 @@ void SongMakerDialog::saveCurrent()
         if (m_editor->isOpen())
             m_editor->reloadRecording();
     };
+    // Other music chosen: the music the song had (or was first made with) is
+    // kept first, so it can be chosen again at once; the music chosen is the
+    // song's own once saved, and is then no longer kept beside it.
+    const QString chosenMethod = m_project.instrumentalMethod;
+    const QByteArray recording = m_project.sourceSha256;
+    // If it cannot be kept, nothing is saved (a song made before recordings
+    // were known by their SHA-256 cannot keep it, and is saved as before).
+    if (chosenMethod != m_baseMethod && QFileInfo::exists(m_baseInstrumental) && recording.size() == 32) {
+        QString why;
+        if (!keepMusic(m_context.dataFolder, recording, m_baseMethod, m_baseInstrumental, m_baseLevel, &why)) {
+            qCWarning(lcUi).noquote() << "Song Maker: the music before could not be kept:" << why;
+            failed(QStringLiteral("the music it had could not be kept to choose again (%1); nothing was changed")
+                       .arg(why));
+            return;
+        }
+    }
+    const auto savedWith = [this, chosenMethod, recording] {
+        if (chosenMethod != m_baseMethod)
+            forgetKeptMusic(m_context.dataFolder, recording, chosenMethod);
+        m_keptChecked.clear();
+    };
     if (m_projectPath.isEmpty()) {
         SavedSong saved;
         const QString voice = QDir(m_jobFolder).filePath(QStringLiteral("voice.mp3"));
@@ -1858,6 +1947,7 @@ void SongMakerDialog::saveCurrent()
             return;
         }
         qCInfo(lcUi).noquote() << "Song Maker: saved" << saved.mp3Path;
+        savedWith();
         stopMakingOpening();
         discardWork();
         m_dirty = false;
@@ -1869,6 +1959,7 @@ void SongMakerDialog::saveCurrent()
             failed(error);
             return;
         }
+        savedWith();
         stopMakingOpening();
         removeAutosave();
         m_dirty = false;
@@ -1886,9 +1977,21 @@ void SongMakerDialog::syncOpeningChoice()
     m_opening->setChecked(m_project.fksIntro);
 }
 
-void SongMakerDialog::makeOpening(const QString& music, const QByteArray& madeFrom)
+QString SongMakerDialog::openingReadyFor(const QString& music, const QByteArray& madeFrom) const
+{
+    if (!m_openingMp3.isEmpty() && m_openingFrom == madeFrom && QFileInfo::exists(m_openingMp3))
+        return m_openingMp3;
+    // A saved song's own MP3, when it has today's opening made from this music.
+    if (!m_projectPath.isEmpty() && !introMp3Needed(m_project, m_projectPath, music)
+        && m_project.introMadeFrom == madeFrom)
+        return QFileInfo(m_projectPath).dir().filePath(playedMp3File(m_project));
+    return {};
+}
+
+void SongMakerDialog::makeOpening(const QString& music, const QByteArray& madeFrom, OpeningThen then)
 {
     stopMakingOpening();
+    m_openingThen = then;
     QDir().mkpath(workFolder());
     const QString out = QDir(workFolder()).filePath(
         QStringLiteral("opening-%1.mp3").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
@@ -1911,19 +2014,28 @@ void SongMakerDialog::makeOpening(const QString& music, const QByteArray& madeFr
         }
         self->m_openingThread = nullptr;
         self->m_save->setEnabled(true);
+        const bool save = self->m_openingThen == OpeningThen::Save;
         if (stop->load() || !*ok) {
             QFile::remove(out);
             if (!stop->load())
-                self->setStatus(QStringLiteral("The song could not be saved: the FKS opening could not be added (%1).")
-                                    .arg(*result), true);
+                self->setStatus(QStringLiteral("The song could not be %1: the FKS opening could not be added (%2).")
+                                    .arg(save ? QStringLiteral("saved") : QStringLiteral("played"), *result),
+                                true);
             return;
         }
         self->m_openingMp3 = out;
         self->m_openingFrom = madeFrom;
-        self->saveCurrent();  // the opening is ready: save now
+        if (save) {
+            self->saveCurrent();  // the opening is ready: save now
+        } else {
+            self->setStatus({});
+            self->previewCurrent();  // or play it, as it will be saved
+        }
     });
-    m_save->setEnabled(false);
-    setStatus(QStringLiteral("Adding the FKS opening: the song is saved in a moment."));
+    if (then == OpeningThen::Save)
+        m_save->setEnabled(false);  // (playing it: Save stays, and takes over)
+    setStatus(then == OpeningThen::Save ? QStringLiteral("Adding the FKS opening: the song is saved in a moment.")
+                                        : QStringLiteral("Adding the FKS opening: the song plays in a moment."));
     thread->start(QThread::LowPriority);
 }
 

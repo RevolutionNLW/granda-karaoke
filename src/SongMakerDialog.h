@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <memory>
+#include <QHash>
 #include <QMessageBox>
 #include <QPointer>
 
@@ -96,6 +97,7 @@ public:
     QCheckBox* openingChoice() const { return m_opening; }
     // The MP3 with the opening is being made before saving.
     bool makingOpening() const { return m_openingThread != nullptr; }
+    QString openingMp3ForTesting() const { return m_openingMp3; }
     bool isRemakingMusic() const { return m_remakeJob != nullptr; }
     // The main window's playing changed (it started, paused, stopped,
     // finished, or moved to another song): the Play It buttons follow.
@@ -175,6 +177,8 @@ private:
     QString remakeFolder(const QString& method) const;
     QString instrumentalFor(const QString& method) const;
     QString currentInstrumental() const;
+    // instrumentalFor, with kept music checked in full again.
+    QString keptNow(const QString& method) const;
     void remakeMusic(const QString& method);
     void useMethod(const QString& method, const maker::SoundLevel& level);
     void stopRemaking();
@@ -246,6 +250,9 @@ private:
     QString m_baseMethod;
     QString m_baseInstrumental;
     maker::SoundLevel m_baseLevel;
+    // The music kept from other sessions, by way, as found (checked) while
+    // the song is open; empty when none is kept.
+    mutable QHash<QString, QString> m_keptChecked;
     QString m_voicePath;
     QPointer<maker::PartListener> m_wordTimer;      // listening to time chosen lines' words
     maker::WordTimingPlan m_wordTimingPlan;
@@ -258,13 +265,18 @@ private:
     QPointer<maker::MakeJob> m_remakeJob;
     QString m_remakingFolder;  // where m_remakeJob writes
     QString m_previewMp3;      // last given to the main window to play (Play It)
-    // The music with the FKS opening, made in the background before saving
-    // (saving starts again when it is ready).
+    // The music with the FKS opening, made in the background before saving or
+    // playing it (which starts again when it is ready).
+    enum class OpeningThen { Save, Play };
     QThread* m_openingThread = nullptr;
     std::shared_ptr<std::atomic_bool> m_openingStop;
     QString m_openingMp3;          // made, for the music whose SHA-256 is m_openingFrom
     QByteArray m_openingFrom;
-    void makeOpening(const QString& music, const QByteArray& madeFrom);
+    OpeningThen m_openingThen = OpeningThen::Save;
+    void makeOpening(const QString& music, const QByteArray& madeFrom, OpeningThen then = OpeningThen::Save);
+    // The MP3 with today's FKS opening for `music`, when there is one ready
+    // (made here, or the saved song's own); empty when it must be made.
+    QString openingReadyFor(const QString& music, const QByteArray& madeFrom) const;
     void stopMakingOpening();
     void syncOpeningChoice();
     maker::KaraokeProject m_project;

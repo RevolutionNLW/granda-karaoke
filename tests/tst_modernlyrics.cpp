@@ -914,12 +914,13 @@ void TestModernLyrics::snapshots()
             render(m, at, size).save(QDir(folder).filePath(
                 QStringLiteral("modern-%1x%2-%3.png").arg(size.width()).arg(size.height()).arg(name)));
     }
-    // The FKS opening through its three seconds.
+    // The FKS opening through its length.
     ModernLyrics opening = m;
     opening.introMs = kFksIntroMs;
     opening.intro = QString::fromLatin1(kFksIntroStyle);
     for (const QSize size : {QSize(1920, 1080), QSize(1024, 768)}) {
-        for (const qint64 at : {500, 1000, 1700, 2300, 2800})
+        for (const qint64 at : {kFksIntroMs / 6, kFksIntroMs / 3, kFksIntroMs * 17 / 30, kFksIntroMs * 23 / 30,
+                                kFksIntroMs * 28 / 30})
             render(opening, at, size).save(QDir(folder).filePath(
                 QStringLiteral("opening-%1x%2-%3ms.png").arg(size.width()).arg(size.height()).arg(at)));
     }
@@ -928,9 +929,31 @@ void TestModernLyrics::snapshots()
 
 void TestModernLyrics::theFksOpeningComesBeforeTheMusic()
 {
-    // A song with the opening: every time is already 3 s later; the card is
-    // shown until then, the song's title page after it.
+    // A song with the opening: every time is already kFksIntroMs later (as
+    // the Song Maker writes it); the card is shown until then, the song's
+    // title page after it.
     ModernLyrics m = song();
+    QVERIFY(screenAt(m, 0).titlePage);
+    m.durationMs += kFksIntroMs;
+    for (Line& l : m.lines) {
+        l.startMs += kFksIntroMs;
+        l.endMs += kFksIntroMs;
+        for (Word& w : l.words) {
+            w.startMs += kFksIntroMs;
+            w.endMs += kFksIntroMs;
+        }
+    }
+    for (Section& s : m.sections) {
+        s.startMs += kFksIntroMs;
+        s.endMs += kFksIntroMs;
+    }
+    for (CountIn& c : m.countIns) {
+        for (qint64& b : c.beatsMs)
+            b += kFksIntroMs;
+        c.entranceMs += kFksIntroMs;
+    }
+    for (TimingAnchor& a : m.timing.anchors)
+        a.ms += kFksIntroMs;
     m.introMs = kFksIntroMs;
     m.intro = QString::fromLatin1(kFksIntroStyle);
     QVERIFY(screenAt(m, 0).fksIntro);
@@ -968,10 +991,11 @@ void TestModernLyrics::theFksOpeningComesBeforeTheMusic()
         return n;
     };
     QVERIFY(lit(0) < 50);
-    const int shown = lit(1700);
+    // Fully shown from half-way until the closing fade (at 85 %).
+    const int shown = lit(kFksIntroMs * 6 / 10);
     QVERIFY2(shown > 3000, qPrintable(QString::number(shown)));
     QVERIFY(lit(kFksIntroMs - 20) < shown / 20);
-    const FksIntroState middle = fksIntroStateAt(1700);
+    const FksIntroState middle = fksIntroStateAt(kFksIntroMs * 6 / 10);
     QCOMPARE(middle.logo, 1.0);
     QCOMPARE(middle.name, 1.0);
     QCOMPARE(fksIntroStateAt(kFksIntroMs).fade, 0.0);

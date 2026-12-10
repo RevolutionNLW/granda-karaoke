@@ -1,6 +1,7 @@
 #include "maker/IntroAudio.h"
 
 #include "lyrics/FksIntro.h"
+#include "lyrics/ModernLyrics.h"
 #include "maker/KaraokeExport.h"
 #include "maker/PlaybackLyrics.h"
 
@@ -90,13 +91,16 @@ QByteArray musicSha256(const QString& mp3Path)
     return audio.isEmpty() ? QByteArray() : QCryptographicHash::hash(audio, QCryptographicHash::Sha256);
 }
 
-bool makeIntroMp3(const QString& musicMp3, const QString& output, QString* error, const ConvertControl& control)
+bool makeIntroMp3(const QString& musicMp3, const QString& output, QString* error, const ConvertControl& control,
+                  qint64 introMs)
 {
     const auto fail = [error](const QString& why) {
         if (error)
             *error = why;
         return false;
     };
+    if (introMs <= 0 || introMs > lyrics::kMaxIntroMs || introMs % 10 != 0)
+        return fail(QStringLiteral("the opening's length cannot be used"));
     // Working files beside the output (the same disk), gone afterwards.
     QTemporaryDir work(QDir(QFileInfo(output).absolutePath()).filePath(QStringLiteral(".fks-intro-XXXXXX")));
     if (!work.isValid())
@@ -118,7 +122,7 @@ bool makeIntroMp3(const QString& musicMp3, const QString& output, QString* error
     if (pcm.size() <= delay)
         return fail(QStringLiteral("the music is too short"));
     // The music from its own first sample, after exactly the opening's silence.
-    QByteArray withIntro(qsizetype(lyrics::kFksIntroSamples) * kBytesPerFrame, '\0');
+    QByteArray withIntro(qsizetype(lyrics::fksIntroSamplesFor(introMs)) * kBytesPerFrame, '\0');
     withIntro.append(pcm.constData() + delay, pcm.size() - delay);
     pcm.clear();
     const QString joined = work.filePath(QStringLiteral("with-opening.wav"));

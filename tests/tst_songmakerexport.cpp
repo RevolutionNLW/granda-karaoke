@@ -25,6 +25,7 @@
 #include "maker/PlaybackLyrics.h"
 #include "maker/CdgIntro.h"
 #include "maker/IntroAudio.h"
+#include "maker/KeptMusic.h"
 #include "cdg/CdgEncoder.h"
 #include "lyrics/FksIntro.h"
 #include "lyrics/ModernLyrics.h"
@@ -139,10 +140,12 @@ private slots:
     void theVoiceAndMusicMadeAgainGoWithTheSong();
     void soundLevelIsMeasured();
     void handWorkSurvivesSavingAndReopening();
-    void theOpeningIsExactlyThreeSecondsOfSilence();
+    void theOpeningIsExactlyItsLengthOfSilence();
     void theOpeningIsKeptMadeAgainOrTurnedOff();
     void aSongSavedBeforeTheOpeningGetsIt();
-    void theCdgOpeningFitsItsThreeSeconds();
+    void aSongWithAShorterOpeningGetsTheNewLength();
+    void keptMusicIsReplacedWhole();
+    void theCdgOpeningFitsItsLength();
     void singingAtOnceIsOnScreenWhenTheMusicStarts();
 };
 
@@ -1112,6 +1115,7 @@ void TestSongMakerExport::handWorkSurvivesSavingAndReopening()
         a.instrumentalFile = b.instrumentalFile;
         a.lyricsFile = b.lyricsFile;
         a.introMadeFrom = b.introMadeFrom;
+        a.introMadeMs = b.introMadeMs;
         return projectToJson(a) == projectToJson(b);
     };
     KaraokeProject reopened;
@@ -1276,7 +1280,7 @@ KaraokeProject clickProject()
 
 } // namespace
 
-void TestSongMakerExport::theOpeningIsExactlyThreeSecondsOfSilence()
+void TestSongMakerExport::theOpeningIsExactlyItsLengthOfSilence()
 {
     // Clicks at exactly 1.000 s and 5.000 s of the music, made into an MP3
     // as the Song Maker makes its music; the song saved with the opening.
@@ -1327,19 +1331,19 @@ void TestSongMakerExport::theOpeningIsExactlyThreeSecondsOfSilence()
     QVERIFY2(double(lastWordEnd) >= lastMs && double(lastWordEnd) - lastMs < 2.0, "last word out of step");
     QVERIFY(shown.durationMs >= 6000 + lyrics::kFksIntroMs);
 
-    // The CD+G: the opening (logo up, then black) before 3 s, then the
-    // song's screen; the first word is not coloured before its click.
+    // The CD+G: the opening (logo up, then black) before kFksIntroMs, then
+    // the song's screen; the first word is not coloured before its click.
     cdg::CdgDecoder cdg;
     const QByteArray cdgBytes = readAll(saved.cdgPath);
     cdg.setData(std::vector<std::uint8_t>(cdgBytes.begin(), cdgBytes.end()));
     QCOMPARE(cdg.trailingBytes(), std::size_t(0));
-    cdg.advanceTo(1500);
+    cdg.advanceTo(lyrics::kFksIntroMs / 2);
     int lit = 0;
     for (int y = 0; y < cdg::CdgDecoder::kHeight; ++y)
         for (int x = 0; x < cdg::CdgDecoder::kWidth; ++x)
             lit += (cdg.paletteColor(cdg.pixel(x, y)) & 0xFFFFFF) != 0;
     QVERIFY2(lit > 500, "the logo is not shown during the opening");
-    cdg.advanceTo(2990);
+    cdg.advanceTo(lyrics::kFksIntroMs - 10);
     for (int i = 0; i < 16; ++i)
         QCOMPARE(cdg.paletteColor(i) & 0xFFFFFF, 0u);  // faded to black before the music
     QCOMPARE(cdg.skippedInstructions(), std::size_t(0));
@@ -1364,6 +1368,7 @@ void TestSongMakerExport::theOpeningIsExactlyThreeSecondsOfSilence()
     QCOMPARE(reopened.instrumentalFile, QStringLiteral("Test Singers - Click Song.instrumental.mp3"));
     QCOMPARE(readAll(QDir(saved.folder).filePath(reopened.instrumentalFile)), mp3Audio(musicBefore));
     QCOMPARE(reopened.introMadeFrom, musicSha256(music));
+    QCOMPARE(reopened.introMadeMs, lyrics::kFksIntroMs);
     // The pair plays, and the music kept beside it is not a song.
     QVERIFY(resolveSongPair(saved.mp3Path).pair.isValid());
     const QList<LibrarySong> library =
@@ -1467,11 +1472,102 @@ void TestSongMakerExport::aSongSavedBeforeTheOpeningGetsIt()
     QCOMPARE(readId3Tags(saved.mp3Path).title, QStringLiteral("Click Song"));
 }
 
+void TestSongMakerExport::aSongWithAShorterOpeningGetsTheNewLength()
+{
+    // A song saved with the first, 3 s opening (its project records the music
+    // the opening was made from, but not the length: projects did not then).
+    // Saved again, it gets today's opening, made again from the same music;
+    // its lyrics move by exactly that, once; the project's times stay.
+    QTemporaryDir dir;
+    const QString wav = dir.filePath(QStringLiteral("clicks.wav"));
+    QVERIFY(testmedia::writeFile(wav, clickWav(6, {44100, 5 * 44100})));
+    const QString music = dir.filePath(QStringLiteral("music.mp3"));
+    QString error;
+    QVERIFY2(convertAudio(wav, music, AudioTarget::Mp3, &error), qPrintable(error));
+    SavedSong saved;
+    QVERIFY2(saveNewSong(clickProject(), music, dir.filePath(QStringLiteral("songs")), &saved, &error),
+             qPrintable(error));
+    // As it was saved then: the MP3 that plays has 3 s of opening.
+    const QString old = dir.filePath(QStringLiteral("old-opening.mp3"));
+    QVERIFY2(makeIntroMp3(music, old, &error, {}, lyrics::kFksIntroMsBeforeRecorded), qPrintable(error));
+    QVERIFY(testmedia::writeFile(saved.mp3Path, readAll(old)));
+    QJsonObject json = QJsonDocument::fromJson(readAll(saved.projectPath)).object();
+    QVERIFY(json.contains(QStringLiteral("introMadeMs")));
+    json.remove(QStringLiteral("introMadeMs"));
+    QVERIFY(testmedia::writeFile(saved.projectPath, QJsonDocument(json).toJson()));
+    const QList<qint16> before = decodedLeft(music);
+    const qsizetype oldSamples = lyrics::fksIntroSamplesFor(lyrics::kFksIntroMsBeforeRecorded);
+    QCOMPARE(bestLag(before, decodedLeft(saved.mp3Path), oldSamples - 40, oldSamples + 40), oldSamples);
+
+    KaraokeProject project;
+    QVERIFY(loadProject(saved.projectPath, &project, &error));
+    QCOMPARE(project.introMadeMs, lyrics::kFksIntroMsBeforeRecorded);
+    QCOMPARE(project.introMadeFrom, musicSha256(QDir(saved.folder).filePath(project.instrumentalFile)));
+    QVERIFY(introMp3Needed(project, saved.projectPath, QDir(saved.folder).filePath(project.instrumentalFile)));
+    // An opening made beforehand with another length is refused.
+    QVERIFY(!updateSavedSong(project, saved.projectPath, &error, {},
+                             IntroMp3{old, project.introMadeFrom, lyrics::kFksIntroMsBeforeRecorded}));
+    QVERIFY2(updateSavedSong(project, saved.projectPath, &error), qPrintable(error));
+
+    KaraokeProject now;
+    QVERIFY(loadProject(saved.projectPath, &now, &error));
+    QCOMPARE(now.introMadeMs, lyrics::kFksIntroMs);
+    QCOMPARE(now.lyrics.lines[0].startMs, qint64(1000));
+    QCOMPARE(now.lyrics.lines[1].endMs, qint64(5000));
+    QCOMPARE(bestLag(before, decodedLeft(saved.mp3Path), lyrics::kFksIntroSamples - 40, lyrics::kFksIntroSamples + 40),
+             qsizetype(lyrics::kFksIntroSamples));
+    lyrics::ModernLyrics shown;
+    QString why;
+    QVERIFY2(lyrics::loadFor(saved.mp3Path, &shown, &why), qPrintable(why));
+    QCOMPARE(shown.introMs, lyrics::kFksIntroMs);
+    QCOMPARE(shown.lines[0].startMs, 1000 + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+    QCOMPARE(shown.lines[1].endMs, 5000 + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+    // Saved once more, unchanged: the new opening is kept, nothing moves again.
+    const QByteArray played = readAll(saved.mp3Path);
+    QVERIFY(!introMp3Needed(now, saved.projectPath, QDir(saved.folder).filePath(now.instrumentalFile)));
+    QVERIFY2(updateSavedSong(now, saved.projectPath, &error), qPrintable(error));
+    QCOMPARE(mp3Audio(readAll(saved.mp3Path)), mp3Audio(played));
+    QVERIFY2(lyrics::loadFor(saved.mp3Path, &shown, &why), qPrintable(why));
+    QCOMPARE(shown.lines[0].startMs, 1000 + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+}
+
+void TestSongMakerExport::keptMusicIsReplacedWhole()
+{
+    // Kept, then kept again for the same way: the new one, whole, and nothing
+    // left beside it; its MPEG audio exactly (no tags, not encoded again).
+    QTemporaryDir data;
+    QTemporaryDir work;
+    const auto a = makeSong(work.filePath(QStringLiteral("a")), QStringLiteral("One"), QStringLiteral("Test"), 5);
+    const auto b = makeSong(work.filePath(QStringLiteral("b")), QStringLiteral("Two"), QStringLiteral("Test"), 6);
+    const QByteArray recording(32, '\x42');
+    SoundLevel level;
+    level.measured = true;
+    QString error;
+    QVERIFY(keptMusic(data.path(), recording, QStringLiteral("ensemble")).isEmpty());
+    QVERIFY2(keepMusic(data.path(), recording, QStringLiteral("ensemble"), a.mp3Path, level, &error), qPrintable(error));
+    QCOMPARE(readAll(keptMusic(data.path(), recording, QStringLiteral("ensemble"))), mp3Audio(readAll(a.mp3Path)));
+    QVERIFY2(keepMusic(data.path(), recording, QStringLiteral("ensemble"), b.mp3Path, level, &error), qPrintable(error));
+    QCOMPARE(readAll(keptMusic(data.path(), recording, QStringLiteral("ensemble"))), mp3Audio(readAll(b.mp3Path)));
+    QVERIFY2(keepMusic(data.path(), recording, QString(), a.mp3Path, level, &error), qPrintable(error));
+    QCOMPARE(keptMethods(data.path(), recording), (QStringList{QString(), QStringLiteral("ensemble")}));
+    const QDir folder(QDir(keptMusicRoot(data.path())).filePath(QString::fromLatin1(recording.toHex())));
+    QCOMPARE(folder.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             (QStringList{QStringLiteral("difference"), QStringLiteral("ensemble")}));
+    // Not kept: no recording known, or a way that is not a plain name.
+    QVERIFY(!keepMusic(data.path(), QByteArray(), QStringLiteral("ensemble"), a.mp3Path, level));
+    QVERIFY(!keepMusic(data.path(), recording, QStringLiteral("../x"), a.mp3Path, level));
+    QVERIFY(!keepMusic(data.path(), recording, QStringLiteral("stems"), work.filePath(QStringLiteral("none.mp3")), level));
+    QVERIFY(keptMusic(data.path(), recording, QStringLiteral("stems")).isEmpty());
+    forgetKeptMusic(data.path(), recording, QStringLiteral("ensemble"));
+    forgetKeptMusic(data.path(), recording, QString());
+    QVERIFY(!folder.exists());
+}
+
 void TestSongMakerExport::singingAtOnceIsOnScreenWhenTheMusicStarts()
 {
     // The singing starts with the music: the first page is drawn unseen
-    // while the opening is black and is all there at 3.000 s, before the
-    // first word (and never lit before 3 s).
+    // while the opening is black and is all there when the music starts, before
+    // the first word (and never lit before then).
     KaraokeProject project = clickProject();
     project.lyrics.lines = linesFromText(QStringLiteral(
         "every word of a long first line right away\nand a second line under it\nthird\nfourth line here"));
@@ -1501,7 +1597,7 @@ void TestSongMakerExport::singingAtOnceIsOnScreenWhenTheMusicStarts()
         dark += 20;
     qInfo("CD+G opening with the singing at once: dark from %lld ms", static_cast<long long>(dark));
     QVERIFY(dark >= lyrics::kFksIntroMs - 1300);
-    QCOMPARE(lit(2995), 0);
+    QCOMPARE(lit(lyrics::kFksIntroMs - 5), 0);
     const int atStart = lit(lyrics::kFksIntroMs + kMp3LyricsOffsetMs - 1);
     QVERIFY(atStart > 1000);
     QCOMPARE(lit(lyrics::kFksIntroMs + 10), atStart);  // all at once
@@ -1510,7 +1606,7 @@ void TestSongMakerExport::singingAtOnceIsOnScreenWhenTheMusicStarts()
     QCOMPARE(decoder.skippedInstructions(), std::size_t(0));
 }
 
-void TestSongMakerExport::theCdgOpeningFitsItsThreeSeconds()
+void TestSongMakerExport::theCdgOpeningFitsItsLength()
 {
     // Only standard instructions, finished (faded to black) before the music,
     // with time to spare for the song's own screen.

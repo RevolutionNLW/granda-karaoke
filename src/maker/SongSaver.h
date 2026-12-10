@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lyrics/FksIntro.h"
 #include "maker/KaraokeProject.h"
 
 #include <QString>
@@ -37,10 +38,12 @@ struct SavedSong {
 
 // The music with the FKS opening (makeIntroMp3), made beforehand so that
 // saving need not wait for it. madeFrom: musicSha256 of the music it was
-// made from (it is used only for that music).
+// made from; lengthMs: the opening's length it was made with (it is used only
+// for that music, and only when that is today's lyrics::kFksIntroMs).
 struct IntroMp3 {
     QString path;
     QByteArray madeFrom;
+    qint64 lengthMs = lyrics::kFksIntroMs;
 };
 
 // Every lyric line must be timed. The instrumental MP3 is copied with title

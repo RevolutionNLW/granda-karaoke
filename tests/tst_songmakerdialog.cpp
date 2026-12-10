@@ -13,7 +13,10 @@
 #include "SongPair.h"
 #include "TestMedia.h"
 #include "KaraokePlayer.h"
+#include "maker/IntroAudio.h"
 #include "maker/KaraokeProject.h"
+#include "maker/KaraokeExport.h"
+#include "maker/KeptMusic.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/LyricsEditing.h"
 #include "maker/PlaybackLyrics.h"
@@ -31,6 +34,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMap>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QCheckBox>
@@ -113,6 +118,7 @@ private slots:
     void aLineNotHeardIsTimedByHand();
     void linesCanBeNudged();
     void playItUsesTheMainPlayer();
+    void saveTakesOverAnOpeningMadeToPlayIt();
     void playItIsPausedAndStoppedFromTheSongMaker();
     void savingWaitsForTheBeatBeingFound();
     void aSavedSongCanBeChanged();
@@ -125,6 +131,7 @@ private slots:
     void unfinishedWorkCanBeDeleted();
     void changesToASavedSongAreNotLostByClosing();
     void unsavedChangesComeBackAfterACrash();
+    void keptMusicSurvivesSwitchingSavingAndACrash();
     void theEditorFitsALaptopScreen();
     void openedFromSettingsOnlyWhereSongsAreMade();
     void theMusicCanBeMadeAgainTheOtherWay();
@@ -281,6 +288,16 @@ void TestSongMakerDialog::theOpeningCanBeTurnedOffAndOnAgain()
     QCOMPARE(modern.introMs, lyrics::kFksIntroMs);
     QVERIFY(QDir(m_dialog->workFolder()).entryList({QStringLiteral("opening-*")}, QDir::Files).isEmpty());
 
+    // Opened again, Play It plays the saved song's own MP3 with the opening
+    // at once (it has today's opening, made from this music).
+    QVERIFY(m_dialog->editSong(projectPath));
+    QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);
+    QVERIFY(!m_dialog->makingOpening());
+    QCOMPARE(m_previews.size(), 1);
+    QCOMPARE(maker::musicSha256(m_previews.last()), maker::musicSha256(mp3));
+    QVERIFY2(lyrics::loadFor(m_previews.last(), &modern, &why), qPrintable(why));
+    QCOMPARE(modern.introMs, lyrics::kFksIntroMs);
+
     // Turned off (one undoable step), undone, then off and saved.
     QVERIFY(m_dialog->editSong(projectPath));
     QVERIFY(m_dialog->openingChoice()->isChecked());
@@ -406,28 +423,76 @@ void TestSongMakerDialog::playItUsesTheMainPlayer()
 {
     makeSong(QStringLiteral("Preview"), QStringLiteral("a little tune"));
     QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QVERIFY(m_dialog->project().fksIntro);
+    // With the FKS opening (on by default) it plays as it will be saved: the
+    // opening is added first, in the background, then it plays by itself.
     QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);
-    QCOMPARE(m_previews.size(), 1);
+    QVERIFY(m_dialog->makingOpening());
+    QVERIFY(m_dialog->saveButton()->isEnabled());  // Save can still be chosen
+    QCOMPARE(m_dialog->statusLabel()->text(), QStringLiteral("Adding the FKS opening: the song plays in a moment."));
+    QTRY_COMPARE_WITH_TIMEOUT(m_previews.size(), 1, 30000);
     QVERIFY2(resolveSongPair(m_previews.first()).pair.isValid(), qPrintable(m_previews.first()));
-    // The preview carries the modern lyrics, made for the previewed MP3.
+    // The preview carries the modern lyrics, made for the previewed MP3 and
+    // moved by the opening exactly as the saved song's will be.
     lyrics::ModernLyrics modern;
     QString why;
     QVERIFY2(lyrics::loadFor(m_previews.first(), &modern, &why), qPrintable(why));
     QCOMPARE(modern.lines.size(), 1);
+    QCOMPARE(modern.introMs, lyrics::kFksIntroMs);
+    QCOMPARE(modern.intro, QString::fromLatin1(lyrics::kFksIntroStyle));
+    QCOMPARE(modern.lines[0].startMs,
+             m_dialog->project().lyrics.lines[0].startMs + maker::kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+    QCOMPARE(maker::musicSha256(m_previews.first()), maker::musicSha256(m_dialog->openingMp3ForTesting()));
     QVERIFY(m_dialog->statusLabel()->text().isEmpty());
     // Each time, the main window first lets go of the file if it is playing
     // it (on Windows it could not be replaced while open).
     QCOMPARE(m_released, QStringList{m_previews.first()});
+    // Again: the opening is ready, so it plays at once.
     QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);
+    QVERIFY(!m_dialog->makingOpening());
     QCOMPARE(m_previews.size(), 2);
     QCOMPARE(m_released.size(), 2);
+    // Without the opening: the music itself, at once, times not moved by it.
+    m_dialog->openingChoice()->click();
+    QVERIFY(!m_dialog->project().fksIntro);
+    QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);
+    QCOMPARE(m_previews.size(), 3);
+    QVERIFY2(lyrics::loadFor(m_previews.last(), &modern, &why), qPrintable(why));
+    QCOMPARE(modern.introMs, qint64(0));
+    QCOMPARE(modern.lines[0].startMs, m_dialog->project().lyrics.lines[0].startMs + maker::kMp3LyricsOffsetMs);
+    m_dialog->openingChoice()->click();
+    QVERIFY(m_dialog->project().fksIntro);
+    QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);  // the opening is still ready
+    QCOMPARE(m_previews.size(), 4);
+    QCOMPARE(m_released.size(), 4);
     // Saved: let go of again before the work folder (and it) is removed.
     const QString work = QFileInfo(m_previews.first()).absolutePath();
     CLICK_SAVE(m_dialog);
     QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
-    QCOMPARE(m_released.size(), 3);
+    QCOMPARE(m_released.size(), 5);
     QCOMPARE(m_released.last(), m_previews.last());
     QVERIFY(!QFileInfo::exists(work));
+}
+
+// Save chosen while the opening is being made to play the song: the song is
+// saved when it is ready (with that opening), and nothing plays.
+void TestSongMakerDialog::saveTakesOverAnOpeningMadeToPlayIt()
+{
+    makeSong(QStringLiteral("Takeover"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QTest::mouseClick(m_dialog->previewButton(), Qt::LeftButton);
+    QVERIFY(m_dialog->makingOpening());
+    QTest::mouseClick(m_dialog->saveButton(), Qt::LeftButton);
+    QVERIFY(!m_dialog->saveButton()->isEnabled());
+    QCOMPARE(m_dialog->statusLabel()->text(), QStringLiteral("Adding the FKS opening: the song is saved in a moment."));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Songs, 60000);
+    QVERIFY(m_previews.isEmpty());
+    const QString mp3 = QDir(m_dialog->songsFolder())
+                            .filePath(QStringLiteral("Test Band - Takeover/Test Band - Takeover.mp3"));
+    lyrics::ModernLyrics modern;
+    QString why;
+    QVERIFY2(lyrics::loadFor(mp3, &modern, &why), qPrintable(why));
+    QCOMPARE(modern.introMs, lyrics::kFksIntroMs);
 }
 
 // Play It plays in the main window; the Song Maker's own Pause / Resume and
@@ -847,6 +912,90 @@ void TestSongMakerDialog::unsavedChangesComeBackAfterACrash()
     QVERIFY(!QFile::exists(autosave));
 }
 
+// Kept music, over and over: switched at once, undone and redone, saved,
+// left unsaved, and brought back after a crash. The song always has exactly
+// the music chosen, the other way is always kept whole (and only that one),
+// nothing is left half made, and the times are never moved.
+void TestSongMakerDialog::keptMusicSurvivesSwitchingSavingAndACrash()
+{
+    makeSong(QStringLiteral("Switching"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QMap<QString, QByteArray> music;  // way -> its MPEG audio as made
+    music.insert(QString(), mp3Audio(readAll(m_dialog->editor()->instrumental())));
+    emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("stems"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->project().instrumentalMethod, QStringLiteral("stems"), 30000);
+    music.insert(QStringLiteral("stems"), mp3Audio(readAll(m_dialog->editor()->instrumental())));
+    QVERIFY(!music.value(QString()).isEmpty() && music.value(QString()) != music.value(QStringLiteral("stems")));
+    CLICK_SAVE(m_dialog);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    const QString projectPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+    const QDir song = QFileInfo(projectPath).dir();
+    KaraokeProject saved;
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    const QByteArray recording = saved.sourceSha256;
+    const QList<LyricLine> lines = saved.lyrics.lines;
+    const QString data = m_data->path();
+    const QDir keptFolder(QDir(keptMusicRoot(data)).filePath(QString::fromLatin1(recording.toHex())));
+    QString way = QStringLiteral("stems");
+    for (int round = 0; round < 6; ++round) {
+        const QString other = way.isEmpty() ? QStringLiteral("stems") : QString();
+        const QString at = QStringLiteral("round %1").arg(round);
+        QVERIFY2(m_dialog->editSong(projectPath), qPrintable(at));
+        const QString before = m_dialog->editor()->instrumental();
+        emit m_dialog->editor()->remakeMusicRequested(other.isEmpty() ? QStringLiteral("difference") : other);
+        QVERIFY2(!m_dialog->isRemakingMusic(), qPrintable(at));  // kept: at once
+        QCOMPARE(m_dialog->project().instrumentalMethod, other);
+        QCOMPARE(mp3Audio(readAll(m_dialog->editor()->instrumental())), music.value(other));
+        for (int i = 0; i < 3; ++i) {
+            m_dialog->editor()->undoStack()->undo();
+            QCOMPARE(m_dialog->editor()->instrumental(), before);
+            QCOMPARE(m_dialog->project().instrumentalMethod, way);
+            m_dialog->editor()->undoStack()->redo();
+            QCOMPARE(m_dialog->project().instrumentalMethod, other);
+        }
+        if (round % 3 == 2) {
+            // Left without saving: nothing changes.
+            m_answer = QMessageBox::Discard;
+            QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+        } else {
+            if (round % 3 == 1) {
+                // The program stops with the change unsaved; brought back.
+                m_dialog->autosaveNow();
+                QVERIFY(QFile::exists(m_dialog->autosavePath(projectPath)));
+                m_dialog.reset();
+                m_dialog = std::make_unique<SongMakerDialog>(m_context);
+                m_answer = QMessageBox::Yes;
+                QVERIFY2(m_dialog->editSong(projectPath), qPrintable(at));
+                QCOMPARE(m_dialog->project().instrumentalMethod, other);
+                QCOMPARE(mp3Audio(readAll(m_dialog->editor()->instrumental())), music.value(other));
+            }
+            CLICK_SAVE(m_dialog);
+            way = other;
+        }
+        QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+        QVERIFY(loadProject(projectPath, &saved, nullptr));
+        QCOMPARE(saved.instrumentalMethod, way);
+        QCOMPARE(mp3Audio(readAll(song.filePath(saved.instrumentalFile))), music.value(way));
+        QCOMPARE(saved.lyrics.lines.size(), lines.size());
+        for (int i = 0; i < lines.size(); ++i) {
+            QCOMPARE(saved.lyrics.lines[i].startMs, lines[i].startMs);
+            QCOMPARE(saved.lyrics.lines[i].endMs, lines[i].endMs);
+        }
+        const QString keptWay = way.isEmpty() ? QStringLiteral("stems") : QString();
+        QCOMPARE(keptMethods(data, recording), QStringList{keptWay});
+        QCOMPARE(readAll(keptMusic(data, recording, keptWay)), music.value(keptWay));
+        QCOMPARE(keptFolder.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).size(), 1);
+        lyrics::ModernLyrics modern;
+        QString why;
+        QVERIFY2(lyrics::loadFor(song.filePath(playedMp3File(saved)), &modern, &why), qPrintable(why));
+        QCOMPARE(modern.introMs, lyrics::kFksIntroMs);
+        QCOMPARE(modern.lines[0].startMs, lines[0].startMs + kMp3LyricsOffsetMs + lyrics::kFksIntroMs);
+        QVERIFY(resolveSongPair(song.filePath(playedMp3File(saved))).pair.isValid());
+        QVERIFY(!QFile::exists(m_dialog->autosavePath(projectPath)));
+        QVERIFY(QDir(m_dialog->workFolder()).entryList({QStringLiteral("remake-*")}, QDir::Dirs).isEmpty());
+    }
+}
+
 void TestSongMakerDialog::theEditorFitsALaptopScreen()
 {
     makeSong(QStringLiteral("Small Screen"), QStringLiteral("a little tune\nanother line of it\nand one more"));
@@ -940,6 +1089,8 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     SongEditor* editor = m_dialog->editor();
     const QString first = editor->instrumental();
     QVERIFY(QFile::exists(first));
+    const QByteArray firstMusic = mp3Audio(readAll(first));
+    QVERIFY(!firstMusic.isEmpty());
     // The voice alone can be listened to; the music's level was measured.
     QVERIFY(editor->recordingChoice()->findText(QStringLiteral("The voice alone")) >= 0);
     QVERIFY(m_dialog->project().level.measured);
@@ -975,6 +1126,24 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     editor->undoStack()->undo();
     QCOMPARE(editor->instrumental(), other);
 
+    // The music it was first made with cannot be kept (something is in the
+    // way): nothing is saved, and it says so.
+    const QByteArray recordingSha = m_dialog->project().sourceSha256;
+    const QString keptHere =
+        QDir(keptMusicRoot(m_data->path())).filePath(QString::fromLatin1(recordingSha.toHex()));
+    QCOMPARE(keptMethods(m_data->path(), recordingSha), QStringList{QStringLiteral("stems")});  // kept when made
+    forgetKeptMusic(m_data->path(), recordingSha, QStringLiteral("stems"));  // (still in the work folder)
+    QVERIFY(!QFileInfo::exists(keptHere));
+    QVERIFY(testmedia::writeFile(keptHere, "in the way"));
+    CLICK_SAVE(m_dialog);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Review);
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("could not be kept")),
+             qPrintable(m_dialog->statusLabel()->text()));
+    QVERIFY(QDir(m_dialog->songsFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    QVERIFY(QFile::remove(keptHere));
+    // Kept music gone while the song is open is not taken for there.
+    QVERIFY(!m_dialog->editor()->instrumental().isEmpty());
+
     // Saved with the music made the other way, and its voice.
     CLICK_SAVE(m_dialog);
     QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
@@ -984,20 +1153,54 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     QCOMPARE(saved.instrumentalMethod, QStringLiteral("stems"));
     QVERIFY(QFile::exists(QFileInfo(projectPath).dir().filePath(saved.voiceFile)));
     QVERIFY(saved.level.measured);
+    // The first way's music is kept (exactly as made) to be chosen again;
+    // the music the song uses is its own, not kept twice.
+    const QString data = m_data->path();
+    QCOMPARE(keptMethods(data, saved.sourceSha256), QStringList{QString()});
+    QCOMPARE(readAll(keptMusic(data, saved.sourceSha256, QString())), firstMusic);
+    const QByteArray stemsMusic = mp3Audio(readAll(QFileInfo(projectPath).dir().filePath(saved.instrumentalFile)));
 
-    // A saved song: made again the first way, saved; its work is tidied away.
+    // A saved song, opened again: the first way is ready (said in the menu),
+    // and chosen at once, nothing made again; saved, the music it had is
+    // kept in its turn.
     QVERIFY(m_dialog->editSong(projectPath));
     const QString songMusic = m_dialog->editor()->instrumental();
+    QMenu* menu = m_dialog->editor()->remakeMenuForTesting();
+    emit menu->aboutToShow();
+    for (QAction* action : menu->actions()) {
+        const QString method = action->data().toString();
+        QCOMPARE(action->isChecked(), method == QStringLiteral("stems"));
+        QCOMPARE(action->text().contains(QStringLiteral("Ready")), method == QStringLiteral("difference"));
+    }
     emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("difference"));
-    QTRY_VERIFY_WITH_TIMEOUT(m_dialog->project().instrumentalMethod.isEmpty(), 30000);
+    QVERIFY(!m_dialog->isRemakingMusic());
+    QVERIFY(m_dialog->project().instrumentalMethod.isEmpty());
     QVERIFY(m_dialog->editor()->instrumental() != songMusic);
-    QVERIFY(m_dialog->editor()->instrumental().startsWith(m_dialog->workFolder()));
+    QVERIFY(m_dialog->editor()->instrumental().startsWith(keptMusicRoot(data)));
+    QVERIFY(m_dialog->project().level.measured);
+    m_dialog->editor()->undoStack()->undo();  // and back, undoably
+    QCOMPARE(m_dialog->editor()->instrumental(), songMusic);
+    m_dialog->editor()->undoStack()->redo();
     CLICK_SAVE(m_dialog);
     QVERIFY(loadProject(projectPath, &saved, nullptr));
     QVERIFY(saved.instrumentalMethod.isEmpty());
+    QCOMPARE(mp3Audio(readAll(QFileInfo(projectPath).dir().filePath(saved.instrumentalFile))), firstMusic);
     QVERIFY(resolveSongPair(QFileInfo(projectPath).dir().filePath(playedMp3File(saved))).pair.isValid());
     QVERIFY(QDir(m_dialog->workFolder()).entryList({QStringLiteral("remake-*")}, QDir::Dirs).isEmpty());
-    // Started and left: the work goes, nothing is changed.
+    QCOMPARE(keptMethods(data, saved.sourceSha256), QStringList{QStringLiteral("stems")});
+    QCOMPARE(readAll(keptMusic(data, saved.sourceSha256, QStringLiteral("stems"))), stemsMusic);
+    // Kept music that is not whole is not used.
+    const QString keptStems = keptMusic(data, saved.sourceSha256, QStringLiteral("stems"));
+    QFile cut(keptStems);
+    QVERIFY(cut.open(QIODevice::ReadWrite));
+    QVERIFY(cut.resize(cut.size() / 2));
+    cut.close();
+    QVERIFY(keptMusic(data, saved.sourceSha256, QStringLiteral("stems")).isEmpty());
+    forgetKeptMusic(data, saved.sourceSha256, QStringLiteral("stems"));
+    QVERIFY(keptMethods(data, saved.sourceSha256).isEmpty());
+    QVERIFY(!QFileInfo::exists(QDir(keptMusicRoot(data)).filePath(QString::fromLatin1(saved.sourceSha256.toHex()))));
+    // Started and left (nothing kept to choose at once): the work goes,
+    // nothing is changed.
     QVERIFY(m_dialog->editSong(projectPath));
     emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("stems"));
     QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);

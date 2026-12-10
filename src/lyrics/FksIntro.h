@@ -11,11 +11,23 @@ class QPainter;
 // inside its MP3, and during it the screen shows the program's approved
 // microphone logo with "FKS" and "FRANKIE'S KARAOKE STUDIO" in black and
 // gold. The music starts at exactly kFksIntroMs.
+//
+// The length is set here, once: the MP3's silence, the CD+G and modern
+// lyrics' opening and the move of every lyric time all follow it. Each saved
+// song records the length its MP3 was made with (KaraokeProject::introMadeMs),
+// so a song saved with another length gets a new opening when it is next
+// saved, and its lyrics are never moved by a length its MP3 does not have.
+// (It was 3000 until 9 Dec 2026: see kFksIntroMsBeforeRecorded.)
 namespace lyrics {
 
-inline constexpr qint64 kFksIntroMs = 3000;
+inline constexpr qint64 kFksIntroMs = 5000;
 inline constexpr int kFksIntroSampleRate = 44100;
-inline constexpr qint64 kFksIntroSamples = kFksIntroMs * kFksIntroSampleRate / 1000;  // 132300
+// Exactly whole samples for a whole number of milliseconds (44.1 per ms).
+constexpr qint64 fksIntroSamplesFor(qint64 ms) { return ms * kFksIntroSampleRate / 1000; }
+inline constexpr qint64 kFksIntroSamples = fksIntroSamplesFor(kFksIntroMs);  // 220500
+static_assert(kFksIntroMs % 10 == 0, "the opening must be a whole number of samples long");
+// The opening's length in a song saved before its project recorded it.
+inline constexpr qint64 kFksIntroMsBeforeRecorded = 3000;
 // The style name in a modern lyrics file (ModernLyrics::intro).
 inline constexpr char kFksIntroStyle[] = "fks";
 

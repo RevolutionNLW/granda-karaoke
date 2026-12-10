@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lyrics/FksIntro.h"
 #include "maker/AudioConvert.h"
 
 #include <QByteArray>
@@ -23,8 +24,10 @@ namespace maker {
 
 // Blocking (call from a background thread); GStreamer must be initialised.
 // output is written whole or not at all. The input is only read.
+// introMs: the opening's length (lyrics::kFksIntroMs; a whole number of
+// tens of milliseconds, at most lyrics::kMaxIntroMs).
 bool makeIntroMp3(const QString& musicMp3, const QString& output, QString* error,
-                  const ConvertControl& control = {});
+                  const ConvertControl& control = {}, qint64 introMs = lyrics::kFksIntroMs);
 
 // The SHA-256 of an MP3's MPEG audio (tags excluded): which music an
 // opening MP3 was made from (KaraokeProject::introMadeFrom).

@@ -263,15 +263,32 @@ SongEditor::SongEditor(QWidget* parent)
     againMenu->addSeparator();
     QMenu* remake = againMenu->addMenu(tr("Make the Music Again"));
     remake->setObjectName(QStringLiteral("editorRemakeMusic"));
+    m_remakeMenu = remake;
     for (const auto& [method, text] :
          {std::pair{QStringLiteral("ensemble"), tr("The Cleanest Way (Two Models Together)")},
           std::pair{QStringLiteral("difference"), tr("The First Way (One Model)")},
           std::pair{QStringLiteral("stems"), tr("The Model's Own Instruments")}}) {
-        remake->addAction(text, this, [this, method] {
+        QAction* action = remake->addAction(text, this, [this, method] {
             if (m_project)
                 emit remakeMusicRequested(method);
         });
+        action->setData(method);
+        action->setProperty("fksText", text);
+        action->setCheckable(true);
     }
+    // The music in use is ticked; music made already says it is ready.
+    connect(remake, &QMenu::aboutToShow, this, [this, remake] {
+        for (QAction* action : remake->actions()) {
+            const QString method = action->data().toString();
+            const QString used = m_project && !m_project->instrumentalMethod.isEmpty()
+                                     ? m_project->instrumentalMethod
+                                     : QStringLiteral("difference");
+            action->setChecked(m_project && method == used);
+            const bool ready = !action->isChecked() && m_musicReady && m_musicReady(method);
+            action->setText(action->property("fksText").toString()
+                            + (ready ? tr(" (Ready, No Waiting)") : QString()));
+        }
+    });
     m_again->setMenu(againMenu);
     checkRow->addWidget(m_checkLabel, 1);
     checkRow->addWidget(m_nextCheck);

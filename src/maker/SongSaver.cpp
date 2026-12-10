@@ -50,13 +50,18 @@ bool writeSongFiles(KaraokeProject& project, const QByteArray& music, const QByt
         return fail(QStringLiteral("the music with the opening is missing"));
     const QString playedFile = base + QStringLiteral(".mp3");
     project.instrumentalFile = intro ? base + QStringLiteral(".instrumental.mp3") : playedFile;
-    if (!intro)
+    if (!intro) {
         project.introMadeFrom.clear();
+        project.introMadeMs = 0;
+    } else if (project.introMadeMs <= 0) {
+        return fail(QStringLiteral("the length of the opening is not known"));
+    }
     project.lyricsFile = base + QStringLiteral(".cdg");
     const QString modernFile = base + QStringLiteral(".fkslyrics");
     const QByteArray playedAudio = intro ? introAudio : music;
     const QByteArray mp3 = id3v2Tag(project.lyrics.title, project.lyrics.artist) + playedAudio;
-    const PlaybackIntro shift{intro ? lyrics::kFksIntroMs : 0};
+    // Moved by exactly the opening the MP3 that plays has.
+    const PlaybackIntro shift{intro ? project.introMadeMs : 0};
     const QByteArray cdg = cdgFor(project, shift);
     const QByteArray modern = lyrics::serialize(
         modernLyricsFor(project, QCryptographicHash::hash(playedAudio, QCryptographicHash::Sha256), playedFile, shift));
@@ -102,9 +107,14 @@ bool introAudioFor(KaraokeProject& project, const QString& musicPath, const QByt
             *error = QStringLiteral("the opening was made for other music");
         return false;
     }
+    if (!path.isEmpty() && given.lengthMs != lyrics::kFksIntroMs) {
+        if (error)
+            *error = QStringLiteral("the opening was made with another length");
+        return false;
+    }
     if (path.isEmpty()) {
         path = QDir(staging).filePath(QStringLiteral("with-opening.mp3"));
-        if (!makeIntroMp3(musicPath, path, error))
+        if (!makeIntroMp3(musicPath, path, error, {}, lyrics::kFksIntroMs))
             return false;
     }
     *introAudio = mp3Audio(readAll(path));
@@ -116,6 +126,7 @@ bool introAudioFor(KaraokeProject& project, const QString& musicPath, const QByt
         return false;
     }
     project.introMadeFrom = madeFrom;
+    project.introMadeMs = lyrics::kFksIntroMs;
     return true;
 }
 
@@ -251,10 +262,11 @@ bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString
     const QByteArray audio = mp3Audio(readAll(musicPath));
     if (audio.isEmpty())
         return fail(QStringLiteral("the song's music file is missing"));
-    // The MP3 with the opening it has now, when it was made from this music.
+    // The MP3 with the opening it has now, when it was made from this music
+    // with today's length (a song saved with a shorter opening gets the new one).
     QByteArray introAudio;
     if (project.fksIntro && project.introMadeFrom == QCryptographicHash::hash(audio, QCryptographicHash::Sha256)
-        && project.instrumentalFile != playedMp3File(project))
+        && project.introMadeMs == lyrics::kFksIntroMs && project.instrumentalFile != playedMp3File(project))
         introAudio = mp3Audio(readAll(song.filePath(playedMp3File(project))));
     // The voice alone goes with it, if the song has it (only ever beside it).
     QByteArray voice;
@@ -296,8 +308,8 @@ bool introMp3Needed(const KaraokeProject& project, const QString& projectPath, c
     if (projectPath.isEmpty() || project.instrumentalFile == playedMp3File(project))
         return true;
     const QDir song = QFileInfo(projectPath).dir();
-    return project.introMadeFrom.isEmpty() || project.introMadeFrom != musicSha256(musicMp3)
-        || !QFileInfo(song.filePath(playedMp3File(project))).isFile();
+    return project.introMadeFrom.isEmpty() || project.introMadeMs != lyrics::kFksIntroMs
+        || project.introMadeFrom != musicSha256(musicMp3) || !QFileInfo(song.filePath(playedMp3File(project))).isFile();
 }
 
 } // namespace maker

@@ -1,5 +1,8 @@
 #include "maker/KaraokeProject.h"
 
+#include "lyrics/FksIntro.h"
+#include "lyrics/ModernLyrics.h"
+
 #include <QFileInfo>
 
 #include <QFile>
@@ -191,6 +194,7 @@ QByteArray projectToJson(const KaraokeProject& project)
         {QStringLiteral("instrumentalMethod"), project.instrumentalMethod},
         {QStringLiteral("fksIntro"), project.fksIntro},
         {QStringLiteral("introMadeFrom"), QString::fromLatin1(project.introMadeFrom.toHex())},
+        {QStringLiteral("introMadeMs"), project.introMadeMs},
         {QStringLiteral("voiceFile"), project.voiceFile},
         {QStringLiteral("level"), levelToJson(project.level)},
         {QStringLiteral("lyricsFile"), project.lyricsFile},
@@ -250,6 +254,11 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
     p.introMadeFrom = QByteArray::fromHex(root.value(QStringLiteral("introMadeFrom")).toString().toLatin1());
     if (p.introMadeFrom.size() != 32)
         p.introMadeFrom.clear();
+    // Saved before the length was recorded: the opening was 3 s then.
+    p.introMadeMs = p.introMadeFrom.isEmpty() ? 0
+                    : qint64(root.value(QStringLiteral("introMadeMs")).toDouble(double(lyrics::kFksIntroMsBeforeRecorded)));
+    if (p.introMadeMs < 0 || p.introMadeMs > lyrics::kMaxIntroMs)
+        p.introMadeMs = 0;
     p.voiceFile = root.value(QStringLiteral("voiceFile")).toString();
     if (p.voiceFile.contains(QLatin1Char('/')) || p.voiceFile.contains(QLatin1Char('\\')) || p.voiceFile.startsWith(QLatin1Char('.')))
         p.voiceFile.clear();  // only ever a file beside the project
