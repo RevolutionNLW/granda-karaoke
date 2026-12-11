@@ -189,7 +189,7 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
         }
         qint64 typicallyBefore = 0;
         if (!before.empty()) {
-            const auto middle = before.begin() + static_cast<std::ptrdiff_t>(before.size() / 2);
+            const auto middle = before.begin() + static_cast<std::ptrdiff_t>((before.size() - 1) / 2);  // (not more than half above)
             std::nth_element(before.begin(), middle, before.end());
             typicallyBefore = *middle;
         }
