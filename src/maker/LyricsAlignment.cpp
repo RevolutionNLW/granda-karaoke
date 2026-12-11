@@ -117,12 +117,15 @@ QString normaliseWord(const QString& word)
 
 namespace {
 // A segment's first word this much before the segment's start is "early";
-// an engine whose words are early in more than a third of the segments, or
-// any by more than kWordFarBeforeSegmentMs, does not map its times.
+// early in more than a third of the segments, the times are not trusted.
 constexpr qint64 kWordBeforeSegmentMs = 1000;
-constexpr qint64 kWordFarBeforeSegmentMs = 5000;
-// A word time this close to its token offset is in the speech-only time.
-constexpr qint64 kSpeechOnlyTimeMs = 300;
+// Pauses taken out before a segment: its start and its first word's token
+// offset differ by more than this. (A mapped engine's first word may lie
+// about a second before its segment with nothing taken out, which looks the
+// same in that one segment; an engine that does not map its times falls
+// further behind with every pause, and while it is less than this behind,
+// its words are early in most segments: kWordBeforeSegmentMs.)
+constexpr qint64 kPausesTakenOutMs = 2000;
 } // namespace
 
 QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* error)
@@ -138,18 +141,20 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
     // song's time; token offsets are in the time of the speech-only audio
     // (pauses taken out) and only the DTW times are mapped back (in the
     // versions the engine uses). An engine that does not map them gives word
-    // times that lie before their segments throughout the song, by all the
-    // pauses taken out so far: refused rather than guessed, as such lyrics
-    // would run ahead of the singing. Their sign: a word early by more than
-    // a second whose time is its token offset (the speech-only time) - a
-    // mapped time differs from that wherever pauses were taken out. A mapped
-    // engine's first word may lie a little before its segment's (rounded)
-    // start now and then: kept, unless such words are many or far early.
+    // times in the speech-only time, before their segments by all the pauses
+    // taken out so far: refused rather than guessed, as such lyrics would run
+    // ahead of the singing. Known by the whole song, not one word: where
+    // pauses were taken out before a segment (its start and its first word's
+    // token offset differ), its first word's time is nearer to one or the
+    // other; most nearer the speech-only time is an engine that does not map
+    // them. (A mapped engine's first word lies a little before its segment's
+    // rounded start now and then: kept, unless that happens in many
+    // segments, when the times are not to be trusted either way.)
     {
         int segments = 0;
         int early = 0;
-        bool unmapped = false;
-        qint64 mostEarly = 0;
+        int songTime = 0;
+        int speechOnlyTime = 0;
         for (const QJsonValue segValue : doc.object().value(QStringLiteral("transcription")).toArray()) {
             const QJsonObject seg = segValue.toObject();
             const qint64 segFrom = seg.value(QStringLiteral("offsets")).toObject().value(QStringLiteral("from")).toInteger(-1);
@@ -163,17 +168,19 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
                 const qint64 first = dtw >= 0 ? dtw * 10 : offset;
                 if (segFrom >= 0) {
                     ++segments;
-                    if (first + kWordBeforeSegmentMs < segFrom) {
+                    if (first + kWordBeforeSegmentMs < segFrom)
                         ++early;
-                        if (qAbs(first - offset) <= kSpeechOnlyTimeMs)
-                            unmapped = true;
+                    if (segFrom - offset > kPausesTakenOutMs) {
+                        if (qAbs(first - offset) < qAbs(first - segFrom))
+                            ++speechOnlyTime;
+                        else
+                            ++songTime;
                     }
-                    mostEarly = qMax(mostEarly, segFrom - first);
                 }
                 break;  // (the segment's first word)
             }
         }
-        if (segments > 0 && (unmapped || mostEarly > kWordFarBeforeSegmentMs || early * 3 > segments)) {
+        if (speechOnlyTime > songTime || early * 3 > segments) {
             if (error)
                 *error = QStringLiteral("the times of the words could not be read (the Song Maker engine needs "
                                         "setting up again)");

@@ -392,9 +392,10 @@ void TestSongMaker::syntheticSongIsTimedClosely()
 namespace {
 // A whisper.cpp result: segments (from, to) each with two words, the first
 // sung `early` ms before its segment starts (DTW times, in 10 ms). Token
-// offsets are in the speech-only time: here the song's less 20 s taken out
-// before the singing, or (unmapped) the same as the DTW times.
-QByteArray segmentsJson(const QList<std::tuple<qint64, qint64, qint64>>& segments, bool unmapped = false)
+// offsets are in the speech-only time: the song's less `takenOut` ms of
+// pauses taken out before the singing, or (unmapped) the same as the DTW times.
+QByteArray segmentsJson(const QList<std::tuple<qint64, qint64, qint64>>& segments, bool unmapped = false,
+                        qint64 takenOut = 20000)
 {
     QByteArray json = R"({"transcription":[)";
     bool firstSeg = true;
@@ -404,8 +405,8 @@ QByteArray segmentsJson(const QList<std::tuple<qint64, qint64, qint64>>& segment
         firstSeg = false;
         const qint64 a = from - early;
         const qint64 b = from + (to - from) / 2;
-        const qint64 offsetA = unmapped ? a : qMax<qint64>(0, a - 20000);
-        const qint64 offsetB = unmapped ? b : qMax<qint64>(0, b - 20000);
+        const qint64 offsetA = unmapped ? a : qMax<qint64>(0, a - takenOut);
+        const qint64 offsetB = unmapped ? b : qMax<qint64>(0, b - takenOut);
         json += QStringLiteral(R"({"offsets":{"from":%1,"to":%2},"tokens":[)"
                                R"({"text":" hello","offsets":{"from":%5,"to":%6},"t_dtw":%3,"p":0.9},)"
                                R"({"text":" there","offsets":{"from":%6,"to":%7},"t_dtw":%4,"p":0.9}]})")
@@ -438,17 +439,27 @@ void TestSongMaker::aWordSungJustBeforeItsSegmentIsKept()
     QVERIFY(error.contains(QStringLiteral("setting up again")));
     error.clear();
     QCOMPARE(heardWordsFromWhisperJson(segmentsJson(shortSong.mid(0, 2), true), &error).size(), 4);  // (none early)
-    // Early in many segments, or far early anywhere, even when mapped.
+    // Early in many segments, even when mapped: not trusted.
     for (int i = 0; i < 5; ++i)
         std::get<2>(segments[i * 2]) = 1500;
-    QVERIFY(heardWordsFromWhisperJson(segmentsJson(segments), &error).isEmpty());
-    QVERIFY(error.contains(QStringLiteral("setting up again")));
-    // ...or far early anywhere (a whole intro taken out).
-    for (auto& segment : segments)
-        std::get<2>(segment) = 0;
-    std::get<2>(segments[0]) = 6000;
     error.clear();
     QVERIFY(heardWordsFromWhisperJson(segmentsJson(segments), &error).isEmpty());
+    QVERIFY(error.contains(QStringLiteral("setting up again")));
+    // Singing from the very start (no pause taken out before it): a first
+    // word early there is kept, though its time is its token offset.
+    const QList<std::tuple<qint64, qint64, qint64>> fromTheStart = {
+        {1500, 4500, 1030}, {5000, 8000, 0}, {8500, 11500, 0}, {12000, 15000, 0}};
+    error.clear();
+    QCOMPARE(heardWordsFromWhisperJson(segmentsJson(fromTheStart, false, 0), &error).size(), 8);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    // An unmapped engine on the recorded song is refused (the fixture, in
+    // unmappedTimesAreRefusedNotGuessed); so is one without DTW times.
+    for (auto& segment : segments)
+        std::get<2>(segment) = 0;
+    error.clear();
+    QByteArray noDtwMapped = segmentsJson(segments);
+    noDtwMapped.replace("\"t_dtw\":", "\"x_dtw\":");
+    QVERIFY(heardWordsFromWhisperJson(noDtwMapped, &error).isEmpty());
     QVERIFY(!error.isEmpty());
 }
 
