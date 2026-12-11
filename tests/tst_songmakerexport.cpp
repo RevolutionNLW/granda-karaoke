@@ -122,7 +122,13 @@ private slots:
     void fileNamesAreSafeEverywhere();
     void severalSongsExportAndPlayOnTheLaptop();
     void exportingAgainChangesNothing();
-    void differentSongWithTheSameNameIsKeptApart();
+    void anUpdatedSongReplacesItsExportOnlyWhenAsked();
+    void aReplacedExportCanAlwaysBeHadBack();
+    void anotherSongWithTheSameNameIsKeptApart();
+    void aStoppedReplacementNeverMismatchesASong();
+    void aStoppedReplacementWithoutModernLyrics();
+    void aStoppedReplacementOfANumberedSongIsCompleted();
+    void aDamagedMp3IsNotExported();
     void failedExportLeavesNothingBehind();
     void anExportStoppedHalfWayIsCompleted();
     void savedSongsAreWholeOrNotThere();
@@ -308,21 +314,430 @@ void TestSongMakerExport::exportingAgainChangesNothing()
     QCOMPARE(QDir(drive.path()).entryList(QDir::Files).size(), 2);
 }
 
-void TestSongMakerExport::differentSongWithTheSameNameIsKeptApart()
+namespace {
+
+// A saved song with modern lyrics, for the export tests.
+struct MadeSong {
+    SavedSong saved;
+    QString modern;
+    ExportSong withLyrics;
+    ExportSong pairOnly;
+};
+
+MadeSong makeModernSong(const QString& work, const QString& data)
+{
+    const auto song = makeSong(QDir(work).filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
+                               QStringLiteral("Test Singers"), 6);
+    KaraokeProject project;
+    project.lyrics.title = song.title;
+    project.lyrics.artist = song.artist;
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("a little tune\nfor testing"));
+    project.lyrics.lines[0].startMs = 1000;
+    project.lyrics.lines[0].endMs = 2500;
+    project.lyrics.lines[1].startMs = 3000;
+    project.lyrics.lines[1].endMs = 4500;
+    MadeSong made;
+    QString error;
+    if (!saveNewSong(project, song.mp3Path, QDir(data).filePath(QStringLiteral("songs")), &made.saved, &error))
+        qFatal("save failed: %s", qPrintable(error));
+    made.modern = QFileInfo(made.saved.mp3Path).dir().filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"));
+    made.withLyrics = ExportSong{made.saved.mp3Path, made.saved.cdgPath, song.title, song.artist, made.modern};
+    made.pairOnly = ExportSong{made.saved.mp3Path, made.saved.cdgPath, song.title, song.artist, QString()};
+    return made;
+}
+
+} // namespace
+
+namespace {
+
+// The song's lyrics written again, its first line starting elsewhere (as
+// after a timing correction): the same audio, another CD+G.
+void retime(const ExportSong& song, int seconds, qint64 firstStartMs)
+{
+    SongLyrics lyrics;
+    lyrics.title = song.title;
+    lyrics.artist = song.artist;
+    lyrics.durationMs = seconds * 1000;
+    lyrics.lines = linesFromText(QStringLiteral("a little tune\nfor testing"));
+    lyrics.lines[0].startMs = firstStartMs;
+    lyrics.lines[0].endMs = 2500;
+    lyrics.lines[1].startMs = 3000;
+    lyrics.lines[1].endMs = 4500;
+    QString error;
+    if (!completeTimes(lyrics, &error))
+        qFatal("%s", qPrintable(error));
+    if (!testmedia::writeCdg(song.cdgPath, writeCdgLyrics(lyrics)))
+        qFatal("could not write CDG");
+}
+
+QStringList everything(const QString& folder)
+{
+    return QDir(folder).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name);
+}
+
+} // namespace
+
+void TestSongMakerExport::anUpdatedSongReplacesItsExportOnlyWhenAsked()
 {
     QTemporaryDir work;
     QTemporaryDir drive;
+    QTemporaryDir data;
     const auto a = makeSong(work.filePath(QStringLiteral("a")), QStringLiteral("Same Name"), QStringLiteral("Band"), 6);
     const auto b = makeSong(work.filePath(QStringLiteral("b")), QStringLiteral("Same Name"), QStringLiteral("Band"), 8);
-    QCOMPARE(exportSongs({a}, drive.path())[0].status, ExportOutcome::Status::Written);
-    const auto outcomes = exportSongs({b}, drive.path());
-    QCOMPARE(outcomes[0].status, ExportOutcome::Status::Written);
-    QCOMPARE(QFileInfo(outcomes[0].mp3Path).fileName(), QStringLiteral("Band - Same Name (2).mp3"));
-    QVERIFY(outcomes[0].detail.contains(QStringLiteral("(2)")));
-    // Two different songs in one export with the same name, too.
+    const auto first = exportSongs({a}, drive.path());
+    QCOMPARE(first[0].status, ExportOutcome::Status::Written);
+    const QByteArray aMp3 = readAll(first[0].mp3Path);
+    const QByteArray aCdg = readAll(first[0].cdgPath);
+    QVERIFY(changedSinceExported({a}, drive.path()).isEmpty());
+
+    // A newer version of it (another backing, say): found, and left alone
+    // unless replacing is asked for.
+    QCOMPARE(changedSinceExported({b}, drive.path()), QList<int>({0}));
+    // (Exported together with the earlier version, it is another song.)
+    QVERIFY(changedSinceExported({a, b}, drive.path()).isEmpty());
+    auto outcomes = exportSongs({b}, drive.path());
+    QCOMPARE(outcomes[0].status, ExportOutcome::Status::NotReplaced);
+    QCOMPARE(outcomes[0].mp3Path, first[0].mp3Path);
+    QCOMPARE(readAll(first[0].mp3Path), aMp3);
+    QCOMPARE(readAll(first[0].cdgPath), aCdg);
+    // (Replacing needs somewhere to keep the earlier files first.)
+    QCOMPARE(exportSongs({b}, drive.path(), ExportOptions{true, {}})[0].status, ExportOutcome::Status::NotReplaced);
+    QCOMPARE(everything(drive.path()), QStringList({QStringLiteral("Band - Same Name.cdg"), QStringLiteral("Band - Same Name.mp3")}));
+
+    // Replaced when asked: under the same name, checked, the earlier files kept.
+    const QString kept = data.filePath(QStringLiteral("replaced/one"));
+    outcomes = exportSongs({b}, drive.path(), ExportOptions{true, kept});
+    QCOMPARE(outcomes[0].status, ExportOutcome::Status::Updated);
+    QCOMPARE(outcomes[0].mp3Path, first[0].mp3Path);
+    QCOMPARE(mp3Audio(readAll(outcomes[0].mp3Path)), mp3Audio(readAll(b.mp3Path)));
+    QCOMPARE(readAll(outcomes[0].cdgPath), readAll(b.cdgPath));
+    QCOMPARE(readId3Tags(outcomes[0].mp3Path).title, QStringLiteral("Same Name"));
+    QVERIFY(resolveSongPair(outcomes[0].mp3Path).pair.isValid());
+    QCOMPARE(outcomes[0].keptCopies.size(), 2);
+    QCOMPARE(readAll(QDir(kept).filePath(QStringLiteral("Band - Same Name.mp3"))), aMp3);
+    QCOMPARE(readAll(QDir(kept).filePath(QStringLiteral("Band - Same Name.cdg"))), aCdg);
+    QCOMPARE(everything(drive.path()), QStringList({QStringLiteral("Band - Same Name.cdg"), QStringLiteral("Band - Same Name.mp3")}));
+    // ...and then it is up to date.
+    QVERIFY(changedSinceExported({b}, drive.path()).isEmpty());
+    QCOMPARE(exportSongs({b}, drive.path(), ExportOptions{true, kept})[0].status, ExportOutcome::Status::AlreadyThere);
+
+    // Only the timing changed: the CD+G is replaced, the MP3 (with any tags
+    // changed by hand on the drive) is kept as it is.
+    const QByteArray retagged = id3v2Tag(QStringLiteral("Same Name (my tags)"), QStringLiteral("Band")) + mp3Audio(readAll(b.mp3Path));
+    QVERIFY(testmedia::writeFile(outcomes[0].mp3Path, retagged));
+    retime(b, 8, 1500);
+    outcomes = exportSongs({b}, drive.path(), ExportOptions{true, data.filePath(QStringLiteral("replaced/two"))});
+    QCOMPARE(outcomes[0].status, ExportOutcome::Status::Updated);
+    QCOMPARE(readAll(outcomes[0].mp3Path), retagged);
+    QCOMPARE(readAll(outcomes[0].cdgPath), readAll(b.cdgPath));
+    QCOMPARE(outcomes[0].keptCopies.size(), 2);  // (the MP3 too: it is taken away first)
+    QCOMPARE(readAll(data.filePath(QStringLiteral("replaced/two/Band - Same Name.mp3"))), retagged);
+
+    // Two different songs in one export with the same name are both kept.
     QTemporaryDir drive2;
     const auto both = exportSongs({a, b}, drive2.path());
+    QCOMPARE(both[0].status, ExportOutcome::Status::Written);
+    QCOMPARE(both[1].status, ExportOutcome::Status::Written);
     QCOMPARE(QFileInfo(both[1].mp3Path).fileName(), QStringLiteral("Band - Same Name (2).mp3"));
+    QVERIFY(both[1].detail.contains(QStringLiteral("(2)")));
+    // Exported again together: both are already there.
+    QVERIFY(changedSinceExported({a, b}, drive2.path()).isEmpty());
+    const auto again = exportSongs({a, b}, drive2.path());
+    QCOMPARE(again[0].status, ExportOutcome::Status::AlreadyThere);
+    QCOMPARE(again[1].status, ExportOutcome::Status::AlreadyThere);
+}
+
+void TestSongMakerExport::aReplacedExportCanAlwaysBeHadBack()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    QTemporaryDir drive;
+    const MadeSong made = makeModernSong(work.path(), data.path());
+    const ExportOutcome first = exportSongs({made.withLyrics}, drive.path()).value(0);
+    QCOMPARE(first.status, ExportOutcome::Status::Written);
+    const QString modernPath = drive.filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"));
+    const QByteArray modern = readAll(modernPath);
+    QVERIFY(!modern.isEmpty());
+
+    // A newer version without modern lyrics: the earlier ones (made for
+    // other audio) go too, kept first.
+    const auto newer = makeSong(work.filePath(QStringLiteral("newer")), QStringLiteral("Morning Lane"),
+                                QStringLiteral("Test Singers"), 7);
+#ifndef Q_OS_WIN
+    // Nowhere to keep the earlier files: nothing at all is replaced.
+    QTemporaryDir locked;
+    QFile::setPermissions(locked.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    const ExportOutcome refused =
+        exportSongs({newer}, drive.path(), ExportOptions{true, QDir(locked.path()).filePath(QStringLiteral("kept"))}).value(0);
+    QFile::setPermissions(locked.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    QCOMPARE(refused.status, ExportOutcome::Status::Failed);
+    QVERIFY(refused.detail.contains(QStringLiteral("not replaced")));
+    QCOMPARE(readAll(modernPath), modern);
+    QCOMPARE(mp3Audio(readAll(first.mp3Path)), mp3Audio(readAll(made.saved.mp3Path)));
+    QCOMPARE(everything(drive.path()).size(), 3);  // (no temporary files left)
+
+    // A drive that cannot be written: the earlier version stays whole.
+    QFile::setPermissions(drive.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    const ExportOutcome readOnly =
+        exportSongs({newer}, drive.path(), ExportOptions{true, data.filePath(QStringLiteral("kept-ro"))}).value(0);
+    QFile::setPermissions(drive.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    QCOMPARE(readOnly.status, ExportOutcome::Status::Failed);
+    QCOMPARE(readAll(modernPath), modern);
+    QVERIFY(resolveSongPair(first.mp3Path).pair.isValid());
+    QCOMPARE(everything(drive.path()).size(), 3);
+#endif
+    const QString kept = data.filePath(QStringLiteral("kept"));
+    const ExportOutcome updated = exportSongs({newer}, drive.path(), ExportOptions{true, kept}).value(0);
+    QCOMPARE(updated.status, ExportOutcome::Status::Updated);
+    QCOMPARE(everything(drive.path()), QStringList({QStringLiteral("Test Singers - Morning Lane.cdg"),
+                                                    QStringLiteral("Test Singers - Morning Lane.mp3")}));
+    QCOMPARE(readAll(QDir(kept).filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"))), modern);
+    QCOMPARE(updated.keptCopies.size(), 3);
+    QVERIFY(resolveSongPair(updated.mp3Path).pair.isValid());
+    lyrics::ModernLyrics none;
+    QString why;
+    QVERIFY(!lyrics::loadFor(updated.mp3Path, &none, &why));
+
+    // And back to the version with modern lyrics: all three again.
+    const ExportOutcome back =
+        exportSongs({made.withLyrics}, drive.path(), ExportOptions{true, data.filePath(QStringLiteral("kept2"))}).value(0);
+    QCOMPARE(back.status, ExportOutcome::Status::Updated);
+    QCOMPARE(readAll(modernPath), modern);
+    QVERIFY2(lyrics::loadFor(back.mp3Path, &none, &why), qPrintable(why));
+    QCOMPARE(everything(drive.path()).size(), 3);
+}
+
+void TestSongMakerExport::anotherSongWithTheSameNameIsKeptApart()
+{
+    QTemporaryDir work;
+    QTemporaryDir drive;
+    QTemporaryDir data;
+    auto a = makeSong(work.filePath(QStringLiteral("a")), QStringLiteral("Same Name"), QStringLiteral("Band"), 6);
+    auto b = makeSong(work.filePath(QStringLiteral("b")), QStringLiteral("Same Name"), QStringLiteral("Band"), 8);
+    a.source = QStringLiteral("aaaa");
+    b.source = QStringLiteral("bbbb");
+    const auto first = exportSongs({a}, drive.path());
+    QCOMPARE(first[0].status, ExportOutcome::Status::Written);
+    QCOMPARE(id3Source(readAll(first[0].mp3Path)), QStringLiteral("aaaa"));
+    QCOMPARE(readId3Tags(first[0].mp3Path).title, QStringLiteral("Same Name"));
+    const QByteArray aMp3 = readAll(first[0].mp3Path);
+    // Another recording with the same name: kept apart, nothing asked.
+    QVERIFY(changedSinceExported({b}, drive.path()).isEmpty());
+    const auto second = exportSongs({b}, drive.path());
+    QCOMPARE(second[0].status, ExportOutcome::Status::Written);
+    QCOMPARE(QFileInfo(second[0].mp3Path).fileName(), QStringLiteral("Band - Same Name (2).mp3"));
+    QVERIFY(second[0].detail.contains(QStringLiteral("another song has that name")));
+    QCOMPARE(exportSongs({a, b}, drive.path())[1].status, ExportOutcome::Status::AlreadyThere);
+    // That song changed (its timing): its own export, "(2)", is the one updated.
+    retime(b, 8, 1500);
+    QCOMPARE(changedSinceExported({b}, drive.path()), QList<int>({0}));
+    const auto updated = exportSongs({b}, drive.path(), ExportOptions{true, data.filePath(QStringLiteral("kept"))});
+    QCOMPARE(updated[0].status, ExportOutcome::Status::Updated);
+    QCOMPARE(updated[0].mp3Path, second[0].mp3Path);
+    QCOMPARE(readAll(updated[0].cdgPath), readAll(b.cdgPath));
+    QCOMPARE(readAll(first[0].mp3Path), aMp3);  // the other song untouched
+    QCOMPARE(everything(drive.path()).size(), 4);
+
+    // Found by its source even when a name before it was taken away.
+    auto c = makeSong(work.filePath(QStringLiteral("c")), QStringLiteral("Same Name"), QStringLiteral("Band"), 7);
+    c.source = QStringLiteral("cccc");
+    QCOMPARE(QFileInfo(exportSongs({c}, drive.path())[0].mp3Path).fileName(), QStringLiteral("Band - Same Name (3).mp3"));
+    for (const QString& ext : {QStringLiteral(".mp3"), QStringLiteral(".cdg")})
+        QVERIFY(QFile::remove(drive.filePath(QStringLiteral("Band - Same Name (2)") + ext)));
+    retime(c, 7, 1500);
+    const auto cUpdated = exportSongs({c}, drive.path(), ExportOptions{true, data.filePath(QStringLiteral("kept-c"))});
+    QCOMPARE(cUpdated[0].status, ExportOutcome::Status::Updated);
+    QCOMPARE(QFileInfo(cUpdated[0].mp3Path).fileName(), QStringLiteral("Band - Same Name (3).mp3"));
+    // The very same files, said to be another recording: another song.
+    ExportSong twin = a;
+    twin.source = QStringLiteral("zzzz");
+    const auto twinOut = exportSongs({twin}, drive.path());
+    QCOMPARE(twinOut[0].status, ExportOutcome::Status::Written);
+    QCOMPARE(QFileInfo(twinOut[0].mp3Path).fileName(), QStringLiteral("Band - Same Name (2).mp3"));
+    QCOMPARE(readAll(first[0].mp3Path), aMp3);
+    // The source is read from a tag with an extended header too.
+    QByteArray frames = id3v2Tag(QStringLiteral("T"), QStringLiteral("A"), QStringLiteral("abc123")).mid(10);
+    const QByteArray extended = QByteArray::fromHex("00000006") + QByteArray(6, '\0');
+    const quint32 size = quint32(extended.size() + frames.size());
+    QByteArray tag("ID3\x03\x00\x40", 6);
+    tag.append(char((size >> 21) & 0x7F)).append(char((size >> 14) & 0x7F)).append(char((size >> 7) & 0x7F)).append(char(size & 0x7F));
+    QCOMPARE(id3Source(tag + extended + frames + "audio"), QStringLiteral("abc123"));
+    QCOMPARE(id3Source(id3v2Tag(QStringLiteral("T"), QStringLiteral("A")) + "audio"), QString());
+
+    // A song whose MP3 says nothing of where it came from (exported by an
+    // earlier version, or put there by hand) is taken for this song.
+    QTemporaryDir drive2;
+    ExportSong unmarked = a;
+    unmarked.source.clear();
+    QCOMPARE(exportSongs({unmarked}, drive2.path())[0].status, ExportOutcome::Status::Written);
+    QCOMPARE(changedSinceExported({b}, drive2.path()), QList<int>({0}));
+}
+
+void TestSongMakerExport::aStoppedReplacementNeverMismatchesASong()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const MadeSong made = makeModernSong(work.path(), data.path());
+    // The newer version: the same song with its lyrics moved (a new CD+G
+    // and new modern lyrics, made for the same audio).
+    ExportSong newer = made.withLyrics;
+    newer.cdgPath = work.filePath(QStringLiteral("newer.cdg"));
+    QVERIFY(QFile::copy(made.withLyrics.cdgPath, newer.cdgPath));
+    retime(newer, 6, 1500);
+    lyrics::ModernLyrics modern;
+    QString why;
+    QVERIFY2(lyrics::loadFor(made.saved.mp3Path, &modern, &why), qPrintable(why));
+    modern.lines[0].startMs += 200;
+    modern.lines[0].endMs += 200;
+    for (lyrics::Word& w : modern.lines[0].words) {
+        w.startMs += 200;
+        w.endMs += 200;
+    }
+    newer.lyricsPath = work.filePath(QStringLiteral("newer.fkslyrics"));
+    QVERIFY(testmedia::writeFile(newer.lyricsPath, lyrics::serialize(modern)));
+    newer.source = QStringLiteral("cafe");
+
+    for (int stopAt = 0; stopAt <= 4; ++stopAt) {
+        for (const bool crash : {false, true}) {
+            QTemporaryDir drive;
+            ExportSong earlier = made.withLyrics;
+            earlier.source = QStringLiteral("cafe");
+            const ExportOutcome first = exportSongs({earlier}, drive.path()).value(0);
+            QCOMPARE(first.status, ExportOutcome::Status::Written);
+            const QString name = QFileInfo(first.mp3Path).completeBaseName();
+            const QByteArray oldMp3 = readAll(first.mp3Path);
+            const QByteArray oldCdg = readAll(first.cdgPath);
+            const QByteArray oldModern = readAll(drive.filePath(name + QStringLiteral(".fkslyrics")));
+            ExportOptions options{true, data.filePath(QStringLiteral("kept-%1-%2").arg(stopAt).arg(crash))};
+            options.failAfterForTesting = stopAt;
+            options.failWithoutUndoForTesting = crash;
+            const ExportOutcome out = exportSongs({newer}, drive.path(), options).value(0);
+            const QString context = QStringLiteral("stopped after %1, %2").arg(stopAt).arg(crash ? "crash" : "undo");
+            if (stopAt >= 4) {  // (all four changes made)
+                QCOMPARE(out.status, ExportOutcome::Status::Updated);
+                continue;
+            }
+            QVERIFY2(out.status == ExportOutcome::Status::Failed, qPrintable(context));
+            if (!crash) {
+                // Undone: the earlier version exactly, nothing else.
+                QVERIFY2(out.detail.contains(QStringLiteral("put back")), qPrintable(out.detail));
+                QCOMPARE(readAll(first.mp3Path), oldMp3);
+                QCOMPARE(readAll(first.cdgPath), oldCdg);
+                QCOMPARE(readAll(drive.filePath(name + QStringLiteral(".fkslyrics"))), oldModern);
+                QCOMPARE(everything(drive.path()).size(), 3);
+                continue;
+            }
+            // Stopped dead: never an MP3 beside lyrics of another version.
+            if (QFileInfo::exists(first.mp3Path)) {
+                QCOMPARE(readAll(first.mp3Path), oldMp3);
+                QCOMPARE(readAll(first.cdgPath), oldCdg);
+                QCOMPARE(readAll(drive.filePath(name + QStringLiteral(".fkslyrics"))), oldModern);
+            }
+            // Exported again: completed as the newer version.
+            const ExportOutcome again = exportSongs({newer}, drive.path(),
+                                                    ExportOptions{true, data.filePath(QStringLiteral("again-%1").arg(stopAt))})
+                                            .value(0);
+            QVERIFY2(again.status == ExportOutcome::Status::Updated || again.status == ExportOutcome::Status::Written,
+                     qPrintable(context + QStringLiteral(": ") + again.detail));
+            QCOMPARE(readAll(first.cdgPath), readAll(newer.cdgPath));
+            QCOMPARE(readAll(drive.filePath(name + QStringLiteral(".fkslyrics"))), readAll(newer.lyricsPath));
+            QCOMPARE(mp3Audio(readAll(first.mp3Path)), mp3Audio(oldMp3));
+            QVERIFY(lyrics::loadFor(first.mp3Path, &modern, &why));
+            // (Only the temporary files of the stopped export are left over.)
+            for (const QString& file : everything(drive.path()))
+                QVERIFY2(!file.startsWith(QLatin1Char('.')) || file.endsWith(QStringLiteral(".partial")), qPrintable(file));
+            QCOMPARE(QDir(drive.path()).entryList({QStringLiteral("*.mp3")}, QDir::Files).size(), 1);
+        }
+    }
+}
+
+void TestSongMakerExport::aStoppedReplacementWithoutModernLyrics()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const MadeSong made = makeModernSong(work.path(), data.path());
+    ExportSong earlier = made.withLyrics;
+    earlier.source = QStringLiteral("cafe");
+    // A newer version (other audio) without modern lyrics.
+    ExportSong newer = makeSong(work.filePath(QStringLiteral("newer")), QStringLiteral("Morning Lane"),
+                                QStringLiteral("Test Singers"), 7);
+    newer.source = QStringLiteral("cafe");
+    for (int stopAt = 0; stopAt <= 4; ++stopAt) {
+        QTemporaryDir drive;
+        const ExportOutcome first = exportSongs({earlier}, drive.path()).value(0);
+        QCOMPARE(first.status, ExportOutcome::Status::Written);
+        const QString modernPath = drive.filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"));
+        ExportOptions options{true, data.filePath(QStringLiteral("kept-%1").arg(stopAt))};
+        options.failAfterForTesting = stopAt;
+        options.failWithoutUndoForTesting = true;
+        exportSongs({newer}, drive.path(), options);
+        // Whenever there is an MP3, its lyrics are its own.
+        if (QFileInfo::exists(first.mp3Path)) {
+            lyrics::ModernLyrics modern;
+            QString why;
+            const bool newMp3 = mp3Audio(readAll(first.mp3Path)) == mp3Audio(readAll(newer.mp3Path));
+            QVERIFY2(newMp3 ? !QFileInfo::exists(modernPath) : lyrics::loadFor(first.mp3Path, &modern, &why),
+                     qPrintable(QStringLiteral("stopped after %1").arg(stopAt)));
+            QCOMPARE(readAll(first.cdgPath), newMp3 ? readAll(newer.cdgPath) : readAll(earlier.cdgPath));
+        }
+    }
+}
+
+void TestSongMakerExport::aStoppedReplacementOfANumberedSongIsCompleted()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    auto a = makeSong(work.filePath(QStringLiteral("a")), QStringLiteral("Same Name"), QStringLiteral("Band"), 6);
+    auto b = makeSong(work.filePath(QStringLiteral("b")), QStringLiteral("Same Name"), QStringLiteral("Band"), 8);
+    a.source = QStringLiteral("aaaa");
+    b.source = QStringLiteral("bbbb");
+    for (int stopAt = 1; stopAt <= 2; ++stopAt) {
+        QTemporaryDir drive;
+        QCOMPARE(exportSongs({a}, drive.path())[0].status, ExportOutcome::Status::Written);
+        ExportSong earlierB = b;
+        QVERIFY(QFile::copy(b.cdgPath, work.filePath(QStringLiteral("b-earlier-%1.cdg").arg(stopAt))));
+        earlierB.cdgPath = work.filePath(QStringLiteral("b-earlier-%1.cdg").arg(stopAt));
+        retime(earlierB, 8, 1200);
+        const auto second = exportSongs({earlierB}, drive.path());
+        QCOMPARE(QFileInfo(second[0].mp3Path).fileName(), QStringLiteral("Band - Same Name (2).mp3"));
+        // Replaced, and stopped part way (the earlier MP3 set aside).
+        ExportOptions options{true, data.filePath(QStringLiteral("kept-%1").arg(stopAt))};
+        options.failAfterForTesting = stopAt;
+        options.failWithoutUndoForTesting = true;
+        exportSongs({b}, drive.path(), options);
+        QVERIFY(!QFileInfo::exists(second[0].mp3Path));
+        // Exported again: completed in its own place, nothing left over.
+        const auto again = exportSongs({b}, drive.path(), ExportOptions{true, data.filePath(QStringLiteral("again-%1").arg(stopAt))});
+        QVERIFY2(again[0].status != ExportOutcome::Status::Failed, qPrintable(again[0].detail));
+        QCOMPARE(again[0].mp3Path, second[0].mp3Path);
+        QCOMPARE(readAll(again[0].cdgPath), readAll(b.cdgPath));
+        QCOMPARE(id3Source(readAll(again[0].mp3Path)), QStringLiteral("bbbb"));
+        for (const QString& file : everything(drive.path()))
+            QVERIFY2(!file.endsWith(QStringLiteral(".replacing")) && !file.contains(QStringLiteral("(3)")), qPrintable(file));
+        QCOMPARE(QDir(drive.path()).entryList({QStringLiteral("*.mp3")}, QDir::Files).size(), 2);
+    }
+}
+
+void TestSongMakerExport::aDamagedMp3IsNotExported()
+{
+    QTemporaryDir work;
+    QTemporaryDir drive;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
+                               QStringLiteral("Test Singers"), 6);
+    const QByteArray audio = mp3Audio(readAll(song.mp3Path));
+    const qint64 ms = mp3DurationMs(audio);
+    QVERIFY2(ms > 5900 && ms < 6200, qPrintable(QString::number(ms)));
+    QCOMPARE(mp3DurationMs(audio.left(audio.size() - 100)), qint64(-1));  // cut short
+    QCOMPARE(mp3DurationMs(QByteArray(4000, '\x55')), qint64(-1));
+    QCOMPARE(mp3DurationMs({}), qint64(-1));
+    ExportSong cut = song;
+    cut.mp3Path = work.filePath(QStringLiteral("cut.mp3"));
+    QVERIFY(testmedia::writeFile(cut.mp3Path, readAll(song.mp3Path).chopped(100)));
+    const ExportOutcome out = exportSongs({cut}, drive.path()).value(0);
+    QCOMPARE(out.status, ExportOutcome::Status::Failed);
+    QVERIFY(out.detail.contains(QStringLiteral("damaged")));
+    QVERIFY(everything(drive.path()).isEmpty());
 }
 
 void TestSongMakerExport::failedExportLeavesNothingBehind()
@@ -763,40 +1178,6 @@ void TestSongMakerExport::mp3DelayIsCoveredByTheLyricsOffset()
     QVERIFY2(delayMs > double(kMp3LyricsOffsetMs) - 10, "lyrics would lag needlessly");
 }
 
-namespace {
-
-// A saved song with modern lyrics, for the export tests.
-struct MadeSong {
-    SavedSong saved;
-    QString modern;
-    ExportSong withLyrics;
-    ExportSong pairOnly;
-};
-
-MadeSong makeModernSong(const QString& work, const QString& data)
-{
-    const auto song = makeSong(QDir(work).filePath(QStringLiteral("one")), QStringLiteral("Morning Lane"),
-                               QStringLiteral("Test Singers"), 6);
-    KaraokeProject project;
-    project.lyrics.title = song.title;
-    project.lyrics.artist = song.artist;
-    project.lyrics.durationMs = 6000;
-    project.lyrics.lines = linesFromText(QStringLiteral("a little tune\nfor testing"));
-    project.lyrics.lines[0].startMs = 1000;
-    project.lyrics.lines[0].endMs = 2500;
-    project.lyrics.lines[1].startMs = 3000;
-    project.lyrics.lines[1].endMs = 4500;
-    MadeSong made;
-    QString error;
-    if (!saveNewSong(project, song.mp3Path, QDir(data).filePath(QStringLiteral("songs")), &made.saved, &error))
-        qFatal("save failed: %s", qPrintable(error));
-    made.modern = QFileInfo(made.saved.mp3Path).dir().filePath(QStringLiteral("Test Singers - Morning Lane.fkslyrics"));
-    made.withLyrics = ExportSong{made.saved.mp3Path, made.saved.cdgPath, song.title, song.artist, made.modern};
-    made.pairOnly = ExportSong{made.saved.mp3Path, made.saved.cdgPath, song.title, song.artist, QString()};
-    return made;
-}
-
-} // namespace
 
 void TestSongMakerExport::addingModernLyricsNeverEndangersThePair()
 {

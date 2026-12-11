@@ -133,8 +133,23 @@ public:
     // for editing.
     bool editSong(const QString& projectPath);
     // Exports the given saved songs (project files) into a folder; returns a
-    // summary in plain words.
+    // summary in plain words. Songs exported there before and changed since
+    // replace their earlier export only if the user says so (asked once);
+    // the earlier files are kept first, in the program's data folder.
     QString exportTo(const QStringList& projectPaths, const QString& folder);
+    // Where Export for Frankie's Laptop puts songs: the folder last chosen
+    // with Change Folder, else defaultExportFolder().
+    QString exportFolder() const;
+    // Remembered for next time (in the program's data folder); false if the
+    // folder is refused (inside the program's own data) or not remembered.
+    bool setExportFolder(const QString& folder);
+    // "Frankies Karaoke Songs" in this computer's Music folder.
+    static QString defaultExportFolder();
+    // Exports the selected songs to exportFolder(), as the button does;
+    // returns the summary shown.
+    QString exportSelectedSongs();
+    QLabel* exportFolderLabel() const { return m_exportFolderLabel; }
+    QPushButton* exportButton() const { return m_export; }
     void refreshSongs();
     // Before the program closes: true if the window may go (a song being
     // made is stopped after asking; unsaved changes are saved or dropped as
@@ -207,6 +222,16 @@ private:
     QPushButton* m_play = nullptr;
     QPushButton* m_edit = nullptr;
     QPushButton* m_export = nullptr;
+    QLabel* m_exportFolderLabel = nullptr;
+    QPushButton* m_changeExportFolder = nullptr;
+    QPushButton* m_showExportFolder = nullptr;
+    void showExportFolder();
+    void changeExportFolder();
+    void updateExportFolderLabel();
+    // The folder is the program's data folder or inside it (links followed).
+    bool isInsideProgramData(const QString& folder) const;
+    // The answer to a question with only OK (tests answer without a window).
+    void tell(const QString& text);
     QPushButton* m_delete = nullptr;
     QLabel* m_engineHint = nullptr;
     // New

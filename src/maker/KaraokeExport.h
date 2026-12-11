@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 // Writing finished Song Maker songs as ordinary MP3 + CD+G pairs that any
 // copy of the program (or another karaoke player) can play with no Song
@@ -12,8 +13,16 @@
 // drive, which a rescan then adds to that library).
 namespace maker {
 
-// An ID3v2.3 tag with title (TIT2) and artist (TPE1), UTF-16 text.
-QByteArray id3v2Tag(const QString& title, const QString& artist);
+// An ID3v2.3 tag with title (TIT2) and artist (TPE1), UTF-16 text, and
+// (when given) which recording the song was made from (TXXX "FKS Source").
+QByteArray id3v2Tag(const QString& title, const QString& artist, const QString& source = {});
+// The "FKS Source" an MP3's ID3v2 tag records; empty if none.
+QString id3Source(const QByteArray& file);
+
+// The length of MPEG audio (an MP3 without its tags) in milliseconds, from
+// its Layer III frames, which must run cleanly from the first byte to the
+// last; -1 if they do not (damaged, cut short, or not MP3 audio).
+qint64 mp3DurationMs(const QByteArray& audio);
 
 // The MPEG audio of an MP3 file: without a leading ID3v2 tag (or tags) and a
 // trailing ID3v1 tag.
@@ -29,28 +38,66 @@ struct ExportSong {
     QString title;
     QString artist;
     QString lyricsPath;  // its modern lyrics (.fkslyrics), if any: copied when made for this MP3
+    // Which recording the song was made from (a Song Maker song: its
+    // original's SHA-256, hex), written into the MP3: an earlier export of
+    // the same song is then told apart from another song with its name.
+    QString source;
 };
 
 struct ExportOutcome {
-    enum class Status { Written, AlreadyThere, Failed };
+    enum class Status {
+        Written,       // new in the folder (or a missing part added to it)
+        AlreadyThere,  // the same song, unchanged: left as it is
+        Updated,       // an earlier export of it was replaced (and kept first)
+        NotReplaced,   // an earlier, different export of it was left as it is
+        Failed,
+    };
     Status status = Status::Failed;
-    QString mp3Path;  // where it is now (Written, AlreadyThere)
+    QString mp3Path;  // where it is now (Written, AlreadyThere, Updated, NotReplaced)
     QString cdgPath;
     QString detail;   // plain words for Failed (and a note for renamed copies)
+    QStringList keptCopies;  // Updated: the earlier files, copied here first
 };
 
-// Writes each song into `folder`. A song with the same name and the same
-// content (for the MP3: the same audio; tags changed since are kept) is left
-// as it is (AlreadyThere), and a part of it that is missing (such as modern
-// lyrics for a song exported before) is added without touching the rest:
-// an export never replaces or removes a file. A different song with the same
-// name gets " (2)", " (3)", ... Each song is written to temporary files,
-// checked (the MP3's tags read back, the CD+G decoded, the modern lyrics
-// matched to the MP3's audio), and only then given its name, so a failed or
-// interrupted export never leaves a half-written song behind. The modern
-// lyrics ("Artist - Title.fkslyrics") go with the pair when the song has
-// them; the MP3 + CD+G still play on their own. Nothing else in `folder` is
+struct ExportOptions {
+    // A song exported before under the same name ("Artist - Title") whose
+    // files have changed since (new timing, another backing, ...) replaces
+    // them only when true; otherwise it is NotReplaced.
+    bool replaceChanged = false;
+    // Replacing needs this: the earlier files are copied into it (made when
+    // needed) and checked before anything is replaced.
+    QString keepEarlierIn;
+    // Tests only: after this many changes in the folder, the next one fails
+    // (as when a drive is pulled out), followed by the undo a running
+    // program does, or not (as when the computer stops).
+    int failAfterForTesting = -1;
+    bool failWithoutUndoForTesting = false;
+};
+
+// Writes each song into `folder` as "Artist - Title.mp3" + ".cdg" (+
+// ".fkslyrics" when the song has modern lyrics). A song with the same name
+// and the same content (for the MP3: the same audio; tags changed since are
+// kept) is left as it is (AlreadyThere), and a part of it that is missing
+// (such as modern lyrics for a song exported before) is added without
+// touching the rest. An earlier export of the same song (the same source in
+// its MP3, or, for files that record none, the same name) whose files differ
+// now is an updated song: see ExportOptions. Another song with the same name
+// (another source), or in the same export, is kept apart with " (2)",
+// " (3)", ... Each song is written to temporary files, checked (the MP3's
+// frames walked and its tags read back, the CD+G decoded, the modern lyrics
+// matched to the MP3's audio), and only then given its name; the files are
+// checked once more where they ended up. The MP3 is always put in place last
+// (and, when a song is replaced, set aside first under a hidden name that is
+// not a song, until the new one is in place), so an MP3 in the folder
+// always has its own CD+G and modern lyrics beside it, even if the export
+// stops part way; exporting again completes it. A failed export takes away
+// what it added and puts back what it replaced. Nothing else in `folder` is
 // touched.
-QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& folder);
+QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& folder,
+                                 const ExportOptions& options = {});
+
+// The songs (indexes into `songs`) that exportSongs() would find exported
+// before with different files: those it replaces only when asked to.
+QList<int> changedSinceExported(const QList<ExportSong>& songs, const QString& folder);
 
 } // namespace maker

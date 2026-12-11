@@ -47,6 +47,9 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QDirIterator>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStandardPaths>
 #include <QTest>
 #include <QUndoStack>
 
@@ -156,6 +159,7 @@ private slots:
     void savingWaitsForTheBeatBeingFound();
     void aSavedSongCanBeChanged();
     void severalSongsAreExported();
+    void exportsGoToOneRememberedFolder();
     void cancellingKeepsNothing();
     void aProblemIsExplained();
     void closingWhileMakingAsksThenStops();
@@ -696,6 +700,152 @@ void TestSongMakerDialog::severalSongsAreExported()
     // Three matching files per song: MP3, CD+G and the modern lyrics.
     QCOMPARE(QDir(drive.path()).entryList(QDir::Files).size(), 6);
     QVERIFY(QFile::exists(drive.filePath(QStringLiteral("Test Band - First.fkslyrics"))));
+}
+
+void TestSongMakerDialog::exportsGoToOneRememberedFolder()
+{
+    // The usual folder: in this computer's Music folder (never written by
+    // the tests); shown on the page.
+    const QString usual = SongMakerDialog::defaultExportFolder();
+    QCOMPARE(QFileInfo(usual).fileName(), QStringLiteral("Frankies Karaoke Songs"));
+    QCOMPARE(QFileInfo(usual).path(), QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
+    QCOMPARE(m_dialog->exportFolder(), usual);
+    QVERIFY(m_dialog->exportFolderLabel()->text().endsWith(QDir::toNativeSeparators(usual)));
+    // Never inside the program's own data.
+    QVERIFY(!m_dialog->setExportFolder(m_data->path()));
+    QVERIFY(!m_dialog->setExportFolder(QDir(m_data->path()).filePath(QStringLiteral("My Karaoke Songs"))));
+    QCOMPARE(m_dialog->exportFolder(), usual);
+    // Another folder, remembered (also by the next window).
+    QTemporaryDir drive;
+    QVERIFY(m_dialog->setExportFolder(drive.path()));
+    QCOMPARE(m_dialog->exportFolder(), QDir::cleanPath(drive.path()));
+    QVERIFY(m_dialog->exportFolderLabel()->text().endsWith(QDir::toNativeSeparators(QDir::cleanPath(drive.path()))));
+    QCOMPARE(SongMakerDialog(m_context).exportFolder(), QDir::cleanPath(drive.path()));
+
+    for (const QString& title : {QStringLiteral("First"), QStringLiteral("Second")}) {
+        makeSong(title, QStringLiteral("a little tune"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+        CLICK_SAVE(m_dialog);
+    }
+    // One or several selected songs, as the button exports them.
+    m_dialog->songList()->clearSelection();
+    m_dialog->songList()->item(0)->setSelected(true);
+    m_dialog->songList()->item(1)->setSelected(true);
+    QVERIFY(m_dialog->exportButton()->isEnabled());
+    QString summary = m_dialog->exportSelectedSongs();
+    QVERIFY2(summary.startsWith(QStringLiteral("2 song(s) exported to %1.").arg(QDir::toNativeSeparators(QDir::cleanPath(drive.path())))),
+             qPrintable(summary));
+    QVERIFY(summary.contains(QStringLiteral("checked")));
+    QCOMPARE(m_questions.last(), summary);  // shown
+
+    // Only the finished song: its MP3 (the chosen backing after the
+    // 5-second opening), its CD+G and its modern lyrics. Never the original
+    // recording, the voice, the backing alone or anything temporary.
+    QStringList expected;
+    for (const QString& title : {QStringLiteral("First"), QStringLiteral("Second")})
+        for (const QString& ext : {QStringLiteral(".cdg"), QStringLiteral(".fkslyrics"), QStringLiteral(".mp3")})
+            expected << QStringLiteral("Test Band - ") + title + ext;
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name), expected);
+    QString projectPath;
+    for (int i = 0; i < m_dialog->songList()->count(); ++i) {
+        if (m_dialog->songList()->item(i)->text().contains(QStringLiteral("First")))
+            projectPath = m_dialog->songList()->item(i)->data(Qt::UserRole).toString();
+    }
+    KaraokeProject saved;
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    const QDir songDir = QFileInfo(projectPath).dir();
+    QVERIFY(songDir.entryList(QDir::Files).size() > 3);  // (more there than is exported)
+    const QByteArray exported = mp3Audio(readAll(drive.filePath(QStringLiteral("Test Band - First.mp3"))));
+    QCOMPARE(exported, mp3Audio(readAll(songDir.filePath(playedMp3File(saved)))));
+    QVERIFY(exported != mp3Audio(readAll(songDir.filePath(saved.instrumentalFile))));
+    QCOMPARE(saved.introMadeMs, lyrics::kFksIntroMs);
+    QCOMPARE(saved.introMadeFrom, musicSha256(songDir.filePath(saved.instrumentalFile)));
+    // The exported MP3 says which recording it was made from.
+    QVERIFY(!saved.sourceSha256.isEmpty());
+    QCOMPARE(id3Source(readAll(drive.filePath(QStringLiteral("Test Band - First.mp3")))),
+             QString::fromLatin1(saved.sourceSha256.toHex()));
+#ifndef Q_OS_WIN
+    // A folder that leads into the program's own data (by a link) is refused.
+    const QString link = drive.filePath(QStringLiteral("looks outside"));
+    QVERIFY(QFile::link(QDir(m_data->path()).filePath(QStringLiteral("My Karaoke Songs")), link));
+    QVERIFY(!m_dialog->setExportFolder(link));
+    QVERIFY(!m_dialog->setExportFolder(link + QStringLiteral("/not there yet")));
+    QVERIFY(m_dialog->exportTo({projectPath}, link).contains(QStringLiteral("cannot be exported into")));
+    QVERIFY(QFile::remove(link));
+#endif
+
+    // Changed since (the timing corrected): asked before anything is replaced.
+    QVERIFY(m_dialog->editSong(projectPath));
+    QVERIFY(m_dialog->editor()->edit(QStringLiteral("Placed by hand"), [](KaraokeProject& p) {
+        LyricLine& line = p.lyrics.lines[0];
+        line.manual = true;
+        line.startMs += 300;
+        line.endMs += 300;
+        for (TimedWord& word : line.words) {
+            word.startMs += 300;
+            word.endMs += 300;
+        }
+        return true;
+    }));
+    CLICK_SAVE(m_dialog);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    const QByteArray earlierCdg = readAll(drive.filePath(QStringLiteral("Test Band - First.cdg")));
+    const QByteArray earlierModern = readAll(drive.filePath(QStringLiteral("Test Band - First.fkslyrics")));
+    m_questions.clear();
+    m_answer = QMessageBox::No;
+    summary = m_dialog->exportTo({projectPath}, drive.path());
+    QCOMPARE(m_questions.size(), 1);
+    QVERIFY2(m_questions[0].contains(QStringLiteral("Test Band – First")), qPrintable(m_questions[0]));
+    QVERIFY2(summary.contains(QStringLiteral("changed since were left as they are")), qPrintable(summary));
+    QCOMPARE(readAll(drive.filePath(QStringLiteral("Test Band - First.cdg"))), earlierCdg);
+    // Yes: replaced, checked, and the earlier files kept in the program's data.
+    m_answer = QMessageBox::Yes;
+    summary = m_dialog->exportTo({projectPath}, drive.path());
+    QVERIFY2(summary.contains(QStringLiteral("replaced an earlier export")), qPrintable(summary));
+    QVERIFY(readAll(drive.filePath(QStringLiteral("Test Band - First.cdg"))) != earlierCdg);
+    QVERIFY(readAll(drive.filePath(QStringLiteral("Test Band - First.fkslyrics"))) != earlierModern);
+    QVERIFY(resolveSongPair(drive.filePath(QStringLiteral("Test Band - First.mp3"))).pair.isValid());
+    const QFileInfoList keptRuns = QDir(QDir(m_data->path()).filePath(QStringLiteral("maker/replaced-exports")))
+                                       .entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    QCOMPARE(keptRuns.size(), 1);
+    QCOMPARE(readAll(QDir(keptRuns[0].filePath()).filePath(QStringLiteral("Test Band - First.cdg"))), earlierCdg);
+    QCOMPARE(readAll(QDir(keptRuns[0].filePath()).filePath(QStringLiteral("Test Band - First.fkslyrics"))), earlierModern);
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name), expected);
+    m_questions.clear();
+    summary = m_dialog->exportTo({projectPath}, drive.path());
+    QVERIFY(m_questions.isEmpty());  // up to date: nothing asked
+    QVERIFY2(summary.contains(QStringLiteral("already there")), qPrintable(summary));
+
+    // A song saved before today's opening is not exported until saved again.
+    QJsonObject root = QJsonDocument::fromJson(readAll(projectPath)).object();
+    root.insert(QStringLiteral("introMadeMs"), 3000);
+    QVERIFY(testmedia::writeFile(projectPath, QJsonDocument(root).toJson()));
+    summary = m_dialog->exportTo({projectPath}, drive.path());
+    QVERIFY2(summary.startsWith(QStringLiteral("0 song(s)")) && summary.contains(QStringLiteral("5-second FKS opening")),
+             qPrintable(summary));
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name), expected);
+
+    // Saved files that do not match each other (here: the modern lyrics
+    // gone): not exported until saved again.
+    QString second;
+    for (int i = 0; i < m_dialog->songList()->count(); ++i) {
+        if (m_dialog->songList()->item(i)->text().contains(QStringLiteral("Second")))
+            second = m_dialog->songList()->item(i)->data(Qt::UserRole).toString();
+    }
+    QVERIFY(QFile::remove(QFileInfo(second).dir().filePath(QStringLiteral("Test Band - Second.fkslyrics"))));
+    QTemporaryDir other;
+    summary = m_dialog->exportTo({second}, other.path());
+    QVERIFY2(summary.contains(QStringLiteral("do not match each other")), qPrintable(summary));
+    QVERIFY(QDir(other.path()).isEmpty());
+
+    // A remembered folder that is not there (a drive not plugged in): said,
+    // never made.
+    const QString missing = drive.filePath(QStringLiteral("unplugged/Karaoke"));
+    QVERIFY(m_dialog->setExportFolder(missing));
+    m_dialog->songList()->item(0)->setSelected(true);
+    summary = m_dialog->exportSelectedSongs();
+    QVERIFY2(summary.contains(QStringLiteral("cannot be found")), qPrintable(summary));
+    QVERIFY(!QFileInfo::exists(drive.filePath(QStringLiteral("unplugged"))));
 }
 
 void TestSongMakerDialog::cancellingKeepsNothing()

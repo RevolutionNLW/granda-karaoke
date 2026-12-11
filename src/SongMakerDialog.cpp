@@ -35,12 +35,15 @@
 #include <QCloseEvent>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -53,11 +56,13 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QStringDecoder>
 #include <QTableWidget>
 #include <QSet>
 #include <QTimer>
 #include <QUndoStack>
+#include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -314,7 +319,7 @@ QWidget* SongMakerDialog::buildSongsPage()
     m_newSong = button(QStringLiteral("Make a New Song…"), page);
     m_play = button(QStringLiteral("Play"), page);
     m_edit = button(QStringLiteral("Change Words and Timing"), page);
-    m_export = button(QStringLiteral("Export for Frankie's Laptop…"), page);
+    m_export = button(QStringLiteral("Export for Frankie's Laptop"), page);
     m_delete = button(QStringLiteral("Delete…"), page);
     row->addWidget(m_newSong);
     row->addStretch();
@@ -323,6 +328,22 @@ QWidget* SongMakerDialog::buildSongsPage()
     row->addWidget(m_export);
     row->addWidget(m_delete);
     layout->addLayout(row);
+    // Where exported songs go: shown, and changed here (remembered).
+    auto* folderRow = new QHBoxLayout;
+    m_exportFolderLabel = label(QString(), page, QStringLiteral("settingsHint"));
+    m_exportFolderLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_exportFolderLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_changeExportFolder = button(QStringLiteral("Change Folder…"), page);
+#ifdef Q_OS_MACOS
+    m_showExportFolder = button(QStringLiteral("Show in Finder"), page);
+#else
+    m_showExportFolder = button(QStringLiteral("Show Folder"), page);
+#endif
+    folderRow->addWidget(m_exportFolderLabel, 1);
+    folderRow->addWidget(m_changeExportFolder);
+    folderRow->addWidget(m_showExportFolder);
+    layout->addLayout(folderRow);
+    updateExportFolderLabel();
     m_engineHint = label(QString(), page, QStringLiteral("settingsHint"));
     layout->addWidget(m_engineHint);
 
@@ -341,6 +362,8 @@ QWidget* SongMakerDialog::buildSongsPage()
     connect(m_play, &QPushButton::clicked, this, &SongMakerDialog::playSelected);
     connect(m_edit, &QPushButton::clicked, this, &SongMakerDialog::editSelected);
     connect(m_export, &QPushButton::clicked, this, &SongMakerDialog::exportSelected);
+    connect(m_changeExportFolder, &QPushButton::clicked, this, &SongMakerDialog::changeExportFolder);
+    connect(m_showExportFolder, &QPushButton::clicked, this, &SongMakerDialog::showExportFolder);
     connect(m_delete, &QPushButton::clicked, this, &SongMakerDialog::deleteSelected);
     connect(m_songs, &QListWidget::itemSelectionChanged, this, [this] {
         const int n = int(m_songs->selectedItems().size());
@@ -540,21 +563,164 @@ bool SongMakerDialog::editSong(const QString& projectPath)
 
 void SongMakerDialog::exportSelected()
 {
+    exportSelectedSongs();
+}
+
+QString SongMakerDialog::exportSelectedSongs()
+{
     const QStringList paths = selectedProjects();
     if (paths.isEmpty())
+        return {};
+    const QString folder = exportFolder();
+    // The usual folder is made when first needed; a chosen one (perhaps on a
+    // drive that is not plugged in) is never made here.
+    if (folder == defaultExportFolder())
+        QDir().mkpath(folder);
+    QString summary;
+    if (!QFileInfo(folder).isDir()) {
+        summary = QStringLiteral("The export folder %1 cannot be found. If it is on a drive, plug the drive in; "
+                                 "or choose another folder with Change Folder.")
+                      .arg(QDir::toNativeSeparators(folder));
+        setStatus(summary, true);
+    } else {
+        summary = exportTo(paths, folder);
+    }
+    tell(summary);
+    return summary;
+}
+
+void SongMakerDialog::tell(const QString& text)
+{
+    if (m_context.ask)
+        m_context.ask(text, QMessageBox::Ok);
+    else
+        QMessageBox::information(this, QStringLiteral("Export for Frankie's Laptop"), text);
+}
+
+QString SongMakerDialog::defaultExportFolder()
+{
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::MusicLocation))
+        .filePath(QStringLiteral("Frankies Karaoke Songs"));
+}
+
+namespace {
+QString exportSettingsFile(const QString& dataFolder)
+{
+    return QDir(dataFolder).filePath(QStringLiteral("maker/export.json"));
+}
+} // namespace
+
+namespace {
+QByteArray readFile(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// A folder as it really is (symbolic links followed), even when it is not
+// there yet: its nearest existing parent's real path, and the rest.
+QString realPath(const QString& path)
+{
+    QString rest;
+    QFileInfo info(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+    while (!info.exists() && !info.isRoot()) {
+        rest = rest.isEmpty() ? info.fileName() : info.fileName() + QLatin1Char('/') + rest;
+        info = QFileInfo(info.path());
+    }
+    const QString real = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
+    return QDir::cleanPath(rest.isEmpty() ? real : real + QLatin1Char('/') + rest);
+}
+} // namespace
+
+bool SongMakerDialog::isInsideProgramData(const QString& folder) const
+{
+    const QString data = realPath(m_context.dataFolder);
+    const QString chosen = realPath(folder);
+    const Qt::CaseSensitivity cs = Qt::CaseInsensitive;  // (macOS and Windows)
+    return chosen.compare(data, cs) == 0 || chosen.startsWith(data + QLatin1Char('/'), cs);
+}
+
+QString SongMakerDialog::exportFolder() const
+{
+    QFile file(exportSettingsFile(m_context.dataFolder));
+    if (file.open(QIODevice::ReadOnly)) {
+        const QString folder = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("folder")).toString();
+        if (!folder.isEmpty() && QDir::isAbsolutePath(folder))
+            return QDir::cleanPath(folder);
+    }
+    return defaultExportFolder();
+}
+
+bool SongMakerDialog::setExportFolder(const QString& folder)
+{
+    if (folder.isEmpty() || !QDir::isAbsolutePath(folder))
+        return false;
+    // Never into the program's own data (its songs, drafts and kept music).
+    if (isInsideProgramData(folder))
+        return false;
+    const QString chosen = QDir::cleanPath(QFileInfo(folder).absoluteFilePath());
+    QDir().mkpath(QFileInfo(exportSettingsFile(m_context.dataFolder)).path());
+    QSaveFile file(exportSettingsFile(m_context.dataFolder));
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(QJsonObject{{QStringLiteral("folder"), chosen}}).toJson());
+    if (!file.commit())
+        return false;
+    updateExportFolderLabel();
+    return true;
+}
+
+void SongMakerDialog::updateExportFolderLabel()
+{
+    if (!m_exportFolderLabel)
         return;
-    const QString folder = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("Where should the songs go? (for example Frankie's karaoke drive)"));
-    if (folder.isEmpty())
+    const QString folder = QDir::toNativeSeparators(exportFolder());
+    m_exportFolderLabel->setText(QStringLiteral("Exported songs go to: %1").arg(folder));
+    m_exportFolderLabel->setToolTip(folder);
+}
+
+void SongMakerDialog::changeExportFolder()
+{
+    const QString current = exportFolder();
+    const QString start = QFileInfo(current).isDir() ? current
+                                                     : QStandardPaths::writableLocation(QStandardPaths::MusicLocation);
+    const QString chosen = QFileDialog::getExistingDirectory(this, QStringLiteral("Where should exported songs go?"), start);
+    if (chosen.isEmpty())
         return;
-    const QString summary = exportTo(paths, folder);
-    QMessageBox::information(this, QStringLiteral("Export for Frankie's Laptop"), summary);
+    if (setExportFolder(chosen))
+        setStatus(QStringLiteral("Exported songs will go to %1.").arg(QDir::toNativeSeparators(exportFolder())));
+    else
+        setStatus(QStringLiteral("That folder cannot be used for exported songs (it is part of the program's own "
+                                 "storage, or it could not be remembered). Choose another."),
+                  true);
+}
+
+void SongMakerDialog::showExportFolder()
+{
+    const QString folder = exportFolder();
+    if (folder == defaultExportFolder())
+        QDir().mkpath(folder);
+    if (!QFileInfo(folder).isDir()) {
+        setStatus(QStringLiteral("The export folder %1 cannot be found. If it is on a drive, plug the drive in.")
+                      .arg(QDir::toNativeSeparators(folder)),
+                  true);
+        return;
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
 }
 
 QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString& folder)
 {
+    if (isInsideProgramData(folder)) {
+        const QString refused = QStringLiteral("Songs cannot be exported into the program's own storage. Choose "
+                                               "another folder with Change Folder.");
+        setStatus(refused, true);
+        return refused;
+    }
     QList<ExportSong> songs;
+    QStringList names;
     QStringList problems;
+    QStringList notes;
     for (const QString& path : projectPaths) {
         KaraokeProject project;
         QString error;
@@ -563,33 +729,97 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
             continue;
         }
         const QDir dir = QFileInfo(path).dir();
-        // The MP3 that plays (with the FKS opening when the song has it).
+        // Exactly what Play plays: the chosen backing, after today's FKS
+        // opening made from it (a song saved before has to be saved again).
+        if (project.fksIntro && introMp3Needed(project, path, dir.filePath(project.instrumentalFile))) {
+            problems << QStringLiteral("%1: its saved copy does not have the 5-second FKS opening yet. Open it "
+                                       "(Change Words and Timing), click Save, then export it again.")
+                            .arg(songName(project));
+            continue;
+        }
         const QString played = playedMp3File(project);
         const QString modern = dir.filePath(QFileInfo(played).completeBaseName() + QStringLiteral(".fkslyrics"));
-        songs.append(ExportSong{dir.filePath(played), dir.filePath(project.lyricsFile),
-                                project.lyrics.title, project.lyrics.artist,
-                                QFileInfo::exists(modern) ? modern : QString()});
+        // ...and its length the chosen backing's plus the opening's (it is
+        // made from that backing, and saved with its modern lyrics).
+        const qint64 playedMs = mp3DurationMs(mp3Audio(readFile(dir.filePath(played))));
+        const qint64 musicMs = mp3DurationMs(mp3Audio(readFile(dir.filePath(project.instrumentalFile))));
+        const qint64 openingMs = project.fksIntro ? project.introMadeMs : 0;
+        if (playedMs <= 0 || musicMs <= 0 || qAbs(playedMs - musicMs - openingMs) > 150
+            || !QFileInfo::exists(modern)) {
+            problems << QStringLiteral("%1: its saved files do not match each other. Open it (Change Words and "
+                                       "Timing), click Save, then export it again.")
+                            .arg(songName(project));
+            continue;
+        }
+        if (!project.fksIntro)
+            notes << QStringLiteral("%1: exported without the FKS opening (it is turned off for this song).")
+                         .arg(songName(project));
+        songs.append(ExportSong{dir.filePath(played), dir.filePath(project.lyricsFile), project.lyrics.title,
+                                project.lyrics.artist, modern, QString::fromLatin1(project.sourceSha256.toHex())});
+        names << songName(project);
     }
+
+    // Songs exported here before and changed since: replaced only if wanted.
+    ExportOptions options;
+    const QList<int> changed = changedSinceExported(songs, folder);
+    if (!changed.isEmpty()) {
+        QStringList list;
+        for (const int i : changed)
+            list << QStringLiteral("  •  ") + names[i];
+        const QMessageBox::StandardButton answer = ask(
+            QStringLiteral("%1 exported to this folder before, and changed since:\n\n%2\n\n"
+                           "Replace the exported copies with the new versions? The earlier copies are kept first, "
+                           "in case they are wanted again.\n\n"
+                           "No: those are left as they are (any other songs are still exported).")
+                .arg(changed.size() == 1 ? QStringLiteral("This song was") : QStringLiteral("These songs were"),
+                     list.join(QLatin1Char('\n'))),
+            QMessageBox::Yes | QMessageBox::No);
+        if (answer == QMessageBox::Yes) {
+            options.replaceChanged = true;
+            options.keepEarlierIn = QDir(m_context.dataFolder)
+                                        .filePath(QStringLiteral("maker/replaced-exports/")
+                                                  + QDateTime::currentDateTime().toString(
+                                                      QStringLiteral("yyyy-MM-dd HH.mm.ss.zzz")));
+        }
+    }
+
     int written = 0;
+    int updated = 0;
     int already = 0;
-    const QList<ExportOutcome> outcomes = exportSongs(songs, folder);
+    int notReplaced = 0;
+    const QList<ExportOutcome> outcomes = exportSongs(songs, folder, options);
     for (int i = 0; i < outcomes.size(); ++i) {
         const ExportOutcome& out = outcomes[i];
-        if (out.status == ExportOutcome::Status::Written)
-            ++written;
-        else if (out.status == ExportOutcome::Status::AlreadyThere)
-            ++already;
-        else
-            problems << QStringLiteral("%1: %2").arg(songs[i].title, out.detail);
-        if (out.status == ExportOutcome::Status::Written && !out.detail.isEmpty())
-            problems << QStringLiteral("%1: %2").arg(songs[i].title, out.detail);
+        switch (out.status) {
+        case ExportOutcome::Status::Written: ++written; break;
+        case ExportOutcome::Status::Updated: ++updated; break;
+        case ExportOutcome::Status::AlreadyThere: ++already; break;
+        case ExportOutcome::Status::NotReplaced: ++notReplaced; break;
+        case ExportOutcome::Status::Failed: problems << QStringLiteral("%1: %2").arg(names[i], out.detail); break;
+        }
+        if ((out.status == ExportOutcome::Status::Written || out.status == ExportOutcome::Status::Updated)
+            && !out.detail.isEmpty())
+            notes << QStringLiteral("%1: %2").arg(names[i], out.detail);
     }
-    QString summary = QStringLiteral("%1 song(s) copied to %2.").arg(written).arg(QDir::toNativeSeparators(folder));
+    QString summary = QStringLiteral("%1 song(s) exported to %2.")
+                          .arg(written + updated)
+                          .arg(QDir::toNativeSeparators(folder));
+    if (updated)
+        summary += QStringLiteral(" %1 of them replaced an earlier export (the earlier files are kept in %2).")
+                       .arg(updated)
+                       .arg(QDir::toNativeSeparators(options.keepEarlierIn));
     if (already)
         summary += QStringLiteral(" %1 were already there and were left as they are.").arg(already);
+    if (notReplaced)
+        summary += QStringLiteral(" %1 exported before and changed since were left as they are.").arg(notReplaced);
+    if (written + updated)
+        summary += QStringLiteral(" Every file was checked after copying.");
     if (!problems.isEmpty())
-        summary += QStringLiteral("\n\n") + problems.join(QLatin1Char('\n'));
-    summary += QStringLiteral("\n\nOn Frankie's laptop, refresh the library to see them.");
+        summary += QStringLiteral("\n\nNot exported:\n") + problems.join(QLatin1Char('\n'));
+    if (!notes.isEmpty())
+        summary += QStringLiteral("\n\n") + notes.join(QLatin1Char('\n'));
+    summary += QStringLiteral("\n\nEach song is three files: its MP3, its CD+G and its modern lyrics (.fkslyrics). "
+                              "Copy them to Frankie's laptop, then refresh the library there.");
     setStatus(summary.section(QLatin1Char('\n'), 0, 0), !problems.isEmpty());
     qCInfo(lcUi).noquote() << "Song Maker export:" << summary;
     return summary;
