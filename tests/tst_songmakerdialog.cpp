@@ -96,6 +96,39 @@ void installFakeAligner(const QString& dataFolder)
                    .arg(QStringLiteral(FKS_FAKE_ENGINE)).toUtf8());
 }
 
+// Every time in the lyrics (lines and words): what making the music another
+// way must leave as it is.
+QList<qint64> timesOf(const QList<LyricLine>& lines)
+{
+    QList<qint64> times;
+    for (const LyricLine& line : lines) {
+        times << line.startMs << line.endMs << (line.manual ? 1 : 0);
+        for (const TimedWord& word : line.words)
+            times << word.startMs << word.endMs;
+    }
+    return times;
+}
+
+// The fake engine with the RoFormer weights; ways: engine.json "musicWays"
+// (empty: an engine set up before it was written).
+void installFakeRoformerEngine(const QString& dataFolder, const QByteArray& ways)
+{
+    installFakeEngine(dataFolder);
+    const QString folder = QDir(dataFolder).filePath(QStringLiteral("maker-engine"));
+    touch(QDir(folder).filePath(QStringLiteral("roformer.ckpt")));
+    QFile json(QDir(folder).filePath(QStringLiteral("engine.json")));
+    if (!json.open(QIODevice::ReadOnly))
+        qFatal("cannot read engine.json");
+    QByteArray text = json.readAll();
+    json.close();
+    text.replace("\"vadModel\"", "\"roformerModel\":\"roformer.ckpt\","
+                                   + (ways.isEmpty() ? QByteArray() : "\"musicWays\":" + ways + ",")
+                                   + "\"vadModel\"");
+    if (!json.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        qFatal("cannot write engine.json");
+    json.write(text);
+}
+
 QByteArray readAll(const QString& path)
 {
     QFile file(path);
@@ -136,6 +169,7 @@ private slots:
     void openedFromSettingsOnlyWhereSongsAreMade();
     void theMusicCanBeMadeAgainTheOtherWay();
     void theCleanestMusicIsMadeWhenTheEngineCan();
+    void olderRecordingsIsChosenFirstOrAfter();
     void aSongGoesAllTheWayFromMakingToPlaying();
     void theWordsGivenAreTheFirstChoice();
     void aWordHeardButNotGivenNeverReachesTheSong();
@@ -1082,6 +1116,152 @@ void TestSongMakerDialog::theCleanestMusicIsMadeWhenTheEngineCan()
     QCOMPARE(saved.instrumentalMethod, QStringLiteral("ensemble"));
 }
 
+void TestSongMakerDialog::olderRecordingsIsChosenFirstOrAfter()
+{
+    // The ways offered for a new song: the usual two first (Combined, the
+    // default), the others under More Methods.
+    QTest::mouseClick(m_dialog->newSongButton(), Qt::LeftButton);
+    QComboBox* box = m_dialog->newMusicMethod();
+    QCOMPARE(box->currentIndex(), 0);
+    QCOMPARE(box->itemData(0).toString(), QStringLiteral("ensemble"));
+    QCOMPARE(box->itemText(0), QStringLiteral("Combined (Two AI Models)"));
+    QCOMPARE(box->itemData(1).toString(), QStringLiteral("roformer"));
+    QCOMPARE(box->itemText(1), QStringLiteral("Older Recordings (RoFormer)"));
+    for (const QString& more : {QStringLiteral("difference"), QStringLiteral("stems")}) {
+        QVERIFY(box->findData(more) > 1);
+        QVERIFY(box->itemText(box->findData(more)).startsWith(QStringLiteral("More Methods: ")));
+    }
+    QTest::mouseClick(m_dialog->newSongButton(), Qt::LeftButton);  // (Back is not needed: the page is reset)
+
+    // An engine set up before RoFormer alone: a song made Combined (as
+    // before); asking for Older Recordings, first or after, says what to do
+    // and changes nothing.
+    installFakeRoformerEngine(m_data->path(), {});
+    makeSong(QStringLiteral("Combined First"), QStringLiteral("a little tune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("ensemble"));
+    QCOMPARE(m_dialog->editor()->musicMethodTextForTesting(), QStringLiteral("Vocal removal: Combined (Two AI Models)"));
+    emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("roformer"));
+    QVERIFY(!m_dialog->isRemakingMusic());
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("ensemble"));
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("setting up again")),
+             qPrintable(m_dialog->statusLabel()->text()));
+    m_answer = QMessageBox::Discard;
+    QTest::mouseClick(m_dialog->backButton(), Qt::LeftButton);
+    QTRY_COMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QTest::mouseClick(m_dialog->newSongButton(), Qt::LeftButton);
+    m_dialog->setMusicFile(m_song);
+    m_dialog->titleEdit()->setText(QStringLiteral("Older"));
+    m_dialog->lyricsEdit()->setPlainText(QStringLiteral("a little tune"));
+    box->setCurrentIndex(box->findData(QStringLiteral("roformer")));
+    QTest::mouseClick(m_dialog->startButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::New);
+    QVERIFY2(m_dialog->statusLabel()->text().contains(QStringLiteral("Older Recordings (RoFormer)")),
+             qPrintable(m_dialog->statusLabel()->text()));
+
+    // An engine that can: made that way from the start, said in the project
+    // and shown in the editor.
+    installFakeRoformerEngine(m_data->path(), R"(["difference","stems","ensemble","roformer"])");
+    QTest::mouseClick(m_dialog->startButton(), Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    SongEditor* editor = m_dialog->editor();
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("roformer"));
+    QVERIFY(m_dialog->project().separationModel.startsWith(QStringLiteral("Mel-Band RoFormer")));
+    QCOMPARE(editor->musicMethodTextForTesting(), QStringLiteral("Vocal removal: Older Recordings (RoFormer)"));
+    const QString older = editor->instrumental();
+    const QByteArray olderMusic = mp3Audio(readAll(older));
+    QVERIFY(!olderMusic.isEmpty());
+    const double olderLoudness = m_dialog->project().level.loudnessDb;
+    // Checked by hand: kept through every change of music.
+    QVERIFY(editor->edit(QStringLiteral("Placed by hand"), [](KaraokeProject& p) {
+        LyricLine& line = p.lyrics.lines[0];
+        line.manual = true;
+        line.startMs += 120;
+        line.endMs += 120;
+        for (TimedWord& word : line.words) {
+            word.startMs += 120;
+            word.endMs += 120;
+        }
+        return true;
+    }));
+    const QList<qint64> times = timesOf(m_dialog->project().lyrics.lines);
+
+    // Combined after it (Again > Make the Music Again): the times are kept;
+    // the menu ticks the way in use and says Older Recordings is ready.
+    emit editor->remakeMusicRequested(QStringLiteral("ensemble"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->project().instrumentalMethod, QStringLiteral("ensemble"), 30000);
+    QCOMPARE(timesOf(m_dialog->project().lyrics.lines), times);
+    QVERIFY(m_dialog->project().level.loudnessDb > olderLoudness + 9.0);
+    QCOMPARE(editor->musicMethodTextForTesting(), QStringLiteral("Vocal removal: Combined (Two AI Models)"));
+    emit editor->remakeMenuForTesting()->aboutToShow();
+    QCOMPARE(editor->remakeActionsForTesting().size(), 4);
+    for (QAction* action : editor->remakeActionsForTesting()) {
+        const QString method = action->data().toString();
+        QCOMPARE(action->isChecked(), method == QStringLiteral("ensemble"));
+        QCOMPARE(action->text().contains(QStringLiteral("Ready")), method == QStringLiteral("roformer"));
+    }
+    // One of More Methods in use: More Methods says so.
+    emit editor->remakeMusicRequested(QStringLiteral("stems"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->project().instrumentalMethod, QStringLiteral("stems"), 30000);
+    emit editor->remakeMenuForTesting()->aboutToShow();
+    auto* more = editor->remakeMenuForTesting()->findChild<QMenu*>(QStringLiteral("editorMoreMethods"));
+    QVERIFY(more);
+    QCOMPARE(more->title(), QStringLiteral("More Methods (In Use)"));
+    QCOMPARE(editor->musicMethodTextForTesting(),
+             QStringLiteral("Vocal removal: The Model's Own Instruments (Demucs)"));
+
+    // Back to Older Recordings: at once (it was kept), the same music.
+    emit editor->remakeMusicRequested(QStringLiteral("roformer"));
+    QVERIFY(!m_dialog->isRemakingMusic());
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("roformer"));
+    QCOMPARE(editor->instrumental(), older);
+    QCOMPARE(timesOf(m_dialog->project().lyrics.lines), times);
+    emit editor->remakeMenuForTesting()->aboutToShow();
+    QCOMPARE(more->title(), QStringLiteral("More Methods"));
+
+    // Saved, and opened again: that way, with the same times; the other ways
+    // are still ready.
+    CLICK_SAVE(m_dialog);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    const QString projectPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+    KaraokeProject saved;
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    QCOMPARE(saved.instrumentalMethod, QStringLiteral("roformer"));
+    QCOMPARE(timesOf(saved.lyrics.lines), times);
+    QVERIFY(m_dialog->editSong(projectPath));
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("roformer"));
+    QCOMPARE(m_dialog->editor()->musicMethodTextForTesting(),
+             QStringLiteral("Vocal removal: Older Recordings (RoFormer)"));
+    emit m_dialog->editor()->remakeMenuForTesting()->aboutToShow();
+    for (QAction* action : m_dialog->editor()->remakeActionsForTesting()) {
+        const QString method = action->data().toString();
+        QCOMPARE(action->isChecked(), method == QStringLiteral("roformer"));
+        QCOMPARE(action->text().contains(QStringLiteral("Ready")),
+                 method == QStringLiteral("ensemble") || method == QStringLiteral("stems"));
+    }
+
+    // Saved Combined instead: the song's Older Recordings music is kept
+    // first, and is there, unchanged, at once, when the song is opened again.
+    emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("ensemble"));
+    QVERIFY(!m_dialog->isRemakingMusic());
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("ensemble"));
+    CLICK_SAVE(m_dialog);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    QVERIFY(loadProject(projectPath, &saved, nullptr));
+    QCOMPARE(saved.instrumentalMethod, QStringLiteral("ensemble"));
+    QCOMPARE(timesOf(saved.lyrics.lines), times);
+    QCOMPARE(mp3Audio(readAll(keptMusic(m_data->path(), saved.sourceSha256, QStringLiteral("roformer")))), olderMusic);
+    QVERIFY(m_dialog->editSong(projectPath));
+    emit m_dialog->editor()->remakeMusicRequested(QStringLiteral("roformer"));
+    QVERIFY(!m_dialog->isRemakingMusic());
+    QCOMPARE(m_dialog->project().instrumentalMethod, QStringLiteral("roformer"));
+    QVERIFY(m_dialog->editor()->instrumental().startsWith(keptMusicRoot(m_data->path())));
+    QCOMPARE(mp3Audio(readAll(m_dialog->editor()->instrumental())), olderMusic);
+    QCOMPARE(m_dialog->editor()->musicMethodTextForTesting(),
+             QStringLiteral("Vocal removal: Older Recordings (RoFormer)"));
+    QCOMPARE(timesOf(m_dialog->project().lyrics.lines), times);
+}
+
 void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
 {
     makeSong(QStringLiteral("Again"), QStringLiteral("a little tune"));
@@ -1167,7 +1347,7 @@ void TestSongMakerDialog::theMusicCanBeMadeAgainTheOtherWay()
     const QString songMusic = m_dialog->editor()->instrumental();
     QMenu* menu = m_dialog->editor()->remakeMenuForTesting();
     emit menu->aboutToShow();
-    for (QAction* action : menu->actions()) {
+    for (QAction* action : m_dialog->editor()->remakeActionsForTesting()) {
         const QString method = action->data().toString();
         QCOMPARE(action->isChecked(), method == QStringLiteral("stems"));
         QCOMPARE(action->text().contains(QStringLiteral("Ready")), method == QStringLiteral("difference"));

@@ -74,6 +74,8 @@ add_library(fks_maker STATIC
     src/maker/LyricsAlignment.h
     src/maker/LyricsEditing.cpp
     src/maker/LyricsEditing.h
+    src/maker/MusicMethods.cpp
+    src/maker/MusicMethods.h
     src/maker/ReviewFlags.cpp
     src/maker/ReviewFlags.h
     src/maker/SoundLevel.cpp

@@ -1,4 +1,5 @@
 #include "maker/KaraokeProject.h"
+#include "maker/MusicMethods.h"
 
 #include "lyrics/FksIntro.h"
 #include "lyrics/ModernLyrics.h"
@@ -248,8 +249,8 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
     p.sourceSha256 = QByteArray::fromHex(source.value(QStringLiteral("sha256")).toString().toLatin1());
     p.instrumentalFile = root.value(QStringLiteral("instrumentalFile")).toString();
     p.instrumentalMethod = root.value(QStringLiteral("instrumentalMethod")).toString();
-    if (p.instrumentalMethod != QLatin1String("stems") && p.instrumentalMethod != QLatin1String("ensemble"))
-        p.instrumentalMethod.clear();
+    // (An unknown way, from a newer program, is read as the first way.)
+    p.instrumentalMethod = projectMusicMethod(p.instrumentalMethod);
     p.fksIntro = root.value(QStringLiteral("fksIntro")).toBool(true);
     p.introMadeFrom = QByteArray::fromHex(root.value(QStringLiteral("introMadeFrom")).toString().toLatin1());
     if (p.introMadeFrom.size() != 32)

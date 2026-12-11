@@ -1,5 +1,7 @@
 #include "maker/MakerEngine.h"
 
+#include "maker/MusicMethods.h"
+
 #include "maker/AudioConvert.h"
 #include "maker/BeatTracker.h"
 #include "maker/LyricsAlignment.h"
@@ -12,6 +14,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDebug>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
@@ -28,7 +31,7 @@ namespace {
 double expectedSecondsPerMinute(MakeJob::Stage stage, const QString& method = {})
 {
     // Both models (measured: 37 s + 114 s for a 3 min 20 s song).
-    if (stage == MakeJob::Stage::Separating && method == QLatin1String("ensemble"))
+    if (stage == MakeJob::Stage::Separating && musicMethodNeedsRoformer(method))
         return 46.0;
     switch (stage) {
     case MakeJob::Stage::Reading:
@@ -90,6 +93,20 @@ std::optional<EngineSetup> EngineSetup::load(const QString& folder, QString* why
     s.whisperModel = path("whisperModel");
     s.vadModel = path("vadModel");
     s.roformerModel = path("roformerModel");
+    if (o.contains(QStringLiteral("musicWays"))) {
+        const QJsonValue ways = o.value(QStringLiteral("musicWays"));
+        if (!ways.isArray())
+            return fail(QStringLiteral("the Song Maker engine's settings cannot be read"));
+        for (const QJsonValue& way : ways.toArray()) {
+            if (!way.isString() || way.toString().isEmpty())
+                return fail(QStringLiteral("the Song Maker engine's settings cannot be read"));
+            s.musicWays << way.toString();
+        }
+        if (s.musicWays.isEmpty())
+            return fail(QStringLiteral("the Song Maker engine's settings cannot be read"));
+    } else {
+        s.musicWays = {QStringLiteral("difference"), QStringLiteral("stems"), QStringLiteral("ensemble")};
+    }
     if (o.contains(QStringLiteral("separationModel")))
         s.separationModel = o.value(QStringLiteral("separationModel")).toString();
     if (o.contains(QStringLiteral("whisperDtw")))
@@ -107,6 +124,14 @@ std::optional<EngineSetup> EngineSetup::load(const QString& folder, QString* why
             return fail(QStringLiteral("part of the Song Maker engine is missing (%1)").arg(QFileInfo(optional).fileName()));
     }
     return s;
+}
+
+bool EngineSetup::canMake(const QString& method) const
+{
+    const QString way = engineMusicMethod(method);
+    if (!isMusicMethod(method.isEmpty() ? QStringLiteral("difference") : method) || !musicWays.contains(way))
+        return false;
+    return !musicMethodNeedsRoformer(way) || !roformerModel.isEmpty();
 }
 
 MakeJob::MakeJob(EngineSetup setup, QString source, QString workFolder, QObject* parent)
@@ -213,8 +238,7 @@ QString MakeJob::levelJson() const { return QDir(m_work).filePath(QStringLiteral
 
 void MakeJob::setInstrumentalMethod(const QString& method, bool musicOnly)
 {
-    m_method = method == QLatin1String("stems") || method == QLatin1String("ensemble") ? method
-                                                                                       : QStringLiteral("difference");
+    m_method = engineMusicMethod(method);
     m_musicOnly = musicOnly;
 }
 QString MakeJob::heardJson() const { return QDir(m_work).filePath(QStringLiteral("heard.json")); }
@@ -272,6 +296,13 @@ void MakeJob::start()
     if (m_stage != Stage::Waiting)
         return;
     m_clock.start();
+    // Before anything is read or written: an engine that cannot make the
+    // music this way.
+    if (!m_setup.canMake(m_method)) {
+        fail(QStringLiteral("the Song Maker engine needs setting up again to make the music with %1")
+                 .arg(musicMethodLabel(m_method)));
+        return;
+    }
     if (!QDir().mkpath(QDir(m_work).filePath(QStringLiteral("sep")))) {
         fail(QStringLiteral("there is no room to work in (%1)").arg(QDir::toNativeSeparators(m_work)));
         return;
@@ -375,16 +406,15 @@ void MakeJob::separate()
                              QDir(m_work).filePath(QStringLiteral("sep")), QStringLiteral("--model"),
                              m_setup.separationModel};
     // (Only asked for when wanted: engines set up before it knew no other way.)
-    if (m_method == QLatin1String("stems"))
-        arguments << QStringLiteral("--instrumental") << m_method;
-    if (m_method == QLatin1String("ensemble")) {
-        if (m_setup.roformerModel.isEmpty()) {
-            fail(QStringLiteral("the Song Maker engine needs setting up again to make the cleaner music"));
-            return;
-        }
-        arguments << QStringLiteral("--instrumental") << m_method << QStringLiteral("--roformer")
-                  << m_setup.roformerModel;
+    if (!m_setup.canMake(m_method)) {
+        fail(QStringLiteral("the Song Maker engine needs setting up again to make the music with %1")
+                 .arg(musicMethodLabel(m_method)));
+        return;
     }
+    if (m_method != QLatin1String("difference"))
+        arguments << QStringLiteral("--instrumental") << m_method;
+    if (musicMethodNeedsRoformer(m_method))
+        arguments << QStringLiteral("--roformer") << m_setup.roformerModel;
     startProcess(m_setup.python, arguments);
 }
 

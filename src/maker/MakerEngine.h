@@ -44,7 +44,15 @@ struct EngineSetup {
     // Mel-Band RoFormer vocal weights (fks_roformer.py): the cleaner
     // ("ensemble") music. Empty in engines set up before it existed.
     QString roformerModel;
+    // The ways its fks_separate.py makes the music (engine.json "musicWays").
+    // Engines set up before it was written make difference, stems and (with
+    // roformerModel) ensemble.
+    QStringList musicWays;
     QString language = QStringLiteral("en");
+
+    // Whether this engine can make the music this way (an engine name, or a
+    // project's: "" is difference).
+    bool canMake(const QString& method) const;
 
     // <application data>/maker-engine
     static QString defaultFolder(const QString& dataFolder);
@@ -78,9 +86,11 @@ public:
     ~MakeJob() override;
 
     // How the music without the voice is made: "difference" (the original
-    // minus the voice; the default), "stems" (the model's own) or "ensemble"
-    // (the original minus the average of Demucs's and RoFormer's voices; the
-    // engine needs roformerModel; the voice kept is still Demucs's). musicOnly:
+    // minus the voice; the default), "stems" (the model's own), "ensemble"
+    // (the original minus the average of Demucs's and RoFormer's voices) or
+    // "roformer" (the original minus RoFormer's voice alone); see
+    // MusicMethods.h. The last two need an engine that can (canMake); the
+    // voice kept is Demucs's every way. musicOnly:
     // only the music is made (nothing is listened to; for making the music
     // of a song again). Before start().
     void setInstrumentalMethod(const QString& method, bool musicOnly = false);

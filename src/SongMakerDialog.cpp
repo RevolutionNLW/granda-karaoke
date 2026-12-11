@@ -4,6 +4,7 @@
 #include <QSignalBlocker>
 #include <QThread>
 #include <QCheckBox>
+#include <QComboBox>
 
 #include "SongEditor.h"
 #include "RefineTimingDialog.h"
@@ -13,6 +14,7 @@
 #include "maker/CdgLyricsWriter.h"
 #include "maker/KaraokeExport.h"
 #include "maker/KeptMusic.h"
+#include "maker/MusicMethods.h"
 #include "maker/LyricsEditing.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
@@ -64,28 +66,10 @@ using namespace maker;
 namespace {
 
 // A project's music method ("" is the first way) from the engine's name.
-QString projectMethod(const QString& method)
-{
-    return method == QLatin1String("stems") || method == QLatin1String("ensemble") ? method : QString();
-}
+QString projectMethod(const QString& method) { return projectMusicMethod(method); }
 
-QString methodWords(const QString& method)
-{
-    if (method == QLatin1String("ensemble"))
-        return QStringLiteral("the cleanest way (two models together)");
-    if (method == QLatin1String("stems"))
-        return QStringLiteral("from the model's own instruments");
-    return QStringLiteral("the first way (one model)");
-}
-
-QString separationModelFor(const QString& method)
-{
-    if (method == QLatin1String("ensemble"))
-        return QStringLiteral("htdemucs_ft + Mel-Band RoFormer (Kim) vocals, averaged; instrumental = original - vocals");
-    if (method == QLatin1String("stems"))
-        return QStringLiteral("htdemucs_ft; instrumental = the model's own");
-    return QStringLiteral("htdemucs_ft (vocals); instrumental = original - vocals");
-}
+// "Now the music made with Combined (Two AI Models)."
+QString methodWords(const QString& method) { return QStringLiteral("with ") + musicMethodLabel(method); }
 
 // The music a new song's work was first made with (written when it starts;
 // work begun before the cleaner way existed has none: the first way).
@@ -349,6 +333,7 @@ QWidget* SongMakerDialog::buildSongsPage()
         m_artist->clear();
         m_lyricsText->clear();
         m_advancedButton->setChecked(false);  // the words given, the choice hidden
+        m_newMethod->setCurrentIndex(0);       // Combined, the usual way
         m_typed->setChecked(true);
         setStatus({});
         showPage(Page::New);
@@ -673,6 +658,30 @@ QWidget* SongMakerDialog::buildNewPage()
     advanced->addWidget(m_listen);
     m_advanced->setVisible(false);
     layout->addWidget(m_advanced);
+    // How the voice is taken out of the music: chosen by ear, and tried again
+    // another way at any time after (Again > Make the Music Again).
+    auto* methodRow = new QHBoxLayout;
+    methodRow->addWidget(label(QStringLiteral("Remove the voice with:"), page));
+    m_newMethod = new QComboBox(page);
+    m_newMethod->setObjectName(QStringLiteral("newMusicMethod"));
+    m_newMethod->setAccessibleName(QStringLiteral("How the voice is removed"));
+    bool more = false;
+    for (const MusicMethod& m : musicMethods()) {
+        if (m.more && !more) {
+            m_newMethod->insertSeparator(m_newMethod->count());
+            more = true;
+        }
+        m_newMethod->addItem(m.more ? QStringLiteral("More Methods: ") + m.label : m.label, m.engineName);
+    }
+    m_newMethod->setToolTip(QStringLiteral("Combined suits most songs; Older Recordings (RoFormer) can suit older "
+                                           "ones. These are only suggestions: once the song is made, Again > Make "
+                                           "the Music Again tries another way, and you keep whichever sounds best."));
+    methodRow->addWidget(m_newMethod);
+    auto* methodHint = label(QStringLiteral("Only a suggestion: you can try another way later."), page,
+                             QStringLiteral("settingsHint"));
+    methodHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    methodRow->addWidget(methodHint, 1);
+    layout->addLayout(methodRow);
     auto* row = new QHBoxLayout;
     auto* back = button(QStringLiteral("Back"), page);
     m_start = button(QStringLiteral("Make the Song"), page);
@@ -767,15 +776,25 @@ void SongMakerDialog::startMaking()
         setStatus(why, true);
         return;
     }
+    // The way chosen. Combined, the usual choice, is made the first way by an
+    // engine without the RoFormer weights (as always); any other way it
+    // cannot make is said, not swapped for another.
+    QString method = m_newMethod->currentData().toString();
+    if (method == QLatin1String("ensemble") && setup->roformerModel.isEmpty())
+        method = QStringLiteral("difference");
+    if (!setup->canMake(method)) {
+        setStatus(QStringLiteral("The Song Maker engine needs setting up again to make the music with %1 "
+                                 "(packaging/maker/setup-maker-engine.sh). Choose another way, or set it up again.")
+                      .arg(musicMethodLabel(method)),
+                  true);
+        return;
+    }
     // The words as given now (nothing typed later reaches this song).
     m_computerWrites = m_listen->isChecked();
     m_suppliedWords = m_computerWrites ? QString() : m_lyricsText->toPlainText();
     m_jobFolder = QDir(workFolder()).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces));
     m_job = new MakeJob(*setup, m_musicFile, m_jobFolder, this);
-    // The cleanest music when the engine can make it (two models together:
-    // clearly less voice left in the music, measured on real songs).
-    m_job->setInstrumentalMethod(setup->roformerModel.isEmpty() ? QStringLiteral("difference")
-                                                                : QStringLiteral("ensemble"));
+    m_job->setInstrumentalMethod(method);
     if (QDir().mkpath(m_jobFolder)) {
         QFile method(jobMethodFile(m_jobFolder));
         if (method.open(QIODevice::WriteOnly))
@@ -1631,9 +1650,10 @@ void SongMakerDialog::remakeMusic(const QString& wanted)
         setStatus(why, true);
         return;
     }
-    if (other == QLatin1String("ensemble") && setup->roformerModel.isEmpty()) {
-        setStatus(QStringLiteral("The Song Maker engine needs setting up again to make the cleanest music "
-                                 "(packaging/maker/setup-maker-engine.sh)."),
+    if (!setup->canMake(other)) {
+        setStatus(QStringLiteral("The Song Maker engine needs setting up again to make the music with %1 "
+                                 "(packaging/maker/setup-maker-engine.sh).")
+                      .arg(musicMethodLabel(other)),
                   true);
         return;
     }

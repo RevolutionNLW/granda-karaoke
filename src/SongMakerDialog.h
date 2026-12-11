@@ -16,6 +16,7 @@
 
 class QButtonGroup;
 class QCheckBox;
+class QComboBox;
 class QLabel;
 class QThread;
 class QLineEdit;
@@ -112,6 +113,8 @@ public:
     QPlainTextEdit* lyricsEdit() const { return m_lyricsText; }
     QRadioButton* listenChoice() const { return m_listen; }
     QPushButton* advancedButton() const { return m_advancedButton; }
+    // How a new song's voice is removed (its items' data: the engine's names).
+    QComboBox* newMusicMethod() const { return m_newMethod; }
     QPushButton* wordsFileButton() const { return m_wordsFile; }
     // Reads the words from a text file into the words box (false, with the
     // reason shown, if it cannot be read).
@@ -215,6 +218,7 @@ private:
     QPushButton* m_wordsFile = nullptr;
     QWidget* m_advanced = nullptr;       // the choice to let the computer write the words
     QPushButton* m_advancedButton = nullptr;
+    QComboBox* m_newMethod = nullptr;
     QString m_suppliedWords;             // the words given, as they were when making started
     bool m_computerWrites = false;       // ... or the computer writes them (advanced)
     QPlainTextEdit* m_lyricsText = nullptr;

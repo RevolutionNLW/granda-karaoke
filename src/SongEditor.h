@@ -80,10 +80,14 @@ public:
     // could not be made or changed nothing. Edits with the same mergeId one
     // after another are undone together.
     using Change = std::function<bool(maker::KaraokeProject&)>;
-    // Whether the music made a way ("ensemble", "difference", "stems") is
+    // Whether the music made a way ("ensemble", "roformer", "difference", "stems") is
     // ready to listen to at once (shown in Make the Music Again).
     void setMusicReady(std::function<bool(const QString& method)> ready) { m_musicReady = std::move(ready); }
     QMenu* remakeMenuForTesting() const { return m_remakeMenu; }
+    // Every way in Make the Music Again (More Methods' too).
+    QList<QAction*> remakeActionsForTesting() const { return m_methodActions; }
+    // "Vocal removal: ..." (the way the music in use was made).
+    QString musicMethodTextForTesting() const;
     bool edit(const QString& what, const Change& change, int mergeId = -1);
     // The project was replaced from outside (shown again; undo history kept).
     void refresh();
@@ -177,8 +181,8 @@ signals:
     // The whole song's timing is to be refined (chosenLines: offered as
     // "only these").
     void refineTimingRequested(const QList<int>& chosenLines);
-    // "Make the Music Again" a given way ("ensemble", "difference" or
-    // "stems"): the window makes it (from the original) and gives it back
+    // "Make the Music Again" a given way (an engine name: see
+    // maker/MusicMethods.h): the window makes it (from the original) and gives it back
     // with setInstrumental().
     void remakeMusicRequested(const QString& method);
 
@@ -271,4 +275,7 @@ private:
     QList<QPointer<QThread>> m_threads;
     std::function<bool(const QString&)> m_musicReady;
     QMenu* m_remakeMenu = nullptr;
+    QMenu* m_moreMethods = nullptr;
+    QList<QAction*> m_methodActions;
+    QLabel* m_musicMethod = nullptr;
 };

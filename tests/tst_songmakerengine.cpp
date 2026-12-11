@@ -13,6 +13,7 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -103,6 +104,7 @@ private slots:
     void listeningProblemIsReported();
     void theMusicIsMadeAgainOnItsOwn();
     void theCleanestMusicNeedsItsWeights();
+    void olderRecordingsNeedsAnEngineThatKnowsIt();
     void wordsMissedAreListenedForAgain();
     void theToolListensAgainToo();
     void aPartTheEngineIsStuckOnIsGivenUp();
@@ -284,6 +286,97 @@ void TestSongMakerEngine::theCleanestMusicNeedsItsWeights()
     // Anything else is the first way.
     job.setInstrumentalMethod(QStringLiteral("cleanest"));
     QCOMPARE(job.instrumentalMethod(), QStringLiteral("difference"));
+}
+
+void TestSongMakerEngine::olderRecordingsNeedsAnEngineThatKnowsIt()
+{
+    // engine.json written with extra fields (the RoFormer weights, and the
+    // ways it says it makes).
+    QTemporaryDir root;
+    const QString engine = makeEngineFolder(root.path());
+    touch(QDir(engine).filePath(QStringLiteral("roformer.ckpt")));
+    const auto withFields = [&](const QByteArray& fields) {
+        QFile json(QDir(engine).filePath(QStringLiteral("engine.json")));
+        QVERIFY(json.open(QIODevice::ReadOnly));
+        QByteArray text = json.readAll();
+        json.close();
+        text.replace("\"torchHome\"", fields + ",\"torchHome\"");
+        QVERIFY(json.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        json.write(text);
+        json.close();
+    };
+    const QByteArray original = [&] {
+        QFile json(QDir(engine).filePath(QStringLiteral("engine.json")));
+        return json.open(QIODevice::ReadOnly) ? json.readAll() : QByteArray();
+    }();
+    const auto reset = [&] {
+        QFile json(QDir(engine).filePath(QStringLiteral("engine.json")));
+        QVERIFY(json.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        json.write(original);
+    };
+
+    // Set up before RoFormer alone (no "musicWays"): Combined, not RoFormer
+    // alone, which is refused with plain words before anything runs.
+    withFields("\"roformerModel\":\"roformer.ckpt\"");
+    QString why;
+    auto setup = EngineSetup::load(engine, &why);
+    QVERIFY2(setup, qPrintable(why));
+    QVERIFY(setup->canMake(QStringLiteral("ensemble")));
+    QVERIFY(setup->canMake(QStringLiteral("difference")));
+    QVERIFY(setup->canMake(QString()));
+    QVERIFY(setup->canMake(QStringLiteral("stems")));
+    QVERIFY(!setup->canMake(QStringLiteral("roformer")));
+    QVERIFY(!setup->canMake(QStringLiteral("cleanest")));
+    QTemporaryDir work;
+    {
+        MakeJob job(*setup, m_song, work.filePath(QStringLiteral("old")));
+        job.setInstrumentalMethod(QStringLiteral("roformer"), true);
+        QCOMPARE(job.instrumentalMethod(), QStringLiteral("roformer"));
+        const Run run = runJob(job, {});
+        QCOMPARE(run.stage, MakeJob::Stage::Failed);
+        QVERIFY2(job.message().contains(QStringLiteral("setting up again"))
+                     && job.message().contains(QStringLiteral("Older Recordings (RoFormer)")),
+                 qPrintable(job.message()));
+        QVERIFY(!QFile::exists(job.instrumentalMp3()));
+        // Refused before anything was read or written.
+        QVERIFY(!QFileInfo::exists(work.filePath(QStringLiteral("old"))));
+    }
+
+    // Saying so but without the weights: still not.
+    reset();
+    withFields("\"musicWays\":[\"difference\",\"stems\",\"ensemble\",\"roformer\"]");
+    setup = EngineSetup::load(engine, &why);
+    QVERIFY2(setup, qPrintable(why));
+    QVERIFY(!setup->canMake(QStringLiteral("roformer")));
+    QVERIFY(!setup->canMake(QStringLiteral("ensemble")));
+
+    // Settings that cannot be read are refused.
+    for (const QByteArray& ways : {QByteArray("\"roformer\""), QByteArray("[]"), QByteArray("[\"difference\",null]"),
+                                   QByteArray("[\"difference\",42]"), QByteArray("[\"\"]")}) {
+        reset();
+        withFields("\"roformerModel\":\"roformer.ckpt\",\"musicWays\":" + ways);
+        QVERIFY2(!EngineSetup::load(engine, &why), ways.constData());
+    }
+
+    // Both: made, from RoFormer's voice alone (the fake makes that music at a
+    // quarter of the level, so it is told from Combined's).
+    reset();
+    withFields("\"roformerModel\":\"roformer.ckpt\",\"musicWays\":[\"difference\",\"stems\",\"ensemble\","
+               "\"roformer\"]");
+    setup = EngineSetup::load(engine, &why);
+    QVERIFY2(setup, qPrintable(why));
+    QVERIFY(setup->canMake(QStringLiteral("roformer")));
+    QCOMPARE(setup->musicWays.size(), 4);
+    MakeJob older(*setup, m_song, work.filePath(QStringLiteral("older")));
+    older.setInstrumentalMethod(QStringLiteral("roformer"), true);
+    QCOMPARE(runJob(older, {}).stage, MakeJob::Stage::Done);
+    MakeJob combined(*setup, m_song, work.filePath(QStringLiteral("combined")));
+    combined.setInstrumentalMethod(QStringLiteral("ensemble"), true);
+    QCOMPARE(runJob(combined, {}).stage, MakeJob::Stage::Done);
+    const SoundLevel a = readLevelFile(older.levelJson());
+    const SoundLevel b = readLevelFile(combined.levelJson());
+    QVERIFY(a.measured && b.measured);
+    QVERIFY2(b.loudnessDb - a.loudnessDb > 9.0, qPrintable(QStringLiteral("%1 %2").arg(a.loudnessDb).arg(b.loudnessDb)));
 }
 
 void TestSongMakerEngine::theMusicIsMadeAgainOnItsOwn()

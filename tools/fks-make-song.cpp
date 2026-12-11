@@ -30,6 +30,7 @@
 #include "maker/KaraokeProject.h"
 #include "maker/LyricsAlignment.h"
 #include "maker/MakerEngine.h"
+#include "maker/MusicMethods.h"
 #include "maker/PartListener.h"
 #include "maker/PlaybackLyrics.h"
 #include "maker/ReviewFlags.h"
@@ -80,8 +81,9 @@ int main(int argc, char** argv)
     parser.addHelpOption();
     parser.addOption({QStringLiteral("beats"), QStringLiteral("only find the beat of the music file")});
     parser.addOption({QStringLiteral("music-way"),
-                      QStringLiteral("how the music without the voice is made: ensemble (the default when the "
-                                     "engine has the RoFormer weights), difference (the default otherwise) or stems"),
+                      QStringLiteral("how the music without the voice is made: ensemble (Combined; the default when the "
+                                     "engine has the RoFormer weights), roformer (Older Recordings), difference (the "
+                                     "default otherwise) or stems"),
                       QStringLiteral("way")});
     parser.addOption({QStringLiteral("project"), QStringLiteral("a copy of a song's project (only read)"),
                       QStringLiteral("file")});
@@ -385,9 +387,12 @@ int main(int argc, char** argv)
     const QString way = parser.isSet(QStringLiteral("music-way"))
         ? parser.value(QStringLiteral("music-way"))
         : setup->roformerModel.isEmpty() ? QStringLiteral("difference") : QStringLiteral("ensemble");
-    if (way != QLatin1String("difference") && way != QLatin1String("stems")
-        && way != QLatin1String("ensemble")) {
-        out << "--music-way is difference, stems or ensemble" << Qt::endl;
+    if (!isMusicMethod(way)) {
+        out << "--music-way is ensemble, roformer, difference or stems" << Qt::endl;
+        return 1;
+    }
+    if (!setup->canMake(way)) {
+        out << "This engine cannot make the music that way: set it up again." << Qt::endl;
         return 1;
     }
     job.setInstrumentalMethod(way);
@@ -489,13 +494,9 @@ int main(int argc, char** argv)
     updateAutomaticTiming(project);
     SavedSong saved;
     project.level = readLevelFile(job.levelJson());
-    if (way == QLatin1String("stems")) {
-        project.instrumentalMethod = way;
-        project.separationModel = setup->separationModel + QStringLiteral("; instrumental = the model's own");
-    } else if (way == QLatin1String("ensemble")) {
-        project.instrumentalMethod = way;
-        project.separationModel = setup->separationModel
-                                  + QStringLiteral(" + Mel-Band RoFormer (Kim) vocals, averaged; instrumental = original - vocals");
+    if (way != QLatin1String("difference")) {
+        project.instrumentalMethod = projectMusicMethod(way);
+        project.separationModel = separationModelFor(way, setup->separationModel);
     }
     if (project.level.measured)
         out << QStringLiteral("Music: peak %1 dBFS, average %2 dBFS, clipped in %3 place(s) (%4 ms)")

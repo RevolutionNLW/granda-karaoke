@@ -174,6 +174,7 @@ cat > engine.json.partial <<EOF
   "whisperDtw": "large.v3",
   "vadModel": "$VERSION/models/$VAD_MODEL",
   "roformerModel": "$VERSION/models/$ROFORMER_MODEL",
+  "musicWays": ["difference", "stems", "ensemble", "roformer"],
   "language": "en"
 }
 EOF

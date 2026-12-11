@@ -114,4 +114,6 @@ if(Python3_Interpreter_FOUND)
              COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_SOURCE_DIR}/tools/maker-timing/test_fks_align.py)
     add_test(NAME test_fks_roformer
              COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_SOURCE_DIR}/tools/maker-timing/test_fks_roformer.py)
+    add_test(NAME test_fks_separate
+             COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_SOURCE_DIR}/tools/maker-timing/test_fks_separate.py)
 endif()

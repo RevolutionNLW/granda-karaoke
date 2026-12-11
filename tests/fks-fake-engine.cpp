@@ -2,7 +2,7 @@
 // models, any platform):
 //   as the separator (arguments contain --mix): writes vocals.wav and
 //   instrumental.wav (copies of the mix; the instrumental at half the level
-//   for --instrumental stems) into --out, reporting progress as JSON lines;
+//   for --instrumental stems, a quarter for roformer) into --out, reporting progress as JSON lines;
 //   as whisper.cpp (arguments contain -ojf): writes "<-of>.json" with a
 //   few timed words and prints "progress = 100%" to stderr.
 // FKS_FAKE_ENGINE chooses the behaviour: ok (default), error, crash, hang,
@@ -49,9 +49,9 @@ bool copyFile(const std::string& from, const std::string& to)
     return in.good() || in.eof();
 }
 
-// A copy of a 16-bit PCM WAV at half the level (so the music made one way
-// can be told from the music made another way).
-bool copyHalved(const std::string& from, const std::string& to)
+// A copy of a 16-bit PCM WAV at a level divided by divisor (so the music made
+// one way can be told from the music made another way).
+bool copyDivided(const std::string& from, const std::string& to, int divisor)
 {
     std::ifstream in(from, std::ios::binary);
     std::string wav((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -64,9 +64,9 @@ bool copyHalved(const std::string& from, const std::string& to)
             for (std::size_t i = at + 8; i + 1 < std::min(wav.size(), at + 8 + size); i += 2) {
                 const auto sample = static_cast<short>(static_cast<unsigned char>(wav[i])
                                                        | static_cast<unsigned char>(wav[i + 1]) << 8);
-                const auto half = static_cast<unsigned short>(sample / 2);
-                wav[i] = static_cast<char>(half & 0xFF);
-                wav[i + 1] = static_cast<char>(half >> 8);
+                const auto less = static_cast<unsigned short>(sample / divisor);
+                wav[i] = static_cast<char>(less & 0xFF);
+                wav[i + 1] = static_cast<char>(less >> 8);
             }
             break;
         }
@@ -171,7 +171,8 @@ int main(int argc, char** argv)
 
     if (separating) {
         // The cleanest music needs the RoFormer weights (fks_separate.py).
-        if (argAfter(args, "--instrumental") == "ensemble") {
+        const std::string way = argAfter(args, "--instrumental");
+        if (way == "ensemble" || way == "roformer") {
             const std::string weights = argAfter(args, "--roformer");
             if (weights.empty() || !std::ifstream(weights)) {
                 std::cout << "{\"error\": \"the cleaner music needs the RoFormer weights (--roformer)\"}" << std::endl;
@@ -188,10 +189,12 @@ int main(int argc, char** argv)
         }
         const std::string out = argAfter(args, "--out");
         const std::string mix = argAfter(args, "--mix");
-        // The model's own instruments: the music at half the level.
-        const bool halved = argAfter(args, "--instrumental") == "stems";
+        // The model's own instruments: the music at half the level; RoFormer
+        // alone: at a quarter (each told apart from the others).
+        const int divisor = way == "stems" ? 2 : way == "roformer" ? 4 : 1;
         if (!copyFile(mix, out + "/vocals.wav")
-            || !(halved ? copyHalved(mix, out + "/instrumental.wav") : copyFile(mix, out + "/instrumental.wav")))
+            || !(divisor > 1 ? copyDivided(mix, out + "/instrumental.wav", divisor)
+                             : copyFile(mix, out + "/instrumental.wav")))
             return 5;
         std::cout << "{\"done\": true, \"device\": \"fake\"}" << std::endl;
         return 0;

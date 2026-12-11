@@ -10,7 +10,12 @@ GPU when available, and writes:
                             instrumental quality; see the design document),
                             or with --instrumental stems the model's own
                             instrumental (its other parts added up): the
-                            other way to try when the first sounds wrong
+                            other way to try when the first sounds wrong;
+                            ensemble: the original minus the average of
+                            Demucs's and Mel-Band RoFormer's voices;
+                            roformer: the original minus RoFormer's voice
+                            alone (vocals.wav is Demucs's in every way, so
+                            the words are timed the same whichever is chosen)
 
 Neither is ever clipped: a part that would go past full scale is made
 quieter as a whole (reported as "gain").
@@ -22,7 +27,8 @@ Progress and the result are JSON lines on stdout:
     {"error": "plain words"}
 
     fks_separate.py --mix mix.wav --out <dir> [--model htdemucs_ft] [--device auto|mps|cpu]
-                    [--instrumental difference|stems]
+                    [--instrumental difference|stems|ensemble|roformer]
+                    [--roformer <weights>]
 
 Only the given files are read and written. Model weights come from the
 demucs package's own verified download (Meta's server, checksummed) into
@@ -38,24 +44,42 @@ def say(**fields):
     print(json.dumps(fields), flush=True)
 
 
+def music_from(way, mix, vocals, other=None):
+    """The music without the voice: (samples, 2) float arrays. vocals is
+    Demucs's voice, other RoFormer's (ensemble and roformer)."""
+    if way == "roformer":
+        return mix - other[: len(mix)]
+    if way == "ensemble":
+        return mix - (vocals[: len(mix)] + other[: len(mix)]) / 2
+    return mix - vocals[: len(mix)]
+
+
+def gain_for(data):
+    """Quieter as a whole rather than clipped (distorted) where it peaks."""
+    peak = float(abs(data).max()) if data.size else 0.0
+    return 0.98 / peak if peak > 0.98 else 1.0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mix", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--model", default="htdemucs_ft")
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--instrumental", default="difference", choices=["difference", "stems", "ensemble"])
+    parser.add_argument("--instrumental", default="difference", choices=["difference", "stems", "ensemble", "roformer"])
     # ensemble: the voice is also found by Mel-Band RoFormer (fks_roformer.py,
     # these weights); the music is the original minus the average of the two
-    # voices. The voice kept (for listening and word timing) is Demucs's.
+    # voices. roformer: the original minus RoFormer's voice alone (the
+    # comparison's "Version 2", 11 Dec 2026). Either way the voice kept (for
+    # listening and word timing) is Demucs's.
     parser.add_argument("--roformer", default="")
     args = parser.parse_args()
-    if args.instrumental == "ensemble" and not args.roformer:
+    if args.instrumental in ("ensemble", "roformer") and not args.roformer:
         say(error="the cleaner music needs the RoFormer weights (--roformer)")
         return 2
     # Of the whole job, Demucs's part (the rest is RoFormer's, about three
     # times as long on the reference Mac).
-    share = 0.25 if args.instrumental == "ensemble" else 1.0
+    share = 0.25 if args.instrumental in ("ensemble", "roformer") else 1.0
 
     started = time.monotonic()
     try:
@@ -122,7 +146,7 @@ def main():
     if args.instrumental == "stems":
         others = [i for i in range(len(model.sources)) if i != vocal_index]
         instrumental = sum(sources[i] for i in others).cpu().numpy().T[: len(mix)]
-    elif args.instrumental == "ensemble":
+    elif args.instrumental in ("ensemble", "roformer"):
         del sources, model
         import gc
         gc.collect()
@@ -141,17 +165,15 @@ def main():
         except Exception as error:  # noqa: BLE001
             say(error=f"the separation failed ({error})")
             return 4
-        instrumental = mix - (vocals[: len(mix)] + other[: len(mix)]) / 2
+        instrumental = music_from(args.instrumental, mix, vocals, other)
     else:
-        instrumental = mix - vocals[: len(mix)]
+        instrumental = music_from(args.instrumental, mix, vocals)
 
     import os
     os.makedirs(args.out, exist_ok=True)
     gains = {}
     for name, data in (("vocals", vocals), ("instrumental", instrumental)):
-        # Quieter as a whole rather than clipped (distorted) where it peaks.
-        peak = float(np.max(np.abs(data))) if data.size else 0.0
-        gain = 0.98 / peak if peak > 0.98 else 1.0
+        gain = gain_for(data)
         gains[name] = round(gain, 4)
         partial = os.path.join(args.out, f"{name}.wav.partial")
         sf.write(partial, np.clip(data * gain, -1.0, 1.0), rate, subtype="PCM_16", format="WAV")

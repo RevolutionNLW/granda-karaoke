@@ -1,5 +1,7 @@
 #include "SongEditor.h"
 
+#include "maker/MusicMethods.h"
+
 #include "SongPreview.h"
 #include "SongTimeline.h"
 #include "maker/AudioConvert.h"
@@ -264,30 +266,41 @@ SongEditor::SongEditor(QWidget* parent)
     QMenu* remake = againMenu->addMenu(tr("Make the Music Again"));
     remake->setObjectName(QStringLiteral("editorRemakeMusic"));
     m_remakeMenu = remake;
-    for (const auto& [method, text] :
-         {std::pair{QStringLiteral("ensemble"), tr("The Cleanest Way (Two Models Together)")},
-          std::pair{QStringLiteral("difference"), tr("The First Way (One Model)")},
-          std::pair{QStringLiteral("stems"), tr("The Model's Own Instruments")}}) {
-        QAction* action = remake->addAction(text, this, [this, method] {
+    // The two usual ways first; the others under More Methods.
+    QMenu* more = nullptr;
+    for (const maker::MusicMethod& way : maker::musicMethods()) {
+        if (way.more && !more) {
+            more = remake->addMenu(tr("More Methods"));
+            more->setObjectName(QStringLiteral("editorMoreMethods"));
+            m_moreMethods = more;
+        }
+        const QString method = way.engineName;
+        const QString text = way.label;
+        QAction* action = (way.more ? more : remake)->addAction(text, this, [this, method] {
             if (m_project)
                 emit remakeMusicRequested(method);
         });
         action->setData(method);
         action->setProperty("fksText", text);
         action->setCheckable(true);
+        m_methodActions.append(action);
     }
-    // The music in use is ticked; music made already says it is ready.
-    connect(remake, &QMenu::aboutToShow, this, [this, remake] {
-        for (QAction* action : remake->actions()) {
+    // The music in use is ticked (and More Methods says it holds it); music
+    // made already says it is ready.
+    connect(remake, &QMenu::aboutToShow, this, [this] {
+        const QString used = m_project ? maker::engineMusicMethod(m_project->instrumentalMethod) : QString();
+        bool inMore = false;
+        for (QAction* action : std::as_const(m_methodActions)) {
             const QString method = action->data().toString();
-            const QString used = m_project && !m_project->instrumentalMethod.isEmpty()
-                                     ? m_project->instrumentalMethod
-                                     : QStringLiteral("difference");
             action->setChecked(m_project && method == used);
+            if (action->isChecked() && action->parent() == m_moreMethods)
+                inMore = true;
             const bool ready = !action->isChecked() && m_musicReady && m_musicReady(method);
             action->setText(action->property("fksText").toString()
                             + (ready ? tr(" (Ready, No Waiting)") : QString()));
         }
+        if (m_moreMethods)
+            m_moreMethods->setTitle(inMore ? tr("More Methods (In Use)") : tr("More Methods"));
     });
     m_again->setMenu(againMenu);
     checkRow->addWidget(m_checkLabel, 1);
@@ -315,6 +328,7 @@ SongEditor::SongEditor(QWidget* parent)
     m_preview = new SongPreview(panel);
     theme::setMinimumHeight(m_preview, 80);
     panelLayout->addWidget(m_preview, 1);
+
     m_side->addTab(panel, tr("Lyrics Preview"));
 
     auto* beatScroll = new QScrollArea(m_side);
@@ -392,7 +406,15 @@ SongEditor::SongEditor(QWidget* parent)
     m_instrumentalSection = button(tr("Instrumental"), this, tr("Mark the repeated part as an instrumental section"));
     for (QPushButton* b : {m_startHere, m_split, m_join, m_copy, m_newLine, m_deleteLine, m_instrumentalSection})
         tools->addWidget(b);
-    tools->addStretch();
+    // The way the music in use was made (changed with Again > Make the Music
+    // Again), in the room the line tools leave.
+    m_musicMethod = new QLabel(this);
+    m_musicMethod->setObjectName(QStringLiteral("editorMusicMethod"));
+    m_musicMethod->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_musicMethod->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_musicMethod->setToolTip(tr("How the voice was taken out of the music you hear. To try another way: Again > "
+                                 "Make the Music Again (the ways made already switch at once)."));
+    tools->addWidget(m_musicMethod, 1);
     layout->addLayout(tools);
 
     // The player.
@@ -1117,9 +1139,13 @@ void SongEditor::showCountIn()
     m_selecting = wasSelecting;
 }
 
+QString SongEditor::musicMethodTextForTesting() const { return m_musicMethod->text(); }
+
 void SongEditor::updateButtons()
 {
     const bool open = m_project != nullptr;
+    m_musicMethod->setText(open ? tr("Vocal removal: %1").arg(maker::musicMethodLabel(m_project->instrumentalMethod))
+                                : QString());
     const int lines = open ? int(m_project->lyrics.lines.size()) : 0;
     const bool line = open && m_line >= 0 && m_line < lines;
     const bool grid = open && m_project->timing.hasGrid();
