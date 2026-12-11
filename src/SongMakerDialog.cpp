@@ -624,7 +624,7 @@ bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString&
     QString status = QStringLiteral("\"%1\" is now \"%2\".").arg(before, songName(now));
     if (!saved.note.isEmpty())
         status += QStringLiteral(" (It was %1.)").arg(saved.note);
-    if (project.fksIntro && project.introMadeMs != lyrics::kFksIntroMs)
+    if (project.fksIntro && project.introMadeMs <= 0 && now.introMadeMs > 0)
         status += QStringLiteral(" It now has the 5-second FKS opening.");
     status += QStringLiteral(" If it was exported before, export it again to update Frankie's laptop.");
     setStatus(status);

@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QUuid>
 
 namespace maker {
 
@@ -185,7 +186,8 @@ QStringList recoverSongsFolder(const QString& songsFolder)
                 continue;
             }
             const QString renamedTo = note[0];
-            arrived = QString::fromLatin1(fileSha256(
+            const bool done = note.size() >= 3 && note[2].trimmed() == QLatin1String("done");
+            arrived = done || QString::fromLatin1(fileSha256(
                           QDir(songs.filePath(renamedTo)).filePath(renamedTo + QStringLiteral(".fksproj")))
                                               .toHex())
                       == note[1].trimmed();
@@ -265,6 +267,8 @@ bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const Q
     if (!project.created.isValid())
         project.created = QDateTime::currentDateTimeUtc();
     project.modified = QDateTime::currentDateTimeUtc();
+    if (project.songId.isEmpty())  // (a song of its own, even if made from a copy)
+        project.songId = QUuid::createUuid().toString(QUuid::Id128);
     const QByteArray voice = voiceMp3.isEmpty() ? QByteArray() : readAll(voiceMp3);
     QByteArray introAudio;
     if (project.fksIntro
@@ -332,6 +336,7 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
     if (!staging.isValid())
         return fail(QStringLiteral("there is no room to save the song"));
     project.modified = QDateTime::currentDateTimeUtc();
+    project.songId = songIdentity(project);  // (kept as it was worked out: see songIdentity)
     if (project.fksIntro && introAudio.isEmpty()
         && !introAudioFor(project, musicPath, audio, intro, staging.path(), &introAudio, error))
         return false;
@@ -370,8 +375,15 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
                                           "time the Song Maker opens"));
     }
     staging.setAutoRemove(false);
-    // (Should the old version not go now, it goes when the Song Maker next
-    // opens: the note stays until it has.)
+    // Done: marked in the note before the old version goes (should that not
+    // go now, it goes when the Song Maker next opens; a rename marked done is
+    // never undone, whatever happens to the song after).
+    if (renaming) {
+        QSaveFile note(journal);
+        if (note.open(QIODevice::WriteOnly))
+            note.write(readAll(journal) + "done\n");
+        note.commit();
+    }
     if (QDir(previous).removeRecursively())
         QFile::remove(journal);
     if (saved) {

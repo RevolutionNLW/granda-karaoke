@@ -980,6 +980,39 @@ void TestSongMakerExport::aSavedSongIsRenamedWhole()
     QCOMPARE(everything(laptop.path()), (QStringList{base + ".cdg", base + ".fkslyrics", base + ".mp3"}));
     QCOMPARE(readId3Tags(QDir(laptop.path()).filePath(base + ".mp3")).title, QStringLiteral("Tar and Cement"));
 
+    // Which song it is: given when saved, kept when renamed; another song
+    // from the same recording, made the same second, is another song.
+    QVERIFY(!before.songId.isEmpty());
+    QCOMPARE(after.songId, before.songId);
+    QCOMPARE(songIdentity(after), before.songId);
+    {
+        KaraokeProject twin = before;
+        twin.songId.clear();
+        SavedSong twinSaved;
+        QVERIFY(saveNewSong(twin, QDir(renamed.folder).filePath(after.instrumentalFile), songs, &twinSaved, &error));
+        KaraokeProject twinNow;
+        QVERIFY(loadProject(twinSaved.projectPath, &twinNow, &error));
+        QCOMPARE(twinNow.created, before.created);
+        QVERIFY(!twinNow.songId.isEmpty() && twinNow.songId != before.songId);
+        // A song saved before songs had one: renamed, it keeps the one worked
+        // out for it (what was exported before is still known to be it).
+        QJsonObject json = QJsonDocument::fromJson(readAll(twinSaved.projectPath)).object();
+        json.remove(QStringLiteral("songId"));
+        QVERIFY(testmedia::writeFile(twinSaved.projectPath, QJsonDocument(json).toJson()));
+        KaraokeProject older;
+        QVERIFY(loadProject(twinSaved.projectPath, &older, &error));
+        const QString worked = songIdentity(older);
+        QVERIFY(!worked.isEmpty());
+        SavedSong olderRenamed;
+        QVERIFY2(renameSavedSong(twinSaved.projectPath, QStringLiteral("Twin"), QStringLiteral("Joe Dolan"),
+                                 &olderRenamed, &error),
+                 qPrintable(error));
+        KaraokeProject olderNow;
+        QVERIFY(loadProject(olderRenamed.projectPath, &olderNow, &error));
+        QCOMPARE(olderNow.songId, worked);
+        QVERIFY(QDir(olderRenamed.folder).removeRecursively());
+    }
+
     // Another song has the name: the next free one, and that song untouched.
     const auto other = makeSong(work.filePath(QStringLiteral("two")), QStringLiteral("Song"), QStringLiteral("Other"), 6);
     const SavedSong taken = saveRichSong(other, songs, nullptr);
@@ -1133,9 +1166,20 @@ void TestSongMakerExport::aRenameStoppedAnywhereLeavesOneWholeSong()
     QCOMPARE(savedSongProjects(songs), QStringList{renamed.projectPath});
     QCOMPARE(leftOver(), QStringList());
 #endif
+    // 7. Done (marked), the old version still held, and the song renamed
+    //    again meanwhile: the first rename is never undone.
+    QVERIFY(putAside(original));
+    QVERIFY(writeJournal(renamedSha + "\ndone"));
+    SavedSong again;
+    QVERIFY2(renameSavedSong(renamed.projectPath, QStringLiteral("Third Title"), QStringLiteral("Band"), &again, &error),
+             qPrintable(error));
+    QVERIFY(recoverSongsFolder(songs).isEmpty());
+    QCOMPARE(savedSongProjects(songs), QStringList{again.projectPath});
+    QCOMPARE(leftOver(), QStringList());
     KaraokeProject now;
-    QVERIFY(loadProject(renamed.projectPath, &now, &error));
-    QCOMPARE(now.lyrics.title, QStringLiteral("New Title"));
+    QVERIFY(loadProject(again.projectPath, &now, &error));
+    QCOMPARE(now.lyrics.title, QStringLiteral("Third Title"));
+    QCOMPARE(now.formerNames, (QStringList{oldName, newName}));
 }
 
 void TestSongMakerExport::exportedSongPlaysWithKeyAndTempo()
@@ -1792,6 +1836,7 @@ void TestSongMakerExport::handWorkSurvivesSavingAndReopening()
         a.lyricsFile = b.lyricsFile;
         a.introMadeFrom = b.introMadeFrom;
         a.introMadeMs = b.introMadeMs;
+        a.songId = b.songId;  // (given when first saved)
         return projectToJson(a) == projectToJson(b);
     };
     KaraokeProject reopened;

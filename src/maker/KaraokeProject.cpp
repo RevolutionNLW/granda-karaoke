@@ -141,6 +141,8 @@ void updateAutomaticTiming(KaraokeProject& project)
 
 QString songIdentity(const KaraokeProject& project)
 {
+    if (!project.songId.isEmpty())
+        return project.songId;
     if (project.sourceSha256.isEmpty() || !project.created.isValid())
         return {};
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -226,6 +228,8 @@ QByteArray projectToJson(const KaraokeProject& project)
     };
     if (!project.formerNames.isEmpty())
         root.insert(QStringLiteral("formerNames"), QJsonArray::fromStringList(project.formerNames));
+    if (!project.songId.isEmpty())
+        root.insert(QStringLiteral("songId"), project.songId);
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -368,6 +372,9 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
         if (!key.isEmpty() && key.size() <= 200)
             p.checked.append(key);
     }
+    const QString songId = root.value(QStringLiteral("songId")).toString();
+    if (songId.size() <= 64 && !songId.contains(QLatin1Char('\n')))
+        p.songId = songId;
     for (const QJsonValue v : root.value(QStringLiteral("formerNames")).toArray()) {
         const QString name = v.toString();
         if (!name.isEmpty() && name.size() <= 300 && p.formerNames.size() < 50)

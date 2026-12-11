@@ -69,6 +69,9 @@ struct KaraokeProject {
     // file names): an export under one of them is this song's, left from
     // before (and taken out when wanted). Oldest first.
     QStringList formerNames;
+    // Which song this is (see songIdentity): given when it is first saved,
+    // never changed. Empty in songs saved before it existed.
+    QString songId;
     QDateTime created;
     QDateTime modified;
 };
@@ -98,9 +101,11 @@ inline constexpr int kMaxProjectVoiceSpans = 50000;
 inline constexpr int kMaxProjectHeardWords = 50000;
 
 // Which song this is, whatever it is called (it does not change when its
-// title, artist, words or music do): from the recording it was made from and
-// when it was made. Empty for a project that does not record both. Two songs
-// made from the same recording are told apart by it.
+// title, artist, words or music do): its songId; for a song saved before
+// songs had one, worked out from the recording it was made from and when it
+// was made (and kept as its songId the next time it is written, so that
+// what was exported before is still known to be it). Empty for an old
+// project that does not record both.
 QString songIdentity(const KaraokeProject& project);
 inline constexpr int kMaxProjectChecked = 5000;
 

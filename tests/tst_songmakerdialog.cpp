@@ -779,6 +779,7 @@ void TestSongMakerDialog::songDetailsAreEditedAfterSaving()
     KaraokeProject twin = after;
     twin.lyrics.title = QStringLiteral("Diamonds & Roses (Acoustic)");
     twin.formerNames.clear();
+    twin.songId.clear();  // (another song)
     SavedSong twinSaved;
     QString error;
     QVERIFY2(saveNewSong(twin, QFileInfo(newPath).dir().filePath(after.instrumentalFile), window.songsFolder(),
@@ -790,6 +791,7 @@ void TestSongMakerDialog::songDetailsAreEditedAfterSaving()
     KaraokeProject namesake = before;
     namesake.created = before.created.addSecs(60);
     namesake.formerNames.clear();
+    namesake.songId.clear();  // (another song)
     SavedSong namesakeSaved;
     QVERIFY2(saveNewSong(namesake, QFileInfo(newPath).dir().filePath(after.instrumentalFile), window.songsFolder(),
                          &namesakeSaved, &error),

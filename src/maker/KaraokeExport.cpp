@@ -358,12 +358,15 @@ Slot look(const QDir& dir, const QString& name, const Prepared& p)
         QFile mp3(marked);
         const QByteArray head = mp3.open(QIODevice::ReadOnly) ? mp3.read(64 * 1024) : QByteArray();
         const QString there = id3Source(head);
-        // Which song, where both say (two songs may be made from one recording).
+        // Which song (two songs may be made from one recording): where only
+        // one side says, it is not known to be this song (nor another).
         const QString song = id3SongId(head);
-        if (!there.isEmpty())
-            s.owner = there == p.source && (song.isEmpty() || p.songId.isEmpty() || song == p.songId)
-                          ? Slot::Owner::Ours
-                          : Slot::Owner::Other;
+        if (!there.isEmpty()) {
+            if (there != p.source || (!song.isEmpty() && !p.songId.isEmpty() && song != p.songId))
+                s.owner = Slot::Owner::Other;
+            else if (song.isEmpty() == p.songId.isEmpty())
+                s.owner = Slot::Owner::Ours;
+        }
     }
     s.hasModern = !p.modern.isEmpty();
     s.modernOurs = s.hasModern ? s.modernThere && sameContent(s.modernPath, p.modern) : !s.modernThere;
