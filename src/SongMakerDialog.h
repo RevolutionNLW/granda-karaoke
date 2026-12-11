@@ -228,6 +228,9 @@ private:
     void showExportFolder();
     void changeExportFolder();
     void updateExportFolderLabel();
+    // An unfinished song whose words heard could not be read when it was
+    // made: offers to time it again with them (what was set by hand kept).
+    void offerWordsHeardLater();
     // The folder is the program's data folder or inside it (links followed).
     bool isInsideProgramData(const QString& folder) const;
     // The answer to a question with only OK (tests answer without a window).

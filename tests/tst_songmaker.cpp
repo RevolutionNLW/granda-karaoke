@@ -14,6 +14,8 @@
 
 #include <QTest>
 
+#include <tuple>
+
 using cdg::CdgDecoder;
 using namespace maker;
 
@@ -87,6 +89,7 @@ private slots:
     void linesNotHeardAreLeftForTheUser();
     void syntheticSongIsTimedClosely();
     void unmappedTimesAreRefusedNotGuessed();
+    void aWordSungJustBeforeItsSegmentIsKept();
     void draftLinesFollowThePauses();
     void automaticTimesAreMadeConsistent();
     void projectRoundTrip();
@@ -384,6 +387,56 @@ void TestSongMaker::syntheticSongIsTimedClosely()
     for (int k = 0; k < 12; ++k)
         QVERIFY2(qAbs(lines[k].startMs - truth[k]) <= 300,
                  qPrintable(QStringLiteral("line %1 at %2 ms, sung at %3").arg(k + 1).arg(lines[k].startMs).arg(truth[k])));
+}
+
+namespace {
+// A whisper.cpp result: segments (from, to) each with two words, the first
+// sung `early` ms before its segment starts (DTW times, in 10 ms).
+QByteArray segmentsJson(const QList<std::tuple<qint64, qint64, qint64>>& segments)
+{
+    QByteArray json = R"({"transcription":[)";
+    bool firstSeg = true;
+    for (const auto& [from, to, early] : segments) {
+        if (!firstSeg)
+            json += ",";
+        firstSeg = false;
+        const qint64 a = from - early;
+        const qint64 b = from + (to - from) / 2;
+        json += QStringLiteral(R"({"offsets":{"from":%1,"to":%2},"tokens":[)"
+                               R"({"text":" hello","offsets":{"from":0,"to":10},"t_dtw":%3,"p":0.9},)"
+                               R"({"text":" there","offsets":{"from":10,"to":20},"t_dtw":%4,"p":0.9}]})")
+                    .arg(from).arg(to).arg(a / 10).arg(b / 10)
+                    .toUtf8();
+    }
+    return json + "]}";
+}
+} // namespace
+
+void TestSongMaker::aWordSungJustBeforeItsSegmentIsKept()
+{
+    // (Kingfishr, "Weight of the Feather", 11 Dec 2026: one of 42 segments'
+    // first word was sung 1.03 s before the segment's rounded start, and the
+    // whole song's words were thrown away.)
+    QList<std::tuple<qint64, qint64, qint64>> segments;
+    for (int i = 0; i < 12; ++i)
+        segments.append({20000 + i * 4000, 23800 + i * 4000, i == 5 ? 1030 : 0});
+    QString error;
+    QList<HeardWord> words = heardWordsFromWhisperJson(segmentsJson(segments), &error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(words.size(), 24);
+    QCOMPARE(words[10].startMs, qint64(40000 - 1030));  // where it was sung
+    // Early in many segments: an engine that does not map its times.
+    for (int i = 0; i < 5; ++i)
+        std::get<2>(segments[i * 2]) = 1500;
+    QVERIFY(heardWordsFromWhisperJson(segmentsJson(segments), &error).isEmpty());
+    QVERIFY(error.contains(QStringLiteral("setting up again")));
+    // ...or far early anywhere (a whole intro taken out).
+    for (auto& segment : segments)
+        std::get<2>(segment) = 0;
+    std::get<2>(segments[0]) = 6000;
+    error.clear();
+    QVERIFY(heardWordsFromWhisperJson(segmentsJson(segments), &error).isEmpty());
+    QVERIFY(!error.isEmpty());
 }
 
 void TestSongMaker::unmappedTimesAreRefusedNotGuessed()

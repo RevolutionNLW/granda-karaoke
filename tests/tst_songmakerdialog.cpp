@@ -47,6 +47,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QDirIterator>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -164,6 +165,7 @@ private slots:
     void aProblemIsExplained();
     void closingWhileMakingAsksThenStops();
     void anUnfinishedSongIsKeptAndFinishedLater();
+    void wordsHeardThatCouldNotBeReadAreUsedLater();
     void workThatCannotBeRemovedAtOnceIsNeverListed();
     void unfinishedWorkCanBeDeleted();
     void changesToASavedSongAreNotLostByClosing();
@@ -901,6 +903,80 @@ void TestSongMakerDialog::anUnfinishedSongIsKeptAndFinishedLater()
     QVERIFY(!again.songList()->item(0)->text().startsWith(QStringLiteral("Unfinished")));
     // (On Windows a work file may be held a moment.)
     QTRY_VERIFY_WITH_TIMEOUT(QDir(again.workFolder()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(), 5000);
+}
+
+void TestSongMakerDialog::wordsHeardThatCouldNotBeReadAreUsedLater()
+{
+    makeSong(QStringLiteral("Heard Later"), QStringLiteral("a little tune\nfor testing"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    QVERIFY(!m_dialog->project().heard.isEmpty());
+    // A line placed by hand.
+    QVERIFY(m_dialog->editor()->edit(QStringLiteral("Placed by hand"), [](KaraokeProject& p) {
+        LyricLine& line = p.lyrics.lines[0];
+        line.manual = true;
+        line.startMs += 90;
+        line.endMs += 90;
+        for (TimedWord& word : line.words) {
+            word.startMs += 90;
+            word.endMs += 90;
+        }
+        return true;
+    }));
+    const LyricLine placed = m_dialog->project().lyrics.lines[0];
+    m_dialog->close();  // (unfinished: kept)
+    // As made when the words heard could not be read: nothing heard kept,
+    // the other lines' times not from it.
+    SongMakerDialog::Context context;
+    context.dataFolder = m_data->path();
+    QStringList asked;
+    QMessageBox::StandardButton answer = QMessageBox::No;
+    context.ask = [&](const QString& text, QMessageBox::StandardButtons) {
+        asked << text;
+        return answer;
+    };
+    SongMakerDialog again(context);
+    again.show();
+    const QString draft = again.songList()->item(0)->data(Qt::UserRole).toString();
+    QJsonObject root = QJsonDocument::fromJson(readAll(draft)).object();
+    QVERIFY(root.contains(QStringLiteral("heard")));
+    root.insert(QStringLiteral("heard"), QJsonArray());
+    QVERIFY(testmedia::writeFile(draft, QJsonDocument(root).toJson()));
+    KaraokeProject asMade;
+    QVERIFY(loadProject(draft, &asMade, nullptr));
+    QVERIFY(asMade.heard.isEmpty());
+
+    // No: nothing changes.
+    QVERIFY(again.editSong(draft));
+    QCOMPARE(asked.size(), 1);
+    QVERIFY(asked[0].contains(QStringLiteral("could not be read")));
+    QVERIFY(again.project().heard.isEmpty());
+    QCOMPARE(timesOf(again.project().lyrics.lines), timesOf(asMade.lyrics.lines));
+    QTest::mouseClick(again.backButton(), Qt::LeftButton);
+
+    // Yes: what was heard is read and used; the line placed by hand is kept.
+    answer = QMessageBox::Yes;
+    QVERIFY(again.editSong(draft));
+    QCOMPARE(asked.size(), 2);
+    QVERIFY(!again.project().heard.isEmpty());
+    QCOMPARE(again.project().lyrics.lines[0].startMs, placed.startMs);
+    QVERIFY(again.project().lyrics.lines[0].manual);
+    QCOMPARE(wordsOf(again.project().lyrics.lines), wordsOf(asMade.lyrics.lines));
+    QVERIFY2(again.statusLabel()->text().contains(QStringLiteral("timed again")), qPrintable(again.statusLabel()->text()));
+    for (int l = 0; l < asMade.lyrics.lines.size(); ++l)
+        QVERIFY(asMade.lyrics.lines[l].startMs < 0 || again.project().lyrics.lines[l].startMs >= 0);
+    // Kept in the unfinished song (Time the Words Again can use it now).
+    KaraokeProject kept;
+    QVERIFY(loadProject(draft, &kept, nullptr));
+    QCOMPARE(kept.heard.size(), again.project().heard.size());
+    // Undo: as it was.
+    again.editor()->undoStack()->undo();
+    QVERIFY(again.project().heard.isEmpty());
+    QCOMPARE(timesOf(again.project().lyrics.lines), timesOf(asMade.lyrics.lines));
+    // Asked only while there is something to read: not for a song that has it.
+    again.editor()->undoStack()->redo();
+    QTest::mouseClick(again.backButton(), Qt::LeftButton);
+    QVERIFY(again.editSong(draft));
+    QCOMPARE(asked.size(), 2);
 }
 
 // Work files held a moment (as on Windows) after saving: the work is moved

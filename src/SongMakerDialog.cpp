@@ -535,6 +535,7 @@ bool SongMakerDialog::editSong(const QString& projectPath)
         fillLines();
         setStatus({});
         showPage(Page::Review);
+        offerWordsHeardLater();
         return true;
     }
     m_projectPath = projectPath;
@@ -1202,6 +1203,102 @@ void SongMakerDialog::onJobFinished()
                                  "or set the engine up again.").arg(error),
                   true);
     checkpoint();
+}
+
+void SongMakerDialog::offerWordsHeardLater()
+{
+    // Only an unfinished song made from typed words whose words heard could
+    // not be read when it was made (before 11 Dec 2026 one early word could
+    // make the whole transcription be refused).
+    if (m_jobFolder.isEmpty() || !m_project.heard.isEmpty() || !m_editor->isOpen()
+        || m_project.transcriptionModel.contains(QStringLiteral("written by the computer")))
+        return;
+    const QDir job(m_jobFolder);
+    QFile file(job.filePath(QStringLiteral("heard.json")));
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    QString error;
+    QList<HeardWord> heard = heardWordsFromWhisperJson(file.readAll(), &error);
+    if (!error.isEmpty() || heard.isEmpty())
+        return;
+    int againParts = 0;
+    QString againError;
+    heard = withHeardAgain(heard, job.filePath(QStringLiteral("heard-again.json")), &againParts, &againError);
+    if (ask(QStringLiteral("When this song was made, the words heard in the singing could not be read, so its "
+                           "timing was not checked against them. They can be read now.\n\n"
+                           "Time the words again with them? Lines you changed or checked by hand are kept, and the "
+                           "music is not made again. (Undo puts the timing back as it is now.)"),
+            QMessageBox::Yes | QMessageBox::No)
+        != QMessageBox::Yes)
+        return;
+    AlignmentReport report;
+    VoiceTimingReport voice;
+    bool toVoice = false;
+    const QString voiceFile = job.filePath(QStringLiteral("voice-timing.json"));
+    m_editor->edit(QStringLiteral("Time the words again (with the words heard)"), [&](KaraokeProject& p) {
+        p.heard = heard.mid(0, kMaxProjectHeardWords);
+        // As when the song was made: timed from what was heard, then to the
+        // singing itself where that can be trusted; only the lines not set by
+        // hand take the result, and only their times (never their words).
+        QList<LyricLine> found = p.lyrics.lines;
+        report = alignLyrics(found, heard);
+        if (report.tooLong)
+            return true;  // (what was heard is kept for later)
+        tidyTimes(found, p.lyrics.durationMs);
+        QString voiceError;
+        toVoice = QFileInfo::exists(voiceFile) && timeFromVoiceFile(found, voiceFile, p.lyrics.durationMs, &voice, &voiceError);
+        const QList<LyricLine> before = p.lyrics.lines;
+        QList<bool> taken(before.size(), false);
+        for (int l = 0; l < p.lyrics.lines.size(); ++l) {
+            LyricLine& line = p.lyrics.lines[l];
+            if (line.manual || found[l].startMs < 0 || found[l].endMs <= found[l].startMs
+                || found[l].words.size() != line.words.size() || wordsOf({found[l]}) != wordsOf({line}))
+                continue;
+            line = found[l];
+            taken[l] = true;
+        }
+        // A new timing that runs into a line's neighbour gives way (the line
+        // keeps its timing as it is now), until every line fits.
+        for (bool reverted = true; reverted;) {
+            reverted = false;
+            int previous = -1;
+            for (int l = 0; l < p.lyrics.lines.size(); ++l) {
+                if (p.lyrics.lines[l].startMs < 0)
+                    continue;
+                if (previous >= 0 && p.lyrics.lines[previous].endMs > p.lyrics.lines[l].startMs) {
+                    const int giveWay = taken[l] ? l : taken[previous] ? previous : -1;
+                    if (giveWay >= 0) {
+                        p.lyrics.lines[giveWay] = before[giveWay];
+                        taken[giveWay] = false;
+                        reverted = true;
+                        break;
+                    }
+                }
+                previous = l;
+            }
+        }
+        p.transcriptionModel = toVoice ? QStringLiteral("typed; timed to the singing")
+                                       : QStringLiteral("typed; timed by listening");
+        return true;
+    });
+    const int heardPercent = qRound(report.coverage() * 100);
+    m_hintNote = report.tooLong ? QStringLiteral("There are too many words to time by listening.")
+                 : report.coverage() < 0.5
+                     ? QStringLiteral("Only %1 % of the words could be heard, so the timing may be wrong: play the "
+                                      "song and check every line.")
+                           .arg(heardPercent)
+                     : QStringLiteral("An unfinished song: check the words and times, then save.");
+    QString summary = QStringLiteral("The words were timed again with what was heard: %1 % of the words heard")
+                          .arg(heardPercent);
+    if (toVoice)
+        summary += QStringLiteral("; %1 of %2 words heard where the singing puts them; %3 to check")
+                       .arg(voice.agreed)
+                       .arg(voice.words)
+                       .arg(voice.wordsToCheck);
+    summary += QStringLiteral(".");
+    qCInfo(lcUi).noquote() << "Song Maker:" << summary;
+    fillLines();
+    setStatus(summary);
 }
 
 void SongMakerDialog::discardWork()

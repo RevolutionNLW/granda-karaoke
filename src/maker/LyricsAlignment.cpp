@@ -115,6 +115,14 @@ QString normaliseWord(const QString& word)
     return out;
 }
 
+namespace {
+// A segment's first word this much before the segment's start is "early";
+// an engine whose words are early in more than a third of the segments, or
+// any by more than kWordFarBeforeSegmentMs, does not map its times.
+constexpr qint64 kWordBeforeSegmentMs = 1000;
+constexpr qint64 kWordFarBeforeSegmentMs = 5000;
+} // namespace
+
 QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* error)
 {
     QJsonParseError parse{};
@@ -123,6 +131,45 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
         if (error)
             *error = QStringLiteral("the transcription could not be read");
         return {};
+    }
+    // With voice detection on, whisper.cpp gives segment times in the
+    // song's time; token offsets are in the time of the speech-only audio
+    // (pauses taken out) and only the DTW times are mapped back (in the
+    // versions the engine uses). An engine that does not map them gives word
+    // times that lie before their segments throughout the song, by all the
+    // pauses taken out so far: refused rather than guessed, as such lyrics
+    // would run ahead of the singing. A mapped engine's first word may lie a
+    // little before its segment's (rounded) start now and then: kept.
+    {
+        int segments = 0;
+        int early = 0;
+        qint64 mostEarly = 0;
+        for (const QJsonValue segValue : doc.object().value(QStringLiteral("transcription")).toArray()) {
+            const QJsonObject seg = segValue.toObject();
+            const qint64 segFrom = seg.value(QStringLiteral("offsets")).toObject().value(QStringLiteral("from")).toInteger(-1);
+            for (const QJsonValue tokValue : seg.value(QStringLiteral("tokens")).toArray()) {
+                const QJsonObject tok = tokValue.toObject();
+                const QString t = tok.value(QStringLiteral("text")).toString();
+                if (t.startsWith(QLatin1String("[_")) || t.startsWith(QLatin1String("<|")))
+                    continue;
+                const qint64 dtw = tok.value(QStringLiteral("t_dtw")).toInteger(-1);
+                const qint64 first = dtw >= 0 ? dtw * 10
+                                              : tok.value(QStringLiteral("offsets")).toObject().value(QStringLiteral("from")).toInteger(0);
+                if (segFrom >= 0) {
+                    ++segments;
+                    if (first + kWordBeforeSegmentMs < segFrom)
+                        ++early;
+                    mostEarly = qMax(mostEarly, segFrom - first);
+                }
+                break;  // (the segment's first word)
+            }
+        }
+        if (segments > 0 && (mostEarly > kWordFarBeforeSegmentMs || early * 3 > segments)) {
+            if (error)
+                *error = QStringLiteral("the times of the words could not be read (the Song Maker engine needs "
+                                        "setting up again)");
+            return {};
+        }
     }
     QList<HeardWord> words;
     qint64 lastStart = 0;
@@ -150,22 +197,8 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
         }
         if (tokens.isEmpty())
             continue;
-        // With voice detection on, whisper.cpp gives segment times in the
-        // song's time; token offsets are in the time of the speech-only audio
-        // (pauses taken out) and only the DTW times are mapped back (in the
-        // versions the engine uses). DTW times lying before their segment mean
-        // an engine that does not map them: refused rather than guessed, as
-        // such lyrics would run ahead of the singing.
         const QJsonObject segOffsets = seg.value(QStringLiteral("offsets")).toObject();
-        const qint64 segFrom = segOffsets.value(QStringLiteral("from")).toInteger(-1);
         const qint64 segTo = segOffsets.value(QStringLiteral("to")).toInteger(-1);
-        const qint64 firstTime = tokens.first().dtw >= 0 ? tokens.first().dtw : tokens.first().from;
-        if (segFrom >= 0 && firstTime + 1000 < segFrom) {
-            if (error)
-                *error = QStringLiteral("the times of the words could not be read (the Song Maker engine needs "
-                                        "setting up again)");
-            return {};
-        }
         // Words: each starts at its first token's time and lasts until the
         // next word (the last one: until the segment ends).
         struct Raw {
