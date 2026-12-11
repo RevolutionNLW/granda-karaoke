@@ -437,8 +437,14 @@ void TestSongMaker::aWordSungJustBeforeItsSegmentIsKept()
     error.clear();
     QVERIFY(heardWordsFromWhisperJson(segmentsJson(shortSong, true), &error).isEmpty());
     QVERIFY(error.contains(QStringLiteral("setting up again")));
-    error.clear();  // (none a second early: most behind, all the same)
-    QVERIFY(heardWordsFromWhisperJson(segmentsJson(shortSong.mid(0, 2), true), &error).isEmpty());
+    // (Two segments under a second behind: half the song is not "most", and
+    // a mapped song may have such a word; not judged unmapped.)
+    error.clear();
+    QCOMPARE(heardWordsFromWhisperJson(segmentsJson(shortSong.mid(0, 2), true), &error).size(), 4);
+    // Three, two of them over 0.7 s behind: most of the song.
+    error.clear();
+    QVERIFY(heardWordsFromWhisperJson(segmentsJson({{20000, 23000, 400}, {24000, 27000, 900}, {28000, 31000, 950}}, true),
+                                      &error).isEmpty());
     // Early in many segments, even when mapped: not trusted.
     for (int i = 0; i < 5; ++i)
         std::get<2>(segments[i * 2]) = 1500;
