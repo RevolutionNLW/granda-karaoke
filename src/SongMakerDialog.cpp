@@ -779,13 +779,13 @@ void SongMakerDialog::startMaking()
     // The way chosen. Combined, the usual choice, is made the first way by an
     // engine without the RoFormer weights (as always); any other way it
     // cannot make is said, not swapped for another.
-    QString method = m_newMethod->currentData().toString();
-    if (method == QLatin1String("ensemble") && setup->roformerModel.isEmpty())
-        method = QStringLiteral("difference");
-    if (!setup->canMake(method)) {
+    QString way = m_newMethod->currentData().toString();
+    if (way == QLatin1String("ensemble") && setup->roformerModel.isEmpty())
+        way = QStringLiteral("difference");
+    if (!setup->canMake(way)) {
         setStatus(QStringLiteral("The Song Maker engine needs setting up again to make the music with %1 "
                                  "(packaging/maker/setup-maker-engine.sh). Choose another way, or set it up again.")
-                      .arg(musicMethodLabel(method)),
+                      .arg(musicMethodLabel(way)),
                   true);
         return;
     }
@@ -794,7 +794,7 @@ void SongMakerDialog::startMaking()
     m_suppliedWords = m_computerWrites ? QString() : m_lyricsText->toPlainText();
     m_jobFolder = QDir(workFolder()).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces));
     m_job = new MakeJob(*setup, m_musicFile, m_jobFolder, this);
-    m_job->setInstrumentalMethod(method);
+    m_job->setInstrumentalMethod(way);
     if (QDir().mkpath(m_jobFolder)) {
         QFile method(jobMethodFile(m_jobFolder));
         if (method.open(QIODevice::WriteOnly))
