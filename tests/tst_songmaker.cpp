@@ -437,8 +437,8 @@ void TestSongMaker::aWordSungJustBeforeItsSegmentIsKept()
     error.clear();
     QVERIFY(heardWordsFromWhisperJson(segmentsJson(shortSong, true), &error).isEmpty());
     QVERIFY(error.contains(QStringLiteral("setting up again")));
-    error.clear();
-    QCOMPARE(heardWordsFromWhisperJson(segmentsJson(shortSong.mid(0, 2), true), &error).size(), 4);  // (none early)
+    error.clear();  // (none a second early: most behind, all the same)
+    QVERIFY(heardWordsFromWhisperJson(segmentsJson(shortSong.mid(0, 2), true), &error).isEmpty());
     // Early in many segments, even when mapped: not trusted.
     for (int i = 0; i < 5; ++i)
         std::get<2>(segments[i * 2]) = 1500;
@@ -452,6 +452,18 @@ void TestSongMaker::aWordSungJustBeforeItsSegmentIsKept()
     error.clear();
     QCOMPARE(heardWordsFromWhisperJson(segmentsJson(fromTheStart, false, 0), &error).size(), 8);
     QVERIFY2(error.isEmpty(), qPrintable(error));
+    // ...or with a second of pauses taken out before it (one segment's
+    // numbers alone cannot tell it from an engine that does not map them).
+    error.clear();
+    QCOMPARE(heardWordsFromWhisperJson(segmentsJson(fromTheStart, false, 1000), &error).size(), 8);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    // An engine that does not map its times, a little behind throughout
+    // (and its segments' starts a little after their words): refused.
+    const QList<std::tuple<qint64, qint64, qint64>> littleBehind = {
+        {2500, 5500, 900}, {6000, 9000, 900}, {9500, 12500, 900}, {13000, 16000, 300}};
+    error.clear();
+    QVERIFY(heardWordsFromWhisperJson(segmentsJson(littleBehind, true), &error).isEmpty());
+    QVERIFY(!error.isEmpty());
     // An unmapped engine on the recorded song is refused (the fixture, in
     // unmappedTimesAreRefusedNotGuessed); so is one without DTW times.
     for (auto& segment : segments)
