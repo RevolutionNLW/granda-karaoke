@@ -634,10 +634,10 @@ QString realPath(const QString& path)
 
 bool SongMakerDialog::isInsideProgramData(const QString& folder) const
 {
-    const QString data = realPath(m_context.dataFolder);
+    const QString programData = realPath(m_context.dataFolder);
     const QString chosen = realPath(folder);
     const Qt::CaseSensitivity cs = Qt::CaseInsensitive;  // (macOS and Windows)
-    return chosen.compare(data, cs) == 0 || chosen.startsWith(data + QLatin1Char('/'), cs);
+    return chosen.compare(programData, cs) == 0 || chosen.startsWith(programData + QLatin1Char('/'), cs);
 }
 
 QString SongMakerDialog::exportFolder() const
