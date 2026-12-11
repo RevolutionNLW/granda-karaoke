@@ -246,7 +246,8 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
     const maker::ExportOutcome out =
         maker::exportSongs({maker::ExportSong{saved.mp3Path, saved.cdgPath, loaded.lyrics.title,
                                               loaded.lyrics.artist, savedModern,
-                                              QString::fromLatin1(loaded.sourceSha256.toHex()), loaded.formerNames}},
+                                              QString::fromLatin1(loaded.sourceSha256.toHex()), loaded.formerNames,
+                                              maker::songIdentity(loaded)}},
                            exportFolder)
             .value(0);
     report.check(out.status != maker::ExportOutcome::Status::Failed, QStringLiteral("Exported for Frankie's laptop"),

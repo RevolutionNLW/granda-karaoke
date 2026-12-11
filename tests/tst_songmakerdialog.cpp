@@ -785,6 +785,19 @@ void TestSongMakerDialog::songDetailsAreEditedAfterSaving()
                          &twinSaved, &error),
              qPrintable(error));
     QVERIFY(window.exportTo({twinSaved.projectPath}, drive.path()).startsWith(QStringLiteral("1 song(s) exported")));
+    // ...and one under this song's former name: never taken for this one,
+    // nor this one's old copy for it (exported beside it, numbered).
+    KaraokeProject namesake = before;
+    namesake.created = before.created.addSecs(60);
+    namesake.formerNames.clear();
+    SavedSong namesakeSaved;
+    QVERIFY2(saveNewSong(namesake, QFileInfo(newPath).dir().filePath(after.instrumentalFile), window.songsFolder(),
+                         &namesakeSaved, &error),
+             qPrintable(error));
+    m_questions.clear();
+    QVERIFY(window.exportTo({namesakeSaved.projectPath}, drive.path()).startsWith(QStringLiteral("1 song(s) exported")));
+    QCOMPARE(m_questions.size(), 0);  // (nothing to replace, nothing to take out)
+    QVERIFY(QFileInfo::exists(drive.filePath(oldBase + QStringLiteral(" (2).mp3"))));
     window.refreshSongs();
     for (int i = 0; i < window.songList()->count(); ++i)
         window.songList()->item(i)->setSelected(QFileInfo(window.songList()->item(i)->data(Qt::UserRole).toString())
@@ -798,16 +811,20 @@ void TestSongMakerDialog::songDetailsAreEditedAfterSaving()
     QVERIFY2(m_questions.size() == 2 && m_questions[0].contains(oldBase), qPrintable(m_questions.join("|")));
     QVERIFY(!m_questions[0].contains(QStringLiteral("Acoustic")));
     QVERIFY(summary.contains(QStringLiteral("still in the folder")));
-    QCOMPARE(QDir(drive.path()).entryList(QDir::Files, QDir::Name).size(), 9);
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files, QDir::Name).size(), 12);
     m_questions.clear();
     m_answer = QMessageBox::Yes;
     summary = window.exportSelectedSongs();
     QVERIFY2(summary.contains(QStringLiteral("1 old copy under another name taken out")), qPrintable(summary));
     const QString base = QStringLiteral("Kingfishr - Diamonds & Roses");
     const QString acoustic = QStringLiteral("Kingfishr - Diamonds & Roses (Acoustic)");
-    QCOMPARE(QDir(drive.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name),
-             (QStringList{acoustic + ".cdg", acoustic + ".fkslyrics", acoustic + ".mp3", base + ".cdg",
-                          base + ".fkslyrics", base + ".mp3"}));
+    const QString namesakeBase = oldBase + QStringLiteral(" (2)");
+    QStringList there = QDir(drive.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot);
+    QStringList wanted{base + ".cdg", base + ".fkslyrics", base + ".mp3", acoustic + ".cdg", acoustic + ".fkslyrics",
+                       acoustic + ".mp3", namesakeBase + ".cdg", namesakeBase + ".fkslyrics", namesakeBase + ".mp3"};
+    there.sort();
+    wanted.sort();
+    QCOMPARE(there, wanted);
     QCOMPARE(readId3Tags(drive.filePath(base + ".mp3")).artist, QStringLiteral("Kingfishr"));
     QDirIterator kept(QDir(m_data->path()).filePath(QStringLiteral("maker/replaced-exports")), {oldBase + ".mp3"},
                       QDir::Files, QDirIterator::Subdirectories);

@@ -36,7 +36,8 @@ QByteArray readAll(const QString& path)
 // without tags; `introAudio` the same for the MP3 with the opening (when
 // project.fksIntro).
 bool writeSongFiles(KaraokeProject& project, const QByteArray& music, const QByteArray& introAudio,
-                    const QString& folder, const QString& base, QString* error, const QByteArray& voice)
+                    const QString& folder, const QString& base, QString* error, const QByteArray& voice,
+                    bool automaticTiming = true)
 {
     const auto fail = [error](const QString& why) {
         if (error)
@@ -44,7 +45,8 @@ bool writeSongFiles(KaraokeProject& project, const QByteArray& music, const QByt
         return false;
     };
     const QDir dir(folder);
-    updateAutomaticTiming(project);
+    if (automaticTiming)
+        updateAutomaticTiming(project);
     const bool intro = project.fksIntro;
     if (intro && introAudio.isEmpty())
         return fail(QStringLiteral("the music with the opening is missing"));
@@ -149,11 +151,13 @@ QString transactions(const QString& songsFolder)
     return QDir(songsFolder).filePath(QStringLiteral(".fks-maker"));
 }
 
-// Beside an old version kept aside while a song is given a new name: the
-// new name (one line), written before the song is moved aside.
-QString renameJournal(const QDir& previous, const QString& name)
+// While a song is given a new name (its old version kept aside in
+// "previous"): a note, written before the song is moved aside, of its new
+// name and the SHA-256 of its new project file - so that only that very song
+// arriving under that name counts as the rename done.
+QString renameJournal(const QString& songsFolder, const QString& name)
 {
-    return previous.filePath(name + QStringLiteral(".renamed-to"));
+    return QDir(transactions(songsFolder)).filePath(QStringLiteral("renaming/") + name);
 }
 
 } // namespace
@@ -170,10 +174,28 @@ QStringList recoverSongsFolder(const QString& songsFolder)
     const QDir previous(tx.filePath(QStringLiteral("previous")));
     for (const QFileInfo& entry : previous.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         const QString name = entry.fileName();
-        // A song being given a new name says which (renameSavedSong).
-        const QString journal = renameJournal(previous, name);
-        const QString renamedTo = QString::fromUtf8(readAll(journal)).trimmed();
-        const bool arrived = songs.exists(name) || (!renamedTo.isEmpty() && songs.exists(renamedTo));
+        const QString journal = renameJournal(songsFolder, name);
+        bool arrived = songs.exists(name);
+        if (QFileInfo::exists(journal)) {
+            // Being renamed: done only if that very song is there now.
+            const QStringList note = QString::fromUtf8(readAll(journal)).split(QLatin1Char('\n'));
+            if (note.size() < 2 || note[0].isEmpty() || note[1].isEmpty()) {
+                problems << QStringLiteral("\"%1\" was being renamed and is kept aside in %2")
+                                .arg(name, QDir::toNativeSeparators(entry.absoluteFilePath()));
+                continue;
+            }
+            const QString renamedTo = note[0];
+            arrived = QString::fromLatin1(fileSha256(
+                          QDir(songs.filePath(renamedTo)).filePath(renamedTo + QStringLiteral(".fksproj")))
+                                              .toHex())
+                      == note[1].trimmed();
+            if (!arrived && songs.exists(name)) {
+                // Its old name has been taken since: it is not put over that.
+                problems << QStringLiteral("\"%1\" could not be put back (another song has its name); it is in %2")
+                                .arg(name, QDir::toNativeSeparators(entry.absoluteFilePath()));
+                continue;
+            }
+        }
         if (!arrived) {
             // The new version never arrived: the old one goes back.
             if (!QDir().rename(entry.absoluteFilePath(), songs.filePath(name))) {
@@ -183,14 +205,14 @@ QStringList recoverSongsFolder(const QString& songsFolder)
             }
         } else if (!QDir(entry.absoluteFilePath()).removeRecursively()) {
             problems << QStringLiteral("an old copy of \"%1\" could not be removed").arg(name);
-            continue;
+            continue;  // (the note stays: tried again next time)
         }
         QFile::remove(journal);
     }
-    // A note left without its song (the song went back, or was finished).
-    for (const QFileInfo& entry : previous.entryInfoList({QStringLiteral("*.renamed-to")}, QDir::Files | QDir::Hidden)) {
-        const QString name = entry.fileName().chopped(int(QStringLiteral(".renamed-to").size()));
-        if (!previous.exists(name))
+    // A note left without its song (stopped before the song was moved aside).
+    const QDir renaming(tx.filePath(QStringLiteral("renaming")));
+    for (const QFileInfo& entry : renaming.entryInfoList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot)) {
+        if (!previous.exists(entry.fileName()))
             QFile::remove(entry.absoluteFilePath());
     }
     return problems;
@@ -292,10 +314,12 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
     if (audio.isEmpty())
         return fail(QStringLiteral("the song's music file is missing"));
     // The MP3 with the opening it has now, when it was made from this music
-    // with today's length (a song saved with a shorter opening gets the new one).
+    // with today's length (a song saved with a shorter opening gets the new
+    // one) - or, renamed only, with any length (kept exactly as it is).
     QByteArray introAudio;
     if (project.fksIntro && project.introMadeFrom == QCryptographicHash::hash(audio, QCryptographicHash::Sha256)
-        && project.introMadeMs == lyrics::kFksIntroMs && project.instrumentalFile != playedMp3File(project))
+        && (renaming || project.introMadeMs == lyrics::kFksIntroMs) && project.introMadeMs > 0
+        && project.instrumentalFile != playedMp3File(project))
         introAudio = mp3Audio(readAll(song.filePath(playedMp3File(project))));
     // The voice alone goes with it, if the song has it (only ever beside it).
     QByteArray voice;
@@ -314,15 +338,23 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
     // The files are named after the folder (a song saved by an earlier
     // version may have other names: they keep them unless it is renamed).
     const QString base = renaming ? newName : info.completeBaseName();
-    if (!writeSongFiles(project, audio, introAudio, staging.path(), base, error, voice))
+    // Renamed only: every time stays exactly as it is (nothing worked out again).
+    if (!writeSongFiles(project, audio, introAudio, staging.path(), base, error, voice, !renaming))
         return false;
     const QString previous = previousFolder.filePath(name);
-    const QString journal = renameJournal(previousFolder, name);
-    QDir(previous).removeRecursively();
-    QFile::remove(journal);
+    const QString journal = renameJournal(parent.path(), name);
+    // (An old copy still aside from an earlier save goes: the song is here.
+    // One being renamed is left to the recovery.)
+    if (QFileInfo::exists(journal) || (QFileInfo::exists(previous) && !QDir(previous).removeRecursively()))
+        return fail(QStringLiteral("an earlier change of this song is not finished; close the Song Maker and "
+                                   "open it again"));
     if (renaming) {
+        const QByteArray projectSha =
+            fileSha256(QDir(staging.path()).filePath(base + QStringLiteral(".fksproj"))).toHex();
+        QDir().mkpath(QFileInfo(journal).path());
         QSaveFile note(journal);
-        if (!note.open(QIODevice::WriteOnly) || note.write(newName.toUtf8()) < 0 || !note.commit())
+        if (projectSha.isEmpty() || !note.open(QIODevice::WriteOnly)
+            || note.write(newName.toUtf8() + '\n' + projectSha + '\n') < 0 || !note.commit())
             return fail(QStringLiteral("there is no room to rename the song"));
     }
     if (!QDir().rename(song.path(), previous)) {
@@ -338,8 +370,10 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
                                           "time the Song Maker opens"));
     }
     staging.setAutoRemove(false);
-    QDir(previous).removeRecursively();
-    QFile::remove(journal);
+    // (Should the old version not go now, it goes when the Song Maker next
+    // opens: the note stays until it has.)
+    if (QDir(previous).removeRecursively())
+        QFile::remove(journal);
     if (saved) {
         const QDir now(parent.filePath(newName));
         *saved = SavedSong{now.path(), now.filePath(playedMp3File(project)), now.filePath(project.lyricsFile),

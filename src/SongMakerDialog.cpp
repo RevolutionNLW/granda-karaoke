@@ -875,7 +875,7 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
                          .arg(songName(project));
         songs.append(ExportSong{dir.filePath(played), dir.filePath(project.lyricsFile), project.lyrics.title,
                                 project.lyrics.artist, modern, QString::fromLatin1(project.sourceSha256.toHex()),
-                                project.formerNames});
+                                project.formerNames, songIdentity(project)});
         names << songName(project);
     }
 
@@ -923,15 +923,20 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
     }
     // Copies exported here before under another name (a song given another
     // title or artist since): taken out only if wanted, a copy kept first.
-    QStringList oldNames;
+    QStringList inUse;  // (where the songs are now: never old copies)
+    for (const ExportOutcome& out : outcomes) {
+        if (!out.mp3Path.isEmpty())
+            inUse << QFileInfo(out.mp3Path).completeBaseName();
+    }
+    QList<QPair<int, QString>> oldNames;
     QStringList oldList;
     for (int i = 0; i < outcomes.size(); ++i) {
         const auto status = outcomes[i].status;
         if (status != ExportOutcome::Status::Written && status != ExportOutcome::Status::Updated
             && status != ExportOutcome::Status::AlreadyThere)
             continue;
-        for (const QString& old : exportedUnderOtherNames(songs[i], folder)) {
-            oldNames << old;
+        for (const QString& old : exportedUnderOtherNames(songs[i], folder, inUse)) {
+            oldNames.append({i, old});
             oldList << QStringLiteral("  •  %1 (exported before as \"%2\")").arg(names[i], old);
         }
     }
@@ -953,15 +958,15 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
                                   .filePath(QStringLiteral("maker/replaced-exports/")
                                             + QDateTime::currentDateTime().toString(
                                                 QStringLiteral("yyyy-MM-dd HH.mm.ss.zzz")));
-            for (const QString& old : std::as_const(oldNames)) {
-                const QString problem = takeOutOldExport(folder, old, oldKeptIn);
+            for (const auto& [i, old] : std::as_const(oldNames)) {
+                const QString problem = takeOutOldExport(songs[i], folder, old, oldKeptIn);
                 if (problem.isEmpty())
                     ++takenOut;
                 else
                     notes << problem;
             }
         } else {
-            for (const QString& old : std::as_const(oldNames))
+            for (const auto& [i, old] : std::as_const(oldNames))
                 notes << QStringLiteral("An earlier copy under the old name \"%1\" is still in the folder.").arg(old);
         }
     }

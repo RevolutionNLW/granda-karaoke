@@ -15,9 +15,13 @@ namespace maker {
 
 // An ID3v2.3 tag with title (TIT2) and artist (TPE1), UTF-16 text, and
 // (when given) which recording the song was made from (TXXX "FKS Source").
-QByteArray id3v2Tag(const QString& title, const QString& artist, const QString& source = {});
+// songId (when given): which song (songIdentity), TXXX "FKS Song".
+QByteArray id3v2Tag(const QString& title, const QString& artist, const QString& source = {},
+                    const QString& songId = {});
 // The "FKS Source" an MP3's ID3v2 tag records; empty if none.
 QString id3Source(const QByteArray& file);
+// The "FKS Song" an MP3's ID3v2 tag records; empty if none.
+QString id3SongId(const QByteArray& file);
 
 // The length of MPEG audio (an MP3 without its tags) in milliseconds, from
 // its Layer III frames, which must run cleanly from the first byte to the
@@ -42,8 +46,11 @@ struct ExportSong {
     // original's SHA-256, hex), written into the MP3: an earlier export of
     // the same song is then told apart from another song with its name.
     QString source;
-    // The names it had before (KaraokeProject::formerNames).
+    // The names it had before (KaraokeProject::formerNames), and which song
+    // it is (songIdentity): written into the MP3, so that what is left under
+    // a former name is known to be this song's.
     QStringList formerNames;
+    QString songId;
 };
 
 struct ExportOutcome {
@@ -104,13 +111,15 @@ QList<int> changedSinceExported(const QList<ExportSong>& songs, const QString& f
 
 // The names (without ".mp3") under which this song was exported to `folder`
 // before it was given another title or artist: its former names (and their
-// numbered ones), where the MP3 records this song's source.
-QStringList exportedUnderOtherNames(const ExportSong& song, const QString& folder);
+// numbered ones), where the MP3 records this very song (its source and its
+// songId; an export made before songs recorded which they were is never
+// taken for it). `inUse`: names not to be offered (where it was exported now).
+QStringList exportedUnderOtherNames(const ExportSong& song, const QString& folder, const QStringList& inUse = {});
 
-// Takes such an old copy (name.mp3, .cdg, .fkslyrics) out of `folder` into
-// `keepIn`: each file copied there and checked before any is removed.
-// Returns, in plain words, what could not be done (nothing removed then,
-// unless said).
-QString takeOutOldExport(const QString& folder, const QString& name, const QString& keepIn);
+// Takes such an old copy (name.mp3, .cdg, .fkslyrics) of `song` out of
+// `folder` into `keepIn`: checked again to be this song's, each file copied
+// there and checked before any is removed, and any removed put back if the
+// rest cannot be. Returns, in plain words, what could not be done.
+QString takeOutOldExport(const ExportSong& song, const QString& folder, const QString& name, const QString& keepIn);
 
 } // namespace maker

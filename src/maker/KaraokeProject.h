@@ -96,6 +96,12 @@ inline constexpr int kMaxProjectCountIns = 500;
 inline constexpr int kMaxProjectSections = 1000;
 inline constexpr int kMaxProjectVoiceSpans = 50000;
 inline constexpr int kMaxProjectHeardWords = 50000;
+
+// Which song this is, whatever it is called (it does not change when its
+// title, artist, words or music do): from the recording it was made from and
+// when it was made. Empty for a project that does not record both. Two songs
+// made from the same recording are told apart by it.
+QString songIdentity(const KaraokeProject& project);
 inline constexpr int kMaxProjectChecked = 5000;
 
 QByteArray projectToJson(const KaraokeProject& project);

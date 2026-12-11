@@ -1,4 +1,6 @@
 #include "maker/KaraokeProject.h"
+
+#include <QCryptographicHash>
 #include "maker/MusicMethods.h"
 
 #include "lyrics/FksIntro.h"
@@ -135,6 +137,16 @@ void updateAutomaticTiming(KaraokeProject& project)
     std::stable_sort(sections.begin(), sections.end(),
                      [](const SongSection& a, const SongSection& b) { return a.startMs < b.startMs; });
     project.sections = sections;
+}
+
+QString songIdentity(const KaraokeProject& project)
+{
+    if (project.sourceSha256.isEmpty() || !project.created.isValid())
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(project.sourceSha256);
+    hash.addData(project.created.toUTC().toString(Qt::ISODate).toUtf8());
+    return QString::fromLatin1(hash.result().toHex().left(32));
 }
 
 QByteArray projectToJson(const KaraokeProject& project)
