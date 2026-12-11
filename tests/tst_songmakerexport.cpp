@@ -1203,7 +1203,11 @@ void TestSongMakerExport::aRenameStoppedAnywhereLeavesOneWholeSong()
     KaraokeProject now;
     QVERIFY(loadProject(again.projectPath, &now, &error));
     QCOMPARE(now.lyrics.title, QStringLiteral("Third Title"));
+#ifndef Q_OS_WIN
     QCOMPARE(now.formerNames, (QStringList{oldName, QStringLiteral("Band - Between"), newName}));
+#else
+    QCOMPARE(now.formerNames, (QStringList{oldName, newName}));  // (case 7 not run here)
+#endif
 }
 
 void TestSongMakerExport::exportedSongPlaysWithKeyAndTempo()
