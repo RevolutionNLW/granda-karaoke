@@ -152,6 +152,30 @@ QString transactions(const QString& songsFolder)
     return QDir(songsFolder).filePath(QStringLiteral(".fks-maker"));
 }
 
+// Marks a rename's note done (see below); false if it could not be.
+bool markRenameDone(const QString& journal)
+{
+    const QByteArray note = readAll(journal);
+    if (note.isEmpty())
+        return false;
+    if (note.endsWith("done\n"))
+        return true;
+    QSaveFile file(journal);
+    return file.open(QIODevice::WriteOnly) && file.write(note + "done\n") == note.size() + 5 && file.commit();
+}
+
+// Whether a rename that is not known to be done is waiting for the recovery:
+// until then no song is changed (it could make that rename look undone).
+bool renameUnresolved(const QString& songsFolder)
+{
+    const QDir renaming(QDir(transactions(songsFolder)).filePath(QStringLiteral("renaming")));
+    for (const QFileInfo& entry : renaming.entryInfoList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot)) {
+        if (!readAll(entry.absoluteFilePath()).endsWith("done\n"))
+            return true;
+    }
+    return false;
+}
+
 // While a song is given a new name (its old version kept aside in
 // "previous"): a note, written before the song is moved aside, of its new
 // name and the SHA-256 of its new project file - so that only that very song
@@ -191,6 +215,12 @@ QStringList recoverSongsFolder(const QString& songsFolder)
                           QDir(songs.filePath(renamedTo)).filePath(renamedTo + QStringLiteral(".fksproj")))
                                               .toHex())
                       == note[1].trimmed();
+            // Done (the very song is there): marked so before anything else.
+            if (arrived && !done && !markRenameDone(journal)) {
+                problems << QStringLiteral("\"%1\" was renamed; its old version is kept aside in %2")
+                                .arg(name, QDir::toNativeSeparators(entry.absoluteFilePath()));
+                continue;
+            }
             if (!arrived && songs.exists(name)) {
                 // Its old name has been taken since: it is not put over that.
                 problems << QStringLiteral("\"%1\" could not be put back (another song has its name); it is in %2")
@@ -348,6 +378,9 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
         return false;
     const QString previous = previousFolder.filePath(name);
     const QString journal = renameJournal(parent.path(), name);
+    if (renameUnresolved(parent.path()))
+        return fail(QStringLiteral("an earlier change of a song is not finished; close the Song Maker and open it "
+                                   "again"));
     // (An old copy still aside from an earlier save goes: the song is here.
     // One being renamed is left to the recovery.)
     if (QFileInfo::exists(journal) || (QFileInfo::exists(previous) && !QDir(previous).removeRecursively()))
@@ -378,11 +411,17 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
     // Done: marked in the note before the old version goes (should that not
     // go now, it goes when the Song Maker next opens; a rename marked done is
     // never undone, whatever happens to the song after).
-    if (renaming) {
-        QSaveFile note(journal);
-        if (note.open(QIODevice::WriteOnly))
-            note.write(readAll(journal) + "done\n");
-        note.commit();
+    if (renaming && !markRenameDone(journal)) {
+        // (Done all the same; the recovery marks it when the Song Maker next
+        // opens, and no song is changed until then.)
+        if (error)
+            *error = QStringLiteral("the song was renamed; close the Song Maker and open it again to finish");
+        if (saved) {
+            const QDir now(parent.filePath(newName));
+            *saved = SavedSong{now.path(), now.filePath(playedMp3File(project)), now.filePath(project.lyricsFile),
+                               now.filePath(base + QStringLiteral(".fksproj")), {}};
+        }
+        return true;
     }
     if (QDir(previous).removeRecursively())
         QFile::remove(journal);

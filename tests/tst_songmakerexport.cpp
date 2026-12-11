@@ -1166,10 +1166,34 @@ void TestSongMakerExport::aRenameStoppedAnywhereLeavesOneWholeSong()
     QCOMPARE(savedSongProjects(songs), QStringList{renamed.projectPath});
     QCOMPARE(leftOver(), QStringList());
 #endif
-    // 7. Done (marked), the old version still held, and the song renamed
+    QByteArray backSha = renamedSha;
+#ifndef Q_OS_WIN
+    // 7. Done but not yet marked so, the old version held: the recovery
+    //    marks it done; meanwhile (not marked) no song is changed.
+    QVERIFY(putAside(original));
+    QVERIFY(writeJournal(renamedSha));
+    QVERIFY(!renameSavedSong(renamed.projectPath, QStringLiteral("Too Soon"), QStringLiteral("Band"), nullptr, &error));
+    QVERIFY2(error.contains(QStringLiteral("not finished")), qPrintable(error));
+    QCOMPARE(savedSongProjects(songs), QStringList{renamed.projectPath});
+    QVERIFY(QFile::setPermissions(dir.filePath(previous), QFile::ReadOwner | QFile::ExeOwner));
+    QCOMPARE(recoverSongsFolder(songs).size(), 1);
+    QVERIFY(QFile::setPermissions(dir.filePath(previous), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    QVERIFY(readAll(dir.filePath(journal)).endsWith("done\n"));
+    SavedSong between;
+    QVERIFY2(renameSavedSong(renamed.projectPath, QStringLiteral("Between"), QStringLiteral("Band"), &between, &error),
+             qPrintable(error));
+    QVERIFY(recoverSongsFolder(songs).isEmpty());
+    QCOMPARE(savedSongProjects(songs), QStringList{between.projectPath});
+    QCOMPARE(leftOver(), QStringList());
+    QVERIFY2(renameSavedSong(between.projectPath, QStringLiteral("New Title"), QStringLiteral("Band"), &renamed, &error),
+             qPrintable(error));
+    backSha = fileSha256(renamed.projectPath).toHex();
+#endif
+
+    // 8. Done (marked), the old version still held, and the song renamed
     //    again meanwhile: the first rename is never undone.
     QVERIFY(putAside(original));
-    QVERIFY(writeJournal(renamedSha + "\ndone"));
+    QVERIFY(writeJournal(backSha + "\ndone"));
     SavedSong again;
     QVERIFY2(renameSavedSong(renamed.projectPath, QStringLiteral("Third Title"), QStringLiteral("Band"), &again, &error),
              qPrintable(error));
@@ -1179,7 +1203,7 @@ void TestSongMakerExport::aRenameStoppedAnywhereLeavesOneWholeSong()
     KaraokeProject now;
     QVERIFY(loadProject(again.projectPath, &now, &error));
     QCOMPARE(now.lyrics.title, QStringLiteral("Third Title"));
-    QCOMPARE(now.formerNames, (QStringList{oldName, newName}));
+    QCOMPARE(now.formerNames, (QStringList{oldName, QStringLiteral("Band - Between"), newName}));
 }
 
 void TestSongMakerExport::exportedSongPlaysWithKeyAndTempo()
