@@ -65,6 +65,10 @@ struct KaraokeProject {
     // Things to check that the user said are right (ReviewFlag::key), so
     // they are not shown again.
     QStringList checked;
+    // The names the song had before Edit Song Details ("Artist - Title", as
+    // file names): an export under one of them is this song's, left from
+    // before (and taken out when wanted). Oldest first.
+    QStringList formerNames;
     QDateTime created;
     QDateTime modified;
 };

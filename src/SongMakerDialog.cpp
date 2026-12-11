@@ -1,4 +1,6 @@
 #include "SongMakerDialog.h"
+#include <QFormLayout>
+#include <QDialogButtonBox>
 #include <QEventLoop>
 #include "maker/IntroAudio.h"
 #include <QSignalBlocker>
@@ -319,12 +321,15 @@ QWidget* SongMakerDialog::buildSongsPage()
     m_newSong = button(QStringLiteral("Make a New Song…"), page);
     m_play = button(QStringLiteral("Play"), page);
     m_edit = button(QStringLiteral("Change Words and Timing"), page);
+    m_details = button(QStringLiteral("Edit Song Details…"), page);
+    m_details->setToolTip(QStringLiteral("Change the song's title or artist"));
     m_export = button(QStringLiteral("Export for Frankie's Laptop"), page);
     m_delete = button(QStringLiteral("Delete…"), page);
     row->addWidget(m_newSong);
     row->addStretch();
     row->addWidget(m_play);
     row->addWidget(m_edit);
+    row->addWidget(m_details);
     row->addWidget(m_export);
     row->addWidget(m_delete);
     layout->addLayout(row);
@@ -361,6 +366,7 @@ QWidget* SongMakerDialog::buildSongsPage()
     });
     connect(m_play, &QPushButton::clicked, this, &SongMakerDialog::playSelected);
     connect(m_edit, &QPushButton::clicked, this, &SongMakerDialog::editSelected);
+    connect(m_details, &QPushButton::clicked, this, &SongMakerDialog::editSelectedDetails);
     connect(m_export, &QPushButton::clicked, this, &SongMakerDialog::exportSelected);
     connect(m_changeExportFolder, &QPushButton::clicked, this, &SongMakerDialog::changeExportFolder);
     connect(m_showExportFolder, &QPushButton::clicked, this, &SongMakerDialog::showExportFolder);
@@ -371,6 +377,7 @@ QWidget* SongMakerDialog::buildSongsPage()
         m_play->setEnabled(n == 1 && !unfinished);
         m_edit->setEnabled(n == 1);
         m_edit->setText(n == 1 && unfinished ? QStringLiteral("Finish This Song") : QStringLiteral("Change Words and Timing"));
+        m_details->setEnabled(n == 1 && !unfinished);
         m_export->setEnabled(n >= 1 && !unfinished);
         m_delete->setEnabled(n >= 1);
     });
@@ -409,6 +416,7 @@ void SongMakerDialog::refreshSongs()
         m_songs->addItem(item);
     m_play->setEnabled(false);
     m_edit->setEnabled(false);
+    m_details->setEnabled(false);
     m_export->setEnabled(false);
     m_delete->setEnabled(false);
     QString why;
@@ -511,6 +519,116 @@ void SongMakerDialog::editSelected()
     const QStringList paths = selectedProjects();
     if (paths.size() == 1)
         editSong(paths.first());
+}
+
+void SongMakerDialog::editSelectedDetails()
+{
+    const QStringList paths = selectedProjects();
+    if (paths.size() != 1 || anyUnfinishedSelected())
+        return;
+    KaraokeProject project;
+    QString error;
+    if (!loadProject(paths.first(), &project, &error)) {
+        setStatus(error, true);
+        return;
+    }
+    QString title = project.lyrics.title;
+    QString artist = project.lyrics.artist;
+    if (!askDetails(&title, &artist))
+        return;
+    editSongDetails(paths.first(), title, artist);
+}
+
+bool SongMakerDialog::askDetails(QString* title, QString* artist)
+{
+    if (m_context.askDetails)
+        return m_context.askDetails(title, artist);
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Edit Song Details"));
+    auto* form = new QFormLayout(&dialog);
+    auto* titleEdit = new QLineEdit(*title, &dialog);
+    titleEdit->setObjectName(QStringLiteral("songTitle"));
+    auto* artistEdit = new QLineEdit(*artist, &dialog);
+    artistEdit->setObjectName(QStringLiteral("songArtist"));
+    titleEdit->setMinimumWidth(320);
+    form->addRow(QStringLiteral("Title:"), titleEdit);
+    form->addRow(QStringLiteral("Artist:"), artistEdit);
+    auto* hint = label(QStringLiteral("The song's files are renamed to match. The words, timing and music stay "
+                                      "exactly as they are."),
+                       &dialog, QStringLiteral("settingsHint"));
+    hint->setWordWrap(true);
+    form->addRow(hint);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    const auto updateSave = [&] {
+        buttons->button(QDialogButtonBox::Save)->setEnabled(!titleEdit->text().trimmed().isEmpty());
+    };
+    connect(titleEdit, &QLineEdit::textChanged, &dialog, updateSave);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    updateSave();
+    if (dialog.exec() != QDialog::Accepted)
+        return false;
+    *title = titleEdit->text();
+    *artist = artistEdit->text();
+    return true;
+}
+
+bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString& title, const QString& artist)
+{
+    KaraokeProject project;
+    QString error;
+    if (!loadProject(projectPath, &project, &error)) {
+        setStatus(error, true);
+        return false;
+    }
+    const QString before = songName(project);
+    // Open in the editor, or with changes not saved: those go first.
+    if ((!m_projectPath.isEmpty() && QFileInfo(m_projectPath) == QFileInfo(projectPath))
+        || QFileInfo::exists(autosavePath(projectPath))) {
+        setStatus(QStringLiteral("\"%1\" has changes that are not saved yet. Open it (Change Words and Timing), save "
+                                 "or leave them, then edit its details.")
+                      .arg(before),
+                  true);
+        return false;
+    }
+    if (title.simplified() == project.lyrics.title && artist.simplified() == project.lyrics.artist
+        && songFileBase(project.lyrics.artist, project.lyrics.title) == QFileInfo(projectPath).dir().dirName()) {
+        setStatus(QStringLiteral("Nothing was changed."));
+        return true;
+    }
+    // The main window lets go of the song's MP3 (it is moved).
+    const QDir song = QFileInfo(projectPath).dir();
+    if (m_context.releasePreview)
+        m_context.releasePreview(song.filePath(playedMp3File(project)));
+    setStatus(QStringLiteral("Changing the song's details…"));
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    SavedSong saved;
+    const bool done = renameSavedSong(projectPath, title, artist, &saved, &error);
+    QApplication::restoreOverrideCursor();
+    if (!done) {
+        qCWarning(lcUi).noquote() << "Song Maker: details of" << projectPath << "not changed:" << error;
+        setStatus(QStringLiteral("The details of \"%1\" could not be changed: %2.").arg(before, error), true);
+        return false;
+    }
+    KaraokeProject now;
+    loadProject(saved.projectPath, &now, nullptr);
+    qCInfo(lcUi).noquote() << "Song Maker: details changed:" << projectPath << "->" << saved.projectPath;
+    refreshSongs();
+    for (int i = 0; i < m_songs->count(); ++i) {
+        if (QFileInfo(m_songs->item(i)->data(Qt::UserRole).toString()) == QFileInfo(saved.projectPath)) {
+            m_songs->setCurrentRow(i);
+            break;
+        }
+    }
+    QString status = QStringLiteral("\"%1\" is now \"%2\".").arg(before, songName(now));
+    if (!saved.note.isEmpty())
+        status += QStringLiteral(" (It was %1.)").arg(saved.note);
+    if (project.fksIntro && project.introMadeMs != lyrics::kFksIntroMs)
+        status += QStringLiteral(" It now has the 5-second FKS opening.");
+    status += QStringLiteral(" If it was exported before, export it again to update Frankie's laptop.");
+    setStatus(status);
+    return true;
 }
 
 bool SongMakerDialog::editSong(const QString& projectPath)
@@ -756,7 +874,8 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
             notes << QStringLiteral("%1: exported without the FKS opening (it is turned off for this song).")
                          .arg(songName(project));
         songs.append(ExportSong{dir.filePath(played), dir.filePath(project.lyricsFile), project.lyrics.title,
-                                project.lyrics.artist, modern, QString::fromLatin1(project.sourceSha256.toHex())});
+                                project.lyrics.artist, modern, QString::fromLatin1(project.sourceSha256.toHex()),
+                                project.formerNames});
         names << songName(project);
     }
 
@@ -802,6 +921,50 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
             && !out.detail.isEmpty())
             notes << QStringLiteral("%1: %2").arg(names[i], out.detail);
     }
+    // Copies exported here before under another name (a song given another
+    // title or artist since): taken out only if wanted, a copy kept first.
+    QStringList oldNames;
+    QStringList oldList;
+    for (int i = 0; i < outcomes.size(); ++i) {
+        const auto status = outcomes[i].status;
+        if (status != ExportOutcome::Status::Written && status != ExportOutcome::Status::Updated
+            && status != ExportOutcome::Status::AlreadyThere)
+            continue;
+        for (const QString& old : exportedUnderOtherNames(songs[i], folder)) {
+            oldNames << old;
+            oldList << QStringLiteral("  •  %1 (exported before as \"%2\")").arg(names[i], old);
+        }
+    }
+    int takenOut = 0;
+    QString oldKeptIn;
+    if (!oldNames.isEmpty()) {
+        const QMessageBox::StandardButton answer = ask(
+            QStringLiteral("%1 exported to this folder before under another name:\n\n%2\n\n"
+                           "Take the old copies out of the folder, so that each song is there once? They are kept "
+                           "first, in case they are wanted again.\n\n"
+                           "No: they are left as they are.")
+                .arg(oldNames.size() == 1 ? QStringLiteral("This song was") : QStringLiteral("These songs were"),
+                     oldList.join(QLatin1Char('\n'))),
+            QMessageBox::Yes | QMessageBox::No);
+        if (answer == QMessageBox::Yes) {
+            oldKeptIn = !options.keepEarlierIn.isEmpty()
+                            ? options.keepEarlierIn
+                            : QDir(m_context.dataFolder)
+                                  .filePath(QStringLiteral("maker/replaced-exports/")
+                                            + QDateTime::currentDateTime().toString(
+                                                QStringLiteral("yyyy-MM-dd HH.mm.ss.zzz")));
+            for (const QString& old : std::as_const(oldNames)) {
+                const QString problem = takeOutOldExport(folder, old, oldKeptIn);
+                if (problem.isEmpty())
+                    ++takenOut;
+                else
+                    notes << problem;
+            }
+        } else {
+            for (const QString& old : std::as_const(oldNames))
+                notes << QStringLiteral("An earlier copy under the old name \"%1\" is still in the folder.").arg(old);
+        }
+    }
     QString summary = QStringLiteral("%1 song(s) exported to %2.")
                           .arg(written + updated)
                           .arg(QDir::toNativeSeparators(folder));
@@ -813,6 +976,11 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
         summary += QStringLiteral(" %1 were already there and were left as they are.").arg(already);
     if (notReplaced)
         summary += QStringLiteral(" %1 exported before and changed since were left as they are.").arg(notReplaced);
+    if (takenOut)
+        summary += QStringLiteral(" %1 old cop%2 under another name taken out of the folder (kept in %3).")
+                       .arg(takenOut)
+                       .arg(takenOut == 1 ? QStringLiteral("y") : QStringLiteral("ies"))
+                       .arg(QDir::toNativeSeparators(oldKeptIn));
     if (written + updated)
         summary += QStringLiteral(" Every file was checked after copying.");
     if (!problems.isEmpty())

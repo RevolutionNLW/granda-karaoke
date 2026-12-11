@@ -68,6 +68,9 @@ public:
         // the ticked changes (tests tick and answer without a window);
         // default: the dialog, shown until it is closed.
         std::function<bool(RefineTimingDialog& dialog)> reviewRefinement;
+        // Edit Song Details: asks for the title and artist (given: the song's
+        // now); true to use them. Default: a small window with both.
+        std::function<bool(QString* title, QString* artist)> askDetails;
     };
 
     explicit SongMakerDialog(Context context, QWidget* parent = nullptr);
@@ -150,6 +153,12 @@ public:
     QString exportSelectedSongs();
     QLabel* exportFolderLabel() const { return m_exportFolderLabel; }
     QPushButton* exportButton() const { return m_export; }
+    QPushButton* detailsButton() const { return m_details; }
+    QPushButton* playButton() const { return m_play; }
+    // Edit Song Details: gives a saved song another title and artist (its
+    // folder, files, tags and lyrics follow; nothing is made again). Shows
+    // and returns whether it was done.
+    bool editSongDetails(const QString& projectPath, const QString& title, const QString& artist);
     void refreshSongs();
     // Before the program closes: true if the window may go (a song being
     // made is stopped after asking; unsaved changes are saved or dropped as
@@ -178,6 +187,8 @@ private:
     void exportSelected();
     void playSelected();
     void editSelected();
+    void editSelectedDetails();
+    bool askDetails(QString* title, QString* artist);
     void discardWork();
     void setStatus(const QString& text, bool problem = false);
     QStringList selectedProjects() const;
@@ -221,6 +232,7 @@ private:
     QPushButton* m_newSong = nullptr;
     QPushButton* m_play = nullptr;
     QPushButton* m_edit = nullptr;
+    QPushButton* m_details = nullptr;
     QPushButton* m_export = nullptr;
     QLabel* m_exportFolderLabel = nullptr;
     QPushButton* m_changeExportFolder = nullptr;

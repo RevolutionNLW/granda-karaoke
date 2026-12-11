@@ -28,6 +28,7 @@
 #include "ui/Theme.h"
 
 #include <QApplication>
+#include "library/Id3Reader.h"
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -161,6 +162,7 @@ private slots:
     void aSavedSongCanBeChanged();
     void severalSongsAreExported();
     void exportsGoToOneRememberedFolder();
+    void songDetailsAreEditedAfterSaving();
     void cancellingKeepsNothing();
     void aProblemIsExplained();
     void closingWhileMakingAsksThenStops();
@@ -702,6 +704,123 @@ void TestSongMakerDialog::severalSongsAreExported()
     // Three matching files per song: MP3, CD+G and the modern lyrics.
     QCOMPARE(QDir(drive.path()).entryList(QDir::Files).size(), 6);
     QVERIFY(QFile::exists(drive.filePath(QStringLiteral("Test Band - First.fkslyrics"))));
+}
+
+void TestSongMakerDialog::songDetailsAreEditedAfterSaving()
+{
+    makeSong(QStringLiteral("Diamonds & Roses (Radio Edit) (Clean) 8B 122"), QStringLiteral("a little\ntune"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    CLICK_SAVE(m_dialog);
+    QVERIFY2(m_dialog->page() == SongMakerDialog::Page::Songs, qPrintable(m_dialog->statusLabel()->text()));
+    const QString oldPath = m_dialog->songList()->item(0)->data(Qt::UserRole).toString();
+    KaraokeProject before;
+    QVERIFY(loadProject(oldPath, &before, nullptr));
+    const QString oldBase = QFileInfo(oldPath).completeBaseName();
+    QCOMPARE(oldBase, QStringLiteral("Test Band - Diamonds & Roses (Radio Edit) (Clean) 8B 122"));
+    // Exported under its old name.
+    QTemporaryDir drive;
+    QVERIFY(m_dialog->setExportFolder(drive.path()));
+    m_dialog->songList()->item(0)->setSelected(true);
+    QVERIFY(m_dialog->exportSelectedSongs().startsWith(QStringLiteral("1 song(s) exported")));
+
+    // The button: one saved song selected (not several, not unfinished).
+    m_dialog->songList()->clearSelection();
+    QVERIFY(!m_dialog->detailsButton()->isEnabled());
+    m_dialog->songList()->item(0)->setSelected(true);
+    QVERIFY(m_dialog->detailsButton()->isEnabled());
+    SongMakerDialog::Context context = m_context;
+    QStringList offered;
+    context.askDetails = [&](QString* title, QString* artist) {
+        offered << *title << *artist;
+        *title = QStringLiteral("Diamonds & Roses");
+        *artist = QStringLiteral("Kingfishr");
+        return true;
+    };
+    SongMakerDialog window(context);
+    window.show();
+    window.songList()->item(0)->setSelected(true);
+    m_released.clear();
+    QTest::mouseClick(window.detailsButton(), Qt::LeftButton);
+    QCOMPARE(offered, (QStringList{before.lyrics.title, before.lyrics.artist}));
+    QVERIFY2(window.statusLabel()->text().contains(QStringLiteral("is now \"Kingfishr – Diamonds & Roses\"")),
+             qPrintable(window.statusLabel()->text()));
+    QCOMPARE(m_released.size(), 1);  // the main window let go of it first
+    QCOMPARE(window.songList()->count(), 1);
+    QCOMPARE(window.songList()->item(0)->text(), QStringLiteral("Kingfishr – Diamonds & Roses"));
+    QVERIFY(window.songList()->item(0)->isSelected());
+    const QString newPath = window.songList()->item(0)->data(Qt::UserRole).toString();
+    QCOMPARE(QFileInfo(newPath).fileName(), QStringLiteral("Kingfishr - Diamonds & Roses.fksproj"));
+    QVERIFY(!QFileInfo::exists(oldPath));
+    // Saved as it was (only the names): reopened, the same words and times,
+    // the same way of making the music, the same opening.
+    KaraokeProject after;
+    QVERIFY(loadProject(newPath, &after, nullptr));
+    QCOMPARE(timesOf(after.lyrics.lines), timesOf(before.lyrics.lines));
+    QCOMPARE(wordsOf(after.lyrics.lines), wordsOf(before.lyrics.lines));
+    QCOMPARE(after.instrumentalMethod, before.instrumentalMethod);
+    QCOMPARE(after.introMadeFrom, before.introMadeFrom);
+    QCOMPARE(after.countIns.size(), before.countIns.size());
+    QCOMPARE(after.sourceSha256, before.sourceSha256);
+    QVERIFY(window.editSong(newPath));
+    QCOMPARE(timesOf(window.project().lyrics.lines), timesOf(before.lyrics.lines));
+    QTest::mouseClick(window.backButton(), Qt::LeftButton);
+    QCOMPARE(window.page(), SongMakerDialog::Page::Songs);
+    // Played: the new MP3 with its CD+G.
+    m_previews.clear();
+    window.songList()->item(0)->setSelected(true);
+    QTest::mouseClick(window.playButton(), Qt::LeftButton);
+    QCOMPARE(m_previews.size(), 1);
+    QCOMPARE(QFileInfo(m_previews.first()).fileName(), QStringLiteral("Kingfishr - Diamonds & Roses.mp3"));
+    QVERIFY(resolveSongPair(m_previews.first()).pair.isValid());
+
+    QCOMPARE(after.formerNames, QStringList{oldBase});
+    // Another song made from the same recording, exported under another
+    // name: never taken for this one.
+    KaraokeProject twin = after;
+    twin.lyrics.title = QStringLiteral("Diamonds & Roses (Acoustic)");
+    twin.formerNames.clear();
+    SavedSong twinSaved;
+    QString error;
+    QVERIFY2(saveNewSong(twin, QFileInfo(newPath).dir().filePath(after.instrumentalFile), window.songsFolder(),
+                         &twinSaved, &error),
+             qPrintable(error));
+    QVERIFY(window.exportTo({twinSaved.projectPath}, drive.path()).startsWith(QStringLiteral("1 song(s) exported")));
+    window.refreshSongs();
+    for (int i = 0; i < window.songList()->count(); ++i)
+        window.songList()->item(i)->setSelected(QFileInfo(window.songList()->item(i)->data(Qt::UserRole).toString())
+                                                 == QFileInfo(newPath));
+
+    // Exported again: under the new name; the copy under the old name is
+    // taken out when asked (kept first), and asked about only once.
+    m_questions.clear();
+    m_answer = QMessageBox::No;
+    QString summary = window.exportSelectedSongs();
+    QVERIFY2(m_questions.size() == 2 && m_questions[0].contains(oldBase), qPrintable(m_questions.join("|")));
+    QVERIFY(!m_questions[0].contains(QStringLiteral("Acoustic")));
+    QVERIFY(summary.contains(QStringLiteral("still in the folder")));
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files, QDir::Name).size(), 9);
+    m_questions.clear();
+    m_answer = QMessageBox::Yes;
+    summary = window.exportSelectedSongs();
+    QVERIFY2(summary.contains(QStringLiteral("1 old copy under another name taken out")), qPrintable(summary));
+    const QString base = QStringLiteral("Kingfishr - Diamonds & Roses");
+    const QString acoustic = QStringLiteral("Kingfishr - Diamonds & Roses (Acoustic)");
+    QCOMPARE(QDir(drive.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name),
+             (QStringList{acoustic + ".cdg", acoustic + ".fkslyrics", acoustic + ".mp3", base + ".cdg",
+                          base + ".fkslyrics", base + ".mp3"}));
+    QCOMPARE(readId3Tags(drive.filePath(base + ".mp3")).artist, QStringLiteral("Kingfishr"));
+    QDirIterator kept(QDir(m_data->path()).filePath(QStringLiteral("maker/replaced-exports")), {oldBase + ".mp3"},
+                      QDir::Files, QDirIterator::Subdirectories);
+    QVERIFY(kept.hasNext());
+    m_questions.clear();
+    QVERIFY(window.exportSelectedSongs().contains(QStringLiteral("already there")));
+    QCOMPARE(m_questions.size(), 1);  // (only the summary)
+
+    // A song open in the editor: refused, nothing changed.
+    QVERIFY(window.editSong(newPath));
+    QVERIFY(!window.editSongDetails(newPath, QStringLiteral("Other"), QStringLiteral("Kingfishr")));
+    QVERIFY(window.statusLabel()->text().contains(QStringLiteral("not saved")));
+    QVERIFY(QFileInfo::exists(newPath));
 }
 
 void TestSongMakerDialog::exportsGoToOneRememberedFolder()

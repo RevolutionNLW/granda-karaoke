@@ -64,6 +64,18 @@ bool saveNewSong(KaraokeProject project, const QString& instrumentalMp3, const Q
 bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString* error,
                      const QString& newInstrumentalMp3 = {}, const IntroMp3& intro = {});
 
+// Edit Song Details: gives a saved song another title and artist without
+// making anything again. The song folder and its files take the new name
+// ("Artist - Title"; a name another song has gets a number, as when saving),
+// the MP3's tags, the CD+G and the modern lyrics are written again with it,
+// and everything else is kept (the words and their times, count-ins, the
+// music and how it was made, the voice, the opening - made now only if the
+// song never had it). Built beside the song and swapped in as one: after any
+// interruption the song is there under its old name or its new one, never
+// both and never half (recoverSongsFolder). saved: where it is now.
+bool renameSavedSong(const QString& projectPath, const QString& title, const QString& artist, SavedSong* saved,
+                     QString* error, const IntroMp3& intro = {});
+
 // Whether saving this project with this music (a saved song: projectPath)
 // would have to make the MP3 with the opening (and so could be given one made
 // beforehand).

@@ -453,6 +453,56 @@ QList<int> changedSinceExported(const QList<ExportSong>& songs, const QString& f
     return changed;
 }
 
+QStringList exportedUnderOtherNames(const ExportSong& song, const QString& folder)
+{
+    QStringList names;
+    if (song.source.isEmpty() || song.formerNames.isEmpty())
+        return names;
+    const QString base = songFileBase(song.artist, song.title);
+    const QDir dir(folder);
+    for (const QString& former : song.formerNames) {
+        if (former.compare(base, Qt::CaseInsensitive) == 0)
+            continue;  // (its name again)
+        for (const int n : numbersThere(dir, former)) {
+            const QString name = numbered(former, n);
+            const QString mp3Path = dir.filePath(name + QStringLiteral(".mp3"));
+            QFile mp3(mp3Path);
+            if (!names.contains(name, Qt::CaseInsensitive) && mp3.open(QIODevice::ReadOnly)
+                && id3Source(mp3.read(64 * 1024)) == song.source)
+                names << name;
+        }
+    }
+    return names;
+}
+
+QString takeOutOldExport(const QString& folder, const QString& name, const QString& keepIn)
+{
+    const QDir dir(folder);
+    QStringList files;
+    for (const QString& ext : {QStringLiteral(".mp3"), QStringLiteral(".cdg"), QStringLiteral(".fkslyrics")}) {
+        if (QFileInfo::exists(dir.filePath(name + ext)))
+            files << name + ext;
+    }
+    if (files.isEmpty())
+        return {};
+    if (!QDir().mkpath(keepIn))
+        return QStringLiteral("\"%1\" was left in the folder: there is no room to keep a copy").arg(name);
+    const QDir kept(keepIn);
+    for (const QString& file : files) {
+        const QByteArray bytes = readAll(dir.filePath(file));
+        if (QFileInfo::exists(kept.filePath(file)) || !QFile::copy(dir.filePath(file), kept.filePath(file))
+            || bytes.isEmpty() || !sameContent(kept.filePath(file), bytes))
+            return QStringLiteral("\"%1\" was left in the folder: a copy could not be kept").arg(name);
+    }
+    // The MP3 first: what is left of a song without its MP3 is never played.
+    for (const QString& file : files) {
+        if (!QFile::remove(dir.filePath(file)))
+            return QStringLiteral("\"%1\" could only be partly taken out of the folder (a copy of all of it is in %2)")
+                .arg(name, QDir::toNativeSeparators(keepIn));
+    }
+    return {};
+}
+
 QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& folder, const ExportOptions& options)
 {
     QList<ExportOutcome> outcomes;

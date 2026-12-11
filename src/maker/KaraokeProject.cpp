@@ -182,7 +182,7 @@ QByteArray projectToJson(const KaraokeProject& project)
     QJsonArray heard;
     for (const HeardWord& h : project.heard)
         heard.append(QJsonArray{h.text, h.startMs, h.endMs, h.probability >= 0 ? std::round(h.probability * 100) / 100 : -1.0});
-    const QJsonObject root{
+    QJsonObject root{
         {QStringLiteral("product"), QLatin1String(kProduct)},
         {QStringLiteral("format"), KaraokeProject::kFormat},
         {QStringLiteral("title"), project.lyrics.title},
@@ -212,6 +212,8 @@ QByteArray projectToJson(const KaraokeProject& project)
         {QStringLiteral("heard"), heard},
         {QStringLiteral("checked"), QJsonArray::fromStringList(project.checked)},
     };
+    if (!project.formerNames.isEmpty())
+        root.insert(QStringLiteral("formerNames"), QJsonArray::fromStringList(project.formerNames));
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -353,6 +355,11 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
         const QString key = v.toString();
         if (!key.isEmpty() && key.size() <= 200)
             p.checked.append(key);
+    }
+    for (const QJsonValue v : root.value(QStringLiteral("formerNames")).toArray()) {
+        const QString name = v.toString();
+        if (!name.isEmpty() && name.size() <= 300 && p.formerNames.size() < 50)
+            p.formerNames.append(name);
     }
     *project = p;
     return true;

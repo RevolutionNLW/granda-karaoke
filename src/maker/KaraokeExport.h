@@ -42,6 +42,8 @@ struct ExportSong {
     // original's SHA-256, hex), written into the MP3: an earlier export of
     // the same song is then told apart from another song with its name.
     QString source;
+    // The names it had before (KaraokeProject::formerNames).
+    QStringList formerNames;
 };
 
 struct ExportOutcome {
@@ -99,5 +101,16 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
 // The songs (indexes into `songs`) that exportSongs() would find exported
 // before with different files: those it replaces only when asked to.
 QList<int> changedSinceExported(const QList<ExportSong>& songs, const QString& folder);
+
+// The names (without ".mp3") under which this song was exported to `folder`
+// before it was given another title or artist: its former names (and their
+// numbered ones), where the MP3 records this song's source.
+QStringList exportedUnderOtherNames(const ExportSong& song, const QString& folder);
+
+// Takes such an old copy (name.mp3, .cdg, .fkslyrics) out of `folder` into
+// `keepIn`: each file copied there and checked before any is removed.
+// Returns, in plain words, what could not be done (nothing removed then,
+// unless said).
+QString takeOutOldExport(const QString& folder, const QString& name, const QString& keepIn);
 
 } // namespace maker

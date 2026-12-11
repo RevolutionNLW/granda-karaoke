@@ -31,6 +31,7 @@
 #include "lyrics/ModernLyrics.h"
 
 #include <QDir>
+#include <QMap>
 #include <QSet>
 #include <QRegularExpression>
 #include <QtEndian>
@@ -132,6 +133,8 @@ private slots:
     void failedExportLeavesNothingBehind();
     void anExportStoppedHalfWayIsCompleted();
     void savedSongsAreWholeOrNotThere();
+    void aSavedSongIsRenamedWhole();
+    void aRenameStoppedAnywhereLeavesOneWholeSong();
     void exportedSongPlaysWithKeyAndTempo();
     void musicIsConvertedForEachStep();
     void conversionCanBeStoppedAndFailsCleanly();
@@ -841,6 +844,245 @@ void TestSongMakerExport::savedSongsAreWholeOrNotThere()
     QCOMPARE(QFileInfo(dotted.folder).fileName(), QStringLiteral("saving-family"));
     QVERIFY(recoverSongsFolder(songs).isEmpty());
     QVERIFY(savedSongProjects(songs).contains(dotted.projectPath));
+}
+
+namespace {
+
+// Every file of a saved song, by name, with its bytes.
+QMap<QString, QByteArray> songFiles(const QString& folder)
+{
+    QMap<QString, QByteArray> files;
+    for (const QFileInfo& f : QDir(folder).entryInfoList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot))
+        files.insert(f.fileName(), readAll(f.absoluteFilePath()));
+    return files;
+}
+
+// A saved song with hand work of every kind, its voice and the opening.
+SavedSong saveRichSong(const ExportSong& song, const QString& songs, KaraokeProject* made)
+{
+    KaraokeProject project;
+    project.lyrics.title = song.title;
+    project.lyrics.artist = song.artist;
+    project.lyrics.durationMs = 6000;
+    project.lyrics.lines = linesFromText(QStringLiteral("[Verse]\na little tune\nfor testing"));
+    project.lyrics.lines[0].startMs = 1000;
+    project.lyrics.lines[0].endMs = 2500;
+    project.lyrics.lines[1].startMs = 3000;
+    project.lyrics.lines[1].endMs = 4500;
+    project.lyrics.lines[1].manual = true;
+    project.timing = steadyGrid(120, 0, 6000, Meter{3, 4});
+    project.timing.meterManual = true;
+    project.countIns = {CountIn{3000, 3, true, true}};
+    project.sections = {SongSection{QStringLiteral("instrumental"), QStringLiteral("Solo"), 4600, 5900, true}};
+    project.checked = {QStringLiteral("beat")};
+    project.heard = {{QStringLiteral("a"), 1000, 1200, 0.9}};
+    project.instrumentalMethod = QStringLiteral("roformer");
+    project.sourceSha256 = QByteArray(32, '\x5a');
+    updateAutomaticTiming(project);
+    QString error;
+    if (!completeTimes(project.lyrics, &error))
+        qFatal("%s", qPrintable(error));
+    SavedSong saved;
+    if (!saveNewSong(project, song.mp3Path, songs, &saved, &error, song.mp3Path))
+        qFatal("save failed: %s", qPrintable(error));
+    if (made && !loadProject(saved.projectPath, made, &error))
+        qFatal("%s", qPrintable(error));
+    return saved;
+}
+
+} // namespace
+
+void TestSongMakerExport::aSavedSongIsRenamedWhole()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("1-10 Tar And Cement"), QString(), 6);
+    const QByteArray sourceBefore = readAll(song.mp3Path);
+    const QString songs = data.filePath(QStringLiteral("My Karaoke Songs"));
+    KaraokeProject before;
+    const SavedSong saved = saveRichSong(song, songs, &before);
+    QCOMPARE(QFileInfo(saved.folder).fileName(), QStringLiteral("1-10 Tar And Cement"));
+    const QMap<QString, QByteArray> filesBefore = songFiles(saved.folder);
+    QCOMPARE(filesBefore.size(), 6);  // MP3, music, voice, CD+G, modern lyrics, project
+
+    // Renamed: one folder, every file under the new name, nothing made again.
+    SavedSong renamed;
+    QString error;
+    QVERIFY2(renameSavedSong(saved.projectPath, QStringLiteral("  Tar and Cement "), QStringLiteral("Joe Dolan"),
+                             &renamed, &error),
+             qPrintable(error));
+    const QString base = QStringLiteral("Joe Dolan - Tar and Cement");
+    QCOMPARE(QFileInfo(renamed.folder).fileName(), base);
+    QVERIFY(renamed.note.isEmpty());
+    QCOMPARE(savedSongProjects(songs), QStringList{renamed.projectPath});
+    QVERIFY(!QFileInfo::exists(saved.folder));
+    const QMap<QString, QByteArray> filesAfter = songFiles(renamed.folder);
+    QCOMPARE(filesAfter.keys(), (QStringList{base + ".cdg", base + ".fkslyrics", base + ".fksproj",
+                                             base + ".instrumental.mp3", base + ".mp3", base + ".voice.mp3"}));
+    // The music, the voice and the opening exactly as they were; the MP3
+    // that plays has the new tags on the same audio.
+    QCOMPARE(filesAfter[base + ".instrumental.mp3"], filesBefore["1-10 Tar And Cement.instrumental.mp3"]);
+    QCOMPARE(filesAfter[base + ".voice.mp3"], filesBefore["1-10 Tar And Cement.voice.mp3"]);
+    QCOMPARE(mp3Audio(filesAfter[base + ".mp3"]), mp3Audio(filesBefore["1-10 Tar And Cement.mp3"]));
+    const Id3Tags tags = readId3Tags(renamed.mp3Path);
+    QCOMPARE(tags.title, QStringLiteral("Tar and Cement"));
+    QCOMPARE(tags.artist, QStringLiteral("Joe Dolan"));
+    // The project: only the names changed (the words and their times,
+    // count-ins, sections, beat, checks, what was heard, the music's way).
+    KaraokeProject after;
+    QVERIFY(loadProject(renamed.projectPath, &after, &error));
+    QCOMPARE(after.lyrics.title, QStringLiteral("Tar and Cement"));
+    QCOMPARE(after.lyrics.artist, QStringLiteral("Joe Dolan"));
+    QCOMPARE(after.instrumentalFile, base + ".instrumental.mp3");
+    QCOMPARE(after.voiceFile, base + ".voice.mp3");
+    QCOMPARE(after.lyricsFile, base + ".cdg");
+    QCOMPARE(after.introMadeFrom, before.introMadeFrom);
+    QCOMPARE(after.introMadeMs, lyrics::kFksIntroMs);
+    QCOMPARE(after.created, before.created);
+    QCOMPARE(after.formerNames, QStringList{QStringLiteral("1-10 Tar And Cement")});  // (its exports found again)
+    KaraokeProject a = after;
+    KaraokeProject b = before;
+    for (KaraokeProject* p : {&a, &b}) {
+        p->lyrics.title.clear();
+        p->lyrics.artist.clear();
+        p->instrumentalFile.clear();
+        p->voiceFile.clear();
+        p->lyricsFile.clear();
+        p->formerNames.clear();
+        p->modified = {};
+    }
+    QCOMPARE(projectToJson(a), projectToJson(b));
+    // It plays: the pair is found from the MP3, the modern lyrics belong to
+    // it, and they are the same lyrics as before (moved by the same opening).
+    QVERIFY(resolveSongPair(renamed.mp3Path).pair.isValid());
+    lyrics::ModernLyrics shown;
+    QString why;
+    QVERIFY2(lyrics::loadFor(renamed.mp3Path, &shown, &why), qPrintable(why));
+    QCOMPARE(shown.audioFile, base + ".mp3");
+    QCOMPARE(shown.introMs, lyrics::kFksIntroMs);
+    lyrics::ModernLyrics old;
+    QVERIFY(lyrics::parse(filesBefore["1-10 Tar And Cement.fkslyrics"], &old, &why));
+    QCOMPARE(shown.lines.size(), old.lines.size());
+    for (int i = 0; i < shown.lines.size(); ++i)
+        QCOMPARE(shown.lines[i].startMs, old.lines[i].startMs);
+    QCOMPARE(shown.countIns.size(), old.countIns.size());
+    cdg::CdgDecoder decoder;
+    const QByteArray cdg = filesAfter[base + ".cdg"];
+    decoder.setData(std::vector<std::uint8_t>(cdg.begin(), cdg.end()));
+    QCOMPARE(decoder.trailingBytes(), std::size_t(0));
+    // Exported under the new name, with the new tags.
+    QTemporaryDir laptop;
+    const QList<ExportOutcome> exported = exportSongs(
+        {ExportSong{renamed.mp3Path, renamed.cdgPath, after.lyrics.title, after.lyrics.artist,
+                    QDir(renamed.folder).filePath(base + ".fkslyrics"), QString::fromLatin1(after.sourceSha256.toHex())}},
+        laptop.path());
+    QCOMPARE(exported.first().status, ExportOutcome::Status::Written);
+    QCOMPARE(everything(laptop.path()), (QStringList{base + ".cdg", base + ".fkslyrics", base + ".mp3"}));
+    QCOMPARE(readId3Tags(QDir(laptop.path()).filePath(base + ".mp3")).title, QStringLiteral("Tar and Cement"));
+
+    // Another song has the name: the next free one, and that song untouched.
+    const auto other = makeSong(work.filePath(QStringLiteral("two")), QStringLiteral("Song"), QStringLiteral("Other"), 6);
+    const SavedSong taken = saveRichSong(other, songs, nullptr);
+    const QMap<QString, QByteArray> takenFiles = songFiles(taken.folder);
+    SavedSong numbered;
+    QVERIFY2(renameSavedSong(renamed.projectPath, QStringLiteral("Song"), QStringLiteral("Other"), &numbered, &error),
+             qPrintable(error));
+    QCOMPARE(QFileInfo(numbered.folder).fileName(), QStringLiteral("Other - Song (2)"));
+    QVERIFY(numbered.note.contains(QStringLiteral("Other - Song (2)")));
+    QCOMPARE(songFiles(taken.folder), takenFiles);
+    QVERIFY(QFileInfo::exists(QDir(numbered.folder).filePath(QStringLiteral("Other - Song (2).voice.mp3"))));
+    // Written differently only (capitals): its own name, one folder.
+    SavedSong recased;
+    QVERIFY2(renameSavedSong(numbered.projectPath, QStringLiteral("SONG (2)"), QStringLiteral("other"), &recased, &error),
+             qPrintable(error));
+    QCOMPARE(QFileInfo(recased.folder).fileName(), QStringLiteral("other - SONG (2)"));
+    QCOMPARE(savedSongProjects(songs).size(), 2);
+    QVERIFY(QDir(songs).entryList(QDir::Dirs | QDir::NoDotAndDotDot).contains(QStringLiteral("other - SONG (2)")));
+    // The same name: the tags change, the names stay.
+    SavedSong same;
+    QVERIFY2(renameSavedSong(recased.projectPath, QStringLiteral("SONG  (2)"), QStringLiteral("other"), &same, &error),
+             qPrintable(error));
+    QCOMPARE(same.folder, recased.folder);
+    // No title: refused, nothing changed.
+    const QMap<QString, QByteArray> kept = songFiles(same.folder);
+    QVERIFY(!renameSavedSong(same.projectPath, QStringLiteral("  "), QStringLiteral("x"), nullptr, &error));
+    QVERIFY(error.contains(QStringLiteral("title")));
+    QCOMPARE(songFiles(same.folder), kept);
+#ifndef Q_OS_WIN
+    // The song cannot be moved (as when in use): nothing changed, nothing left over.
+    QVERIFY(QFile::setPermissions(songs, QFile::ReadOwner | QFile::ExeOwner));
+    error.clear();
+    QVERIFY(!renameSavedSong(same.projectPath, QStringLiteral("Elsewhere"), QStringLiteral("x"), nullptr, &error));
+    QVERIFY(QFile::setPermissions(songs, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    QVERIFY2(error.contains(QStringLiteral("not changed")), qPrintable(error));
+    QCOMPARE(songFiles(same.folder), kept);
+    QVERIFY(recoverSongsFolder(songs).isEmpty());
+    QCOMPARE(QDir(QDir(songs).filePath(QStringLiteral(".fks-maker/previous")))
+                 .entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+             QStringList());
+#endif
+    QCOMPARE(readAll(song.mp3Path), sourceBefore);  // the music it was made from: only read
+}
+
+void TestSongMakerExport::aRenameStoppedAnywhereLeavesOneWholeSong()
+{
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Old Title"), QStringLiteral("Band"), 6);
+    const QString songs = data.filePath(QStringLiteral("My Karaoke Songs"));
+    QDir dir(songs);
+    const QString oldName = QStringLiteral("Band - Old Title");
+    const QString newName = QStringLiteral("Band - New Title");
+    const QString previous = QStringLiteral(".fks-maker/previous/") + oldName;
+    const QString journal = previous + QStringLiteral(".renamed-to");
+    const auto writeJournal = [&] {
+        QFile note(dir.filePath(journal));
+        return note.open(QIODevice::WriteOnly) && note.write(newName.toUtf8()) > 0;
+    };
+    const auto leftOver = [&] {
+        return QDir(dir.filePath(QStringLiteral(".fks-maker/previous")))
+                   .entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot)
+               + QDir(dir.filePath(QStringLiteral(".fks-maker"))).entryList({QStringLiteral("saving-*")}, QDir::Dirs);
+    };
+    const SavedSong saved = saveRichSong(song, songs, nullptr);
+    const QMap<QString, QByteArray> original = songFiles(saved.folder);
+    QVERIFY(dir.mkpath(QStringLiteral(".fks-maker/previous")));
+
+    // 1. Stopped after the note, before the song was moved aside.
+    QVERIFY(writeJournal());
+    QVERIFY(dir.mkpath(QStringLiteral(".fks-maker/saving-a1")));
+    QVERIFY(recoverSongsFolder(songs).isEmpty());
+    QCOMPARE(savedSongProjects(songs), QStringList{saved.projectPath});
+    QCOMPARE(songFiles(saved.folder), original);
+    QCOMPARE(leftOver(), QStringList());
+
+    // 2. Stopped with the song moved aside, the new one not yet in place:
+    //    the old one comes back (the new one, unfinished, goes).
+    QVERIFY(writeJournal());
+    QVERIFY(dir.rename(oldName, previous));
+    QVERIFY(dir.mkpath(QStringLiteral(".fks-maker/saving-b2")));
+    QVERIFY(recoverSongsFolder(songs).isEmpty());
+    QCOMPARE(savedSongProjects(songs), QStringList{saved.projectPath});
+    QCOMPARE(songFiles(saved.folder), original);
+    QCOMPARE(leftOver(), QStringList());
+
+    // 3. Stopped with the new one in place, the old one not yet removed:
+    //    the new one is kept, the old one goes.
+    SavedSong renamed;
+    QString error;
+    QVERIFY2(renameSavedSong(saved.projectPath, QStringLiteral("New Title"), QStringLiteral("Band"), &renamed, &error),
+             qPrintable(error));
+    QVERIFY(dir.mkpath(previous));
+    for (auto it = original.begin(); it != original.end(); ++it)
+        QVERIFY(testmedia::writeFile(dir.filePath(previous + QLatin1Char('/') + it.key()), it.value()));
+    QVERIFY(writeJournal());
+    QVERIFY(recoverSongsFolder(songs).isEmpty());
+    QCOMPARE(savedSongProjects(songs), QStringList{renamed.projectPath});
+    QVERIFY(!dir.exists(oldName));
+    QCOMPARE(leftOver(), QStringList());
+    KaraokeProject now;
+    QVERIFY(loadProject(renamed.projectPath, &now, &error));
+    QCOMPARE(now.lyrics.title, QStringLiteral("New Title"));
 }
 
 void TestSongMakerExport::exportedSongPlaysWithKeyAndTempo()
