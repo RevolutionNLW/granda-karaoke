@@ -907,18 +907,18 @@ void TestSongMakerDialog::anUnfinishedSongIsKeptAndFinishedLater()
 
 void TestSongMakerDialog::wordsHeardThatCouldNotBeReadAreUsedLater()
 {
-    makeSong(QStringLiteral("Heard Later"), QStringLiteral("a little tune\nfor testing"));
+    makeSong(QStringLiteral("Heard Later"), QStringLiteral("a little\ntune"));
     QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
     QVERIFY(!m_dialog->project().heard.isEmpty());
     // A line placed by hand.
     QVERIFY(m_dialog->editor()->edit(QStringLiteral("Placed by hand"), [](KaraokeProject& p) {
         LyricLine& line = p.lyrics.lines[0];
         line.manual = true;
-        line.startMs += 90;
-        line.endMs += 90;
+        line.startMs -= 90;
+        line.endMs -= 90;
         for (TimedWord& word : line.words) {
-            word.startMs += 90;
-            word.endMs += 90;
+            word.startMs -= 90;
+            word.endMs -= 90;
         }
         return true;
     }));
@@ -944,6 +944,19 @@ void TestSongMakerDialog::wordsHeardThatCouldNotBeReadAreUsedLater()
     KaraokeProject asMade;
     QVERIFY(loadProject(draft, &asMade, nullptr));
     QVERIFY(asMade.heard.isEmpty());
+    // ...and the second line not where it is sung (as when nothing heard
+    // could check it).
+    const qint64 sungAt = asMade.lyrics.lines[1].startMs;
+    QVERIFY(sungAt >= 0);
+    for (LyricLine* line : {&asMade.lyrics.lines[1]}) {
+        line->startMs += 400;
+        line->endMs += 400;
+        for (TimedWord& word : line->words) {
+            word.startMs += 400;
+            word.endMs += 400;
+        }
+    }
+    QVERIFY(saveProject(asMade, draft, nullptr));
 
     // No: nothing changes.
     QVERIFY(again.editSong(draft));
@@ -959,7 +972,10 @@ void TestSongMakerDialog::wordsHeardThatCouldNotBeReadAreUsedLater()
     QCOMPARE(asked.size(), 2);
     QVERIFY(!again.project().heard.isEmpty());
     QCOMPARE(again.project().lyrics.lines[0].startMs, placed.startMs);
+    QCOMPARE(again.project().lyrics.lines[0].endMs, placed.endMs);
+    QCOMPARE(timesOf({again.project().lyrics.lines[0]}), timesOf({placed}));
     QVERIFY(again.project().lyrics.lines[0].manual);
+    QCOMPARE(again.project().lyrics.lines[1].startMs, sungAt);  // timed again: where it is sung
     QCOMPARE(wordsOf(again.project().lyrics.lines), wordsOf(asMade.lyrics.lines));
     QVERIFY2(again.statusLabel()->text().contains(QStringLiteral("timed again")), qPrintable(again.statusLabel()->text()));
     for (int l = 0; l < asMade.lyrics.lines.size(); ++l)
@@ -968,10 +984,13 @@ void TestSongMakerDialog::wordsHeardThatCouldNotBeReadAreUsedLater()
     KaraokeProject kept;
     QVERIFY(loadProject(draft, &kept, nullptr));
     QCOMPARE(kept.heard.size(), again.project().heard.size());
-    // Undo: as it was.
+    // Undo: as it was (on disk too).
     again.editor()->undoStack()->undo();
     QVERIFY(again.project().heard.isEmpty());
     QCOMPARE(timesOf(again.project().lyrics.lines), timesOf(asMade.lyrics.lines));
+    KaraokeProject undone;
+    QVERIFY(loadProject(draft, &undone, nullptr));
+    QCOMPARE(timesOf(undone.lyrics.lines), timesOf(asMade.lyrics.lines));
     // Asked only while there is something to read: not for a song that has it.
     again.editor()->undoStack()->redo();
     QTest::mouseClick(again.backButton(), Qt::LeftButton);

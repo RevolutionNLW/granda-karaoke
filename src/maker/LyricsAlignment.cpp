@@ -121,6 +121,8 @@ namespace {
 // any by more than kWordFarBeforeSegmentMs, does not map its times.
 constexpr qint64 kWordBeforeSegmentMs = 1000;
 constexpr qint64 kWordFarBeforeSegmentMs = 5000;
+// A word time this close to its token offset is in the speech-only time.
+constexpr qint64 kSpeechOnlyTimeMs = 300;
 } // namespace
 
 QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* error)
@@ -138,11 +140,15 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
     // versions the engine uses). An engine that does not map them gives word
     // times that lie before their segments throughout the song, by all the
     // pauses taken out so far: refused rather than guessed, as such lyrics
-    // would run ahead of the singing. A mapped engine's first word may lie a
-    // little before its segment's (rounded) start now and then: kept.
+    // would run ahead of the singing. Their sign: a word early by more than
+    // a second whose time is its token offset (the speech-only time) - a
+    // mapped time differs from that wherever pauses were taken out. A mapped
+    // engine's first word may lie a little before its segment's (rounded)
+    // start now and then: kept, unless such words are many or far early.
     {
         int segments = 0;
         int early = 0;
+        bool unmapped = false;
         qint64 mostEarly = 0;
         for (const QJsonValue segValue : doc.object().value(QStringLiteral("transcription")).toArray()) {
             const QJsonObject seg = segValue.toObject();
@@ -153,18 +159,21 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
                 if (t.startsWith(QLatin1String("[_")) || t.startsWith(QLatin1String("<|")))
                     continue;
                 const qint64 dtw = tok.value(QStringLiteral("t_dtw")).toInteger(-1);
-                const qint64 first = dtw >= 0 ? dtw * 10
-                                              : tok.value(QStringLiteral("offsets")).toObject().value(QStringLiteral("from")).toInteger(0);
+                const qint64 offset = tok.value(QStringLiteral("offsets")).toObject().value(QStringLiteral("from")).toInteger(0);
+                const qint64 first = dtw >= 0 ? dtw * 10 : offset;
                 if (segFrom >= 0) {
                     ++segments;
-                    if (first + kWordBeforeSegmentMs < segFrom)
+                    if (first + kWordBeforeSegmentMs < segFrom) {
                         ++early;
+                        if (qAbs(first - offset) <= kSpeechOnlyTimeMs)
+                            unmapped = true;
+                    }
                     mostEarly = qMax(mostEarly, segFrom - first);
                 }
                 break;  // (the segment's first word)
             }
         }
-        if (segments > 0 && (mostEarly > kWordFarBeforeSegmentMs || early * 3 > segments)) {
+        if (segments > 0 && (unmapped || mostEarly > kWordFarBeforeSegmentMs || early * 3 > segments)) {
             if (error)
                 *error = QStringLiteral("the times of the words could not be read (the Song Maker engine needs "
                                         "setting up again)");

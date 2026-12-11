@@ -1224,6 +1224,8 @@ void SongMakerDialog::offerWordsHeardLater()
     int againParts = 0;
     QString againError;
     heard = withHeardAgain(heard, job.filePath(QStringLiteral("heard-again.json")), &againParts, &againError);
+    if (!againError.isEmpty())
+        qCWarning(lcUi).noquote() << "Song Maker:" << againError;
     if (ask(QStringLiteral("When this song was made, the words heard in the singing could not be read, so its "
                            "timing was not checked against them. They can be read now.\n\n"
                            "Time the words again with them? Lines you changed or checked by hand are kept, and the "
@@ -1296,9 +1298,15 @@ void SongMakerDialog::offerWordsHeardLater()
                        .arg(voice.words)
                        .arg(voice.wordsToCheck);
     summary += QStringLiteral(".");
+    if (!againError.isEmpty())
+        summary += QStringLiteral(" (The parts listened to again could not be read: %1.)").arg(againError);
     qCInfo(lcUi).noquote() << "Song Maker:" << summary;
     fillLines();
-    setStatus(summary);
+    // Kept on disk (as every change to an unfinished song is): if it could
+    // not be, that is what the user is told.
+    if (!checkpoint())
+        return;
+    setStatus(summary, !againError.isEmpty());
 }
 
 void SongMakerDialog::discardWork()
