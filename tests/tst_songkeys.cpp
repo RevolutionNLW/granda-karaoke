@@ -15,6 +15,8 @@
 #include "library/Catalogue.h"
 #include "library/MetadataOverrideStore.h"
 #include "library/SongKeys.h"
+#include "lyrics/ModernLyrics.h"
+#include "maker/KaraokeExport.h"
 #include "PlaylistView.h"
 #include "playlist/PlaylistPlayback.h"
 #include "playlist/PlaylistStore.h"
@@ -314,6 +316,7 @@ private slots:
     void manualOriginalKeyWinsAndSurvives();
     void manualOriginalKeyIsSeparateFromTranspose();
     void manualKeyAloneShowsTheKeyColumn();
+    void aSongMakerKeyIsShownOnceImported();
     void correctionsFollowAMovedMusicFolder();
     void anOldFolderCopyNeverUndoesAClear();
     void aCopyLeftByAFailedTidyUpNeverUndoesAClear();
@@ -1208,6 +1211,81 @@ void TestSongKeys::manualOriginalKeyWinsAndSurvives()
         QCOMPARE(rowCount(catalogue, QStringLiteral("SELECT count(*) FROM songs WHERE manual_original_key IS NOT NULL")), 0);
     }
     QCOMPARE(snapshot(root), before);  // nothing written to the music
+}
+
+void TestSongKeys::aSongMakerKeyIsShownOnceImported()
+{
+    // Songs exported by the Song Maker carry the original key the user gave
+    // (TKEY) and say they were made by it (TXXX "FKS Song"): once the music
+    // folder is scanned, the library shows that key - over a detected one,
+    // under one set by hand, and moved by the song's Key setting as any
+    // other. Key frames from elsewhere (no FKS Song, or not a key) are not
+    // taken for one.
+    QTemporaryDir temporary;
+    const QString root = temporary.filePath(QStringLiteral("music"));
+    const auto [known, unknown] = writeManualKeyLibrary(m_fixtures, root);
+    QVERIFY(!known.isEmpty());
+    const auto retag = [&](const QString& name, const QByteArray& tag) {
+        const QString path = root + QLatin1Char('/') + name;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return false;
+        const QByteArray audio = lyrics::mpegAudioPayload(file.readAll());
+        file.close();
+        return !audio.isEmpty() && testmedia::writeFile(path, tag + audio);
+    };
+    // The G major recording, said to be in E minor by the Song Maker.
+    QVERIFY(retag(known, maker::id3v2Tag(QStringLiteral("G Song"), QStringLiteral("Synth Band"),
+                                         QStringLiteral("ab12"), QStringLiteral("song-1"), QStringLiteral("Em"))));
+    // A key frame from another program.
+    QVERIFY(retag(unknown, maker::id3v2Tag(QStringLiteral("Unknown Key"), QStringLiteral("Synth Band"), {}, {},
+                                           QStringLiteral("D"))));
+    const QString third = QStringLiteral("KT010-03 - Synth Band - Odd Key.mp3");
+    QVERIFY(testmedia::writeMp3(root + QLatin1Char('/') + third, 2000));
+    QVERIFY(testmedia::writeCdg(root + QStringLiteral("/KT010-03 - Synth Band - Odd Key.cdg"),
+                                testmedia::markerCdg(2000, 500)));
+    QVERIFY(retag(third, maker::id3v2Tag(QStringLiteral("Odd Key"), QStringLiteral("Synth Band"), {},
+                                         QStringLiteral("song-3"), QStringLiteral("8B"))));
+
+    LibraryController controller(temporary.filePath(QStringLiteral("app/library.sqlite")), {},
+                                 temporary.filePath(QStringLiteral("app/metadata-overrides.sqlite")));
+    controller.setSongKeyTimings(quickTimings());
+    QSignalSpy finished(&controller, &LibraryController::scanFinished);
+    QVERIFY(controller.chooseRoot(root));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() >= 1, 20000);
+    const qint64 song = controller.findSongByMp3Path(root, known);
+    const qint64 other = controller.findSongByMp3Path(root, unknown);
+    const qint64 odd = controller.findSongByMp3Path(root, third);
+    QVERIFY(song > 0 && other > 0 && odd > 0);
+    // Before any analysis: the key it was made with.
+    QCOMPARE(shownKey(controller, song), QStringLiteral("Em"));
+    QCOMPARE(shownKey(controller, other), QString());
+    QCOMPARE(shownKey(controller, odd), QString());
+    QTRY_VERIFY_WITH_TIMEOUT(controller.songKeySummary() && controller.songKeySummary()->made == 1, 5000);
+    QVERIFY(controller.songKeyStatusText().contains(QStringLiteral("1 given in the Song Maker")));
+    // Analysed (G heard): the key it was made with still shows.
+    controller.setSongKeyAnalysisEnabled(true);
+    QTRY_VERIFY_WITH_TIMEOUT(analysedAll(controller, 3), 60000);
+    std::optional<SongKeyInfo> key = controller.songKey(song);
+    QVERIFY(key);
+    QCOMPARE(key->madeKeyIndex, 16);
+    QCOMPARE(songKeyName(key->detectedKeyIndex()), QStringLiteral("G"));
+    QCOMPARE(shownKey(controller, song), QStringLiteral("Em"));
+    QCOMPARE(songKeyDisplay(key->shownKeyIndex(), 2), QStringLiteral("Em → F#m"));  // its Key setting apart
+    QCOMPARE(controller.songKeys({song, other}).value(song).shownKeyIndex(), 16);
+    // Set by hand: that wins; cleared: back to the key it was made with.
+    QString error;
+    QVERIFY2(controller.setManualOriginalKey(song, 9, &error), qPrintable(error));
+    QCOMPARE(shownKey(controller, song), QStringLiteral("A"));
+    QVERIFY2(controller.setManualOriginalKey(song, std::nullopt, &error), qPrintable(error));
+    QCOMPARE(shownKey(controller, song), QStringLiteral("Em"));
+    // The picker offers it (not as chosen).
+    SongKeyPicker picker(QStringLiteral("Synth Band – G Song"), -1, key->detectedKeyIndex(), nullptr,
+                         key->madeKeyIndex);
+    QCOMPARE(picker.detectedLabel()->text(), QStringLiteral("Given when the song was made: Em"));
+    QVERIFY(picker.keyButton(16)->property("detected").toBool());
+    QVERIFY(!picker.keyButton(7)->property("detected").toBool());
+    QVERIFY(!picker.keyButton(16)->isChecked());
 }
 
 void TestSongKeys::manualOriginalKeyIsSeparateFromTranspose()

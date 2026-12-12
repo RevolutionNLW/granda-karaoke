@@ -706,7 +706,7 @@ SongKeyPicker* LibraryView::openSongKeyPicker()
     const std::optional<SongKeyInfo> key = m_controller->songKeyDetails(songId);
     clearKeyError();  // trying again
     auto* picker = new SongKeyPicker(song, key ? key->manualKeyIndex : -1,
-                                     key ? key->detectedKeyIndex() : -1, this);
+                                     key ? key->detectedKeyIndex() : -1, this, key ? key->madeKeyIndex : -1);
     const auto save = [this, songId](std::optional<int> keyIndex) {
         QString error;
         if (m_controller->setManualOriginalKey(songId, keyIndex, &error))

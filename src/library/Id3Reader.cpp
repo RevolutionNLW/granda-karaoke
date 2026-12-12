@@ -1,5 +1,7 @@
 #include "library/Id3Reader.h"
 
+#include "music/MusicalKey.h"
+
 #include <QFile>
 #include <QRegularExpression>
 
@@ -110,6 +112,10 @@ bool plausibleFrameBoundary(const QByteArray& body, qsizetype position, qsizetyp
 
 void assignFrame(Id3Tags& tags, const QByteArray& id, const QString& value)
 {
+    if (id == "TKEY" || id == "TKE") {
+        tags.initialKey = value.left(16);
+        return;
+    }
     if (id == "TIT2" || id == "TT2")
         tags.title = value;
     else if (id == "TPE1" || id == "TP1")
@@ -229,6 +235,25 @@ Id3Tags parseId3v2(const QByteArray& head)
             if (tagUnsynchronised || (frameFlags & 0x0002U))
                 payload = deUnsynchronise(payload);
         }
+        if (id == "TXXX") {
+            // Description, a nul, the value (the decoder drops nuls: the
+            // description is told apart by the first one, before decoding).
+            if (!payload.isEmpty()) {
+                const QByteArray text = payload.mid(1);
+                const bool wide = payload.at(0) == 1 || payload.at(0) == 2;
+                qsizetype end = -1;
+                for (qsizetype i = 0; i + (wide ? 1 : 0) < text.size(); i += wide ? 2 : 1) {
+                    if (text.at(i) == 0 && (!wide || text.at(i + 1) == 0)) {
+                        end = i;
+                        break;
+                    }
+                }
+                if (end >= 0
+                    && decodeTextFrame(payload.left(1) + text.left(end)) == QLatin1String("FKS Song"))
+                    tags.madeBySongMaker = true;
+            }
+            continue;
+        }
         assignFrame(tags, id, decodeTextFrame(payload));
     }
     return tags;
@@ -296,4 +321,12 @@ bool isPlaceholderTagValue(const QString& value)
         || folded == QLatin1String("unknown") || folded == QLatin1String("unknown artist")
         || folded == QLatin1String("title") || folded == QLatin1String("untitled")
         || trackNumber.match(folded).hasMatch();
+}
+
+int songKeyFromTags(const Id3Tags& tags)
+{
+    if (!tags.madeBySongMaker || tags.initialKey.isEmpty())
+        return -1;
+    const auto key = music::MusicalKey::parse(tags.initialKey.toStdString());
+    return key ? key->index() : -1;
 }

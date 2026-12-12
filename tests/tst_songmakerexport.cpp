@@ -135,6 +135,7 @@ private slots:
     void savedSongsAreWholeOrNotThere();
     void aSavedSongIsRenamedWhole();
     void aRenameStoppedAnywhereLeavesOneWholeSong();
+    void theOriginalKeyIsANoteAboutTheSong();
     void exportedSongPlaysWithKeyAndTempo();
     void musicIsConvertedForEachStep();
     void conversionCanBeStoppedAndFailsCleanly();
@@ -1055,6 +1056,143 @@ void TestSongMakerExport::aSavedSongIsRenamedWhole()
              QStringList());
 #endif
     QCOMPARE(readAll(song.mp3Path), sourceBefore);  // the music it was made from: only read
+}
+
+void TestSongMakerExport::theOriginalKeyIsANoteAboutTheSong()
+{
+    // In the project as written ("F#m"), read back in any spelling, left
+    // unset when it cannot be read (the song still opens); absent: unset.
+    KaraokeProject p;
+    p.lyrics.title = QStringLiteral("T");
+    p.lyrics.durationMs = 1000;
+    p.originalKey = 18;  // F# minor
+    QJsonObject json = QJsonDocument::fromJson(projectToJson(p)).object();
+    QCOMPARE(json.value(QStringLiteral("originalKey")).toString(), QStringLiteral("F#m"));
+    KaraokeProject back;
+    QString error;
+    QVERIFY2(projectFromJson(projectToJson(p), &back, &error), qPrintable(error));
+    QCOMPARE(back.originalKey, 18);
+    json.insert(QStringLiteral("originalKey"), QStringLiteral("Gb minor"));
+    QVERIFY(projectFromJson(QJsonDocument(json).toJson(), &back, &error));
+    QCOMPARE(back.originalKey, 18);
+    json.insert(QStringLiteral("originalKey"), QStringLiteral("8B"));
+    QVERIFY2(projectFromJson(QJsonDocument(json).toJson(), &back, &error), qPrintable(error));
+    QCOMPARE(back.originalKey, -1);
+    json.remove(QStringLiteral("originalKey"));
+    QVERIFY(projectFromJson(QJsonDocument(json).toJson(), &back, &error));
+    QCOMPARE(back.originalKey, -1);
+    p.originalKey = -1;
+    QVERIFY(!QJsonDocument::fromJson(projectToJson(p)).object().contains(QStringLiteral("originalKey")));
+
+    // A saved song given a key by Edit Song Details: only the key changes -
+    // its name, music, voice, opening, words and every time stay as they are
+    // (nothing is made or worked out again).
+    QTemporaryDir work;
+    QTemporaryDir data;
+    const auto song = makeSong(work.filePath(QStringLiteral("one")), QStringLiteral("Tar and Cement"),
+                               QStringLiteral("Joe Dolan"), 6);
+    const QString songs = data.filePath(QStringLiteral("My Karaoke Songs"));
+    KaraokeProject before;
+    const SavedSong saved = saveRichSong(song, songs, &before);
+    QCOMPARE(before.originalKey, -1);
+    QVERIFY(parseId3v2(readAll(saved.mp3Path)).initialKey.isEmpty());
+    const QMap<QString, QByteArray> filesBefore = songFiles(saved.folder);
+    SavedSong keyed;
+    QVERIFY2(editSavedSongDetails(saved.projectPath, SongDetails{QStringLiteral("Tar and Cement"),
+                                                                  QStringLiteral("Joe Dolan"), 3},  // Eb
+                                  &keyed, &error),
+             qPrintable(error));
+    QCOMPARE(keyed.projectPath, saved.projectPath);
+    KaraokeProject after;
+    QVERIFY(loadProject(keyed.projectPath, &after, &error));
+    QCOMPARE(after.originalKey, 3);
+    QCOMPARE(after.formerNames, QStringList());
+    {
+        KaraokeProject a = after;
+        a.originalKey = before.originalKey;
+        a.modified = before.modified;
+        QCOMPARE(QString::fromUtf8(projectToJson(a)), QString::fromUtf8(projectToJson(before)));
+    }
+    const QMap<QString, QByteArray> filesAfter = songFiles(keyed.folder);
+    QCOMPARE(filesAfter.keys(), filesBefore.keys());
+    for (auto it = filesBefore.begin(); it != filesBefore.end(); ++it) {
+        if (it.key().endsWith(QStringLiteral(".mp3")))
+            QCOMPARE(mp3Audio(filesAfter.value(it.key())), mp3Audio(it.value()));
+        else if (it.key().endsWith(QStringLiteral(".cdg")))
+            QCOMPARE(filesAfter.value(it.key()), it.value());  // (the key is not on screen)
+    }
+    // The MP3's key frame, standard spelling; the modern lyrics too.
+    const Id3Tags tags = parseId3v2(readAll(keyed.mp3Path));
+    QCOMPARE(tags.initialKey, QStringLiteral("Eb"));
+    QCOMPARE(tags.title, QStringLiteral("Tar and Cement"));
+    QVERIFY(!tags.madeBySongMaker);  // (a saved song is not in the library)
+    lyrics::ModernLyrics modern;
+    QString why;
+    QVERIFY2(lyrics::loadFor(keyed.mp3Path, &modern, &why), qPrintable(why));
+    QCOMPARE(modern.originalKey, QStringLiteral("Eb"));
+    QCOMPARE(modern.lines.size(), 2);
+
+    // Exported: the key, and which song it is - the library trusts it.
+    QTemporaryDir drive;
+    ExportSong out{keyed.mp3Path, keyed.cdgPath, after.lyrics.title, after.lyrics.artist,
+                   QFileInfo(keyed.mp3Path).dir().filePath(QFileInfo(keyed.mp3Path).completeBaseName()
+                                                           + QStringLiteral(".fkslyrics")),
+                   QString::fromLatin1(after.sourceSha256.toHex()), after.formerNames, songIdentity(after),
+                   originalKeyName(after)};
+    const QList<ExportOutcome> exported = exportSongs({out}, drive.path());
+    QCOMPARE(exported.size(), 1);
+    QVERIFY2(exported[0].status == ExportOutcome::Status::Written, qPrintable(exported[0].detail));
+    const QString exportedMp3 = exported[0].mp3Path;
+    QCOMPARE(QFileInfo(exportedMp3).fileName(), QStringLiteral("Joe Dolan - Tar and Cement.mp3"));
+    const Id3Tags exportedTags = parseId3v2(readAll(exportedMp3));
+    QCOMPARE(exportedTags.initialKey, QStringLiteral("Eb"));
+    QVERIFY(exportedTags.madeBySongMaker);
+    QCOMPARE(songKeyFromTags(exportedTags), 3);
+    QVERIFY2(lyrics::loadFor(exportedMp3, &modern, &why), qPrintable(why));
+    QCOMPARE(modern.originalKey, QStringLiteral("Eb"));
+
+    // Taken off again: no key frame, none in the lyrics; still nothing else.
+    QVERIFY2(editSavedSongDetails(keyed.projectPath, SongDetails{after.lyrics.title, after.lyrics.artist, -1},
+                                  &keyed, &error),
+             qPrintable(error));
+    QVERIFY(parseId3v2(readAll(keyed.mp3Path)).initialKey.isEmpty());
+    QVERIFY2(lyrics::loadFor(keyed.mp3Path, &modern, &why), qPrintable(why));
+    QVERIFY(modern.originalKey.isEmpty());
+    QVERIFY(loadProject(keyed.projectPath, &after, &error));
+    QCOMPARE(after.originalKey, -1);
+    QCOMPARE(mp3Audio(readAll(keyed.mp3Path)), mp3Audio(filesBefore.value(QFileInfo(keyed.mp3Path).fileName())));
+    // Renamed, the key is kept.
+    QVERIFY2(editSavedSongDetails(keyed.projectPath, SongDetails{after.lyrics.title, after.lyrics.artist, 21},
+                                  &keyed, &error),
+             qPrintable(error));
+    SavedSong renamed;
+    QVERIFY2(renameSavedSong(keyed.projectPath, QStringLiteral("Tar & Cement"), QStringLiteral("Joe Dolan"), &renamed,
+                             &error),
+             qPrintable(error));
+    QVERIFY(loadProject(renamed.projectPath, &after, &error));
+    QCOMPARE(after.originalKey, 21);  // A minor
+    QCOMPARE(parseId3v2(readAll(renamed.mp3Path)).initialKey, QStringLiteral("Am"));
+    // Nothing worked out again: a part found automatically that would not be
+    // found now is kept exactly as it was.
+    after.sections.append(SongSection{QStringLiteral("verse"), QStringLiteral("Kept"), 1000, 1500, false});
+    QVERIFY(testmedia::writeFile(renamed.projectPath, projectToJson(after)));
+    QVERIFY2(editSavedSongDetails(renamed.projectPath, SongDetails{after.lyrics.title, after.lyrics.artist, 4},
+                                  &renamed, &error),
+             qPrintable(error));
+    KaraokeProject kept;
+    QVERIFY(loadProject(renamed.projectPath, &kept, &error));
+    QCOMPARE(kept.originalKey, 4);
+    QCOMPARE(kept.sections.size(), after.sections.size());
+    QCOMPARE(kept.sections.last().label, QStringLiteral("Kept"));
+
+    // Key frames from other programs: not taken for the song's key.
+    Id3Tags other;
+    other.initialKey = QStringLiteral("Am");
+    QCOMPARE(songKeyFromTags(other), -1);
+    other.madeBySongMaker = true;
+    QCOMPARE(songKeyFromTags(other), 21);
+    other.initialKey = QStringLiteral("8B");
+    QCOMPARE(songKeyFromTags(other), -1);
 }
 
 void TestSongMakerExport::aRenameStoppedAnywhereLeavesOneWholeSong()
@@ -2273,6 +2411,18 @@ void TestSongMakerExport::aSongWithAShorterOpeningGetsTheNewLength()
         QVERIFY2(lyrics::loadFor(renamed.mp3Path, &kept, &whyNot), qPrintable(whyNot));
         QCOMPARE(kept.introMs, lyrics::kFksIntroMsBeforeRecorded);
         QCOMPARE(kept.lines[0].startMs, 1000 + kMp3LyricsOffsetMs + lyrics::kFksIntroMsBeforeRecorded);
+    }
+    // Given a key only: the same.
+    QVERIFY2(editSavedSongDetails(renamed.projectPath,
+                                  SongDetails{QStringLiteral("Clicks Renamed"), QStringLiteral("Tester"), 9}, &renamed,
+                                  &error),
+             qPrintable(error));
+    QCOMPARE(mp3Audio(readAll(renamed.mp3Path)), mp3Audio(readAll(old)));
+    {
+        KaraokeProject r;
+        QVERIFY(loadProject(renamed.projectPath, &r, &error));
+        QCOMPARE(r.introMadeMs, lyrics::kFksIntroMsBeforeRecorded);
+        QCOMPARE(r.originalKey, 9);
     }
     saved = renamed;
     QVERIFY(loadProject(saved.projectPath, &project, &error));

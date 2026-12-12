@@ -2,6 +2,7 @@
 
 #include "maker/CdgLyricsWriter.h"
 #include "lyrics/FksIntro.h"
+#include "music/MusicalKey.h"
 
 #include <algorithm>
 
@@ -62,6 +63,8 @@ lyrics::ModernLyrics modernLyricsFor(const KaraokeProject& project, const QByteA
     lyrics::ModernLyrics m;
     m.title = played.title;
     m.artist = played.artist;
+    if (const auto key = music::MusicalKey::fromIndex(project.originalKey))
+        m.originalKey = QString::fromStdString(key->name());
     m.audioFile = mp3FileName;
     m.durationMs = played.durationMs;
     m.audioSha256 = audioSha256;

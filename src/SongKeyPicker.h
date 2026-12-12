@@ -15,8 +15,10 @@ class SongKeyPicker : public QFrame {
 
 public:
     // Keys are 0-23 (music::MusicalKey::index); -1 for none.
+    // madeKeyIndex: the key given when the song was made in the Song Maker
+    // (offered like a detected one, and before it).
     SongKeyPicker(const QString& songText, int manualKeyIndex, int detectedKeyIndex,
-                  QWidget* parent = nullptr);
+                  QWidget* parent = nullptr, int madeKeyIndex = -1);
 
     // Opens above `anchor` (below it when there is no room), on screen.
     void popUpAt(QWidget* anchor);

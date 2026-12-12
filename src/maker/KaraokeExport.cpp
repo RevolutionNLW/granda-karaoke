@@ -1,5 +1,7 @@
 #include "maker/KaraokeExport.h"
 
+#include "music/MusicalKey.h"
+
 #include "cdg/CdgDecoder.h"
 #include "lyrics/ModernLyrics.h"
 #include "library/Id3Reader.h"
@@ -96,11 +98,14 @@ bool writeFile(const QString& path, const QByteArray& bytes)
 
 } // namespace
 
-QByteArray id3v2Tag(const QString& title, const QString& artist, const QString& source, const QString& songId)
+QByteArray id3v2Tag(const QString& title, const QString& artist, const QString& source, const QString& songId,
+                    const QString& originalKey)
 {
     QByteArray frames;
     appendFrame(frames, "TIT2", title);
     appendFrame(frames, "TPE1", artist);
+    if (const auto key = music::MusicalKey::parse(originalKey.toStdString()))
+        appendFrame(frames, "TKEY", QString::fromStdString(key->name()));
     if (!source.isEmpty())
         appendFrame(frames, "TXXX", kSourceDescription + QChar(0) + source);
     if (!songId.isEmpty())
@@ -289,7 +294,7 @@ Prepared prepare(const ExportSong& song)
         p.failure = QStringLiteral("the song's lyrics file is damaged");
         return p;
     }
-    p.mp3 = id3v2Tag(song.title, song.artist, song.source, song.songId) + p.audio;
+    p.mp3 = id3v2Tag(song.title, song.artist, song.source, song.songId, song.originalKey) + p.audio;
     p.source = song.source;
     p.songId = song.songId;
     // Modern lyrics go only with the audio they were made for.

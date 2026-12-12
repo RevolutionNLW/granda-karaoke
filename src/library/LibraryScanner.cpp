@@ -91,6 +91,9 @@ QJsonObject tagsJson(const Id3Tags& tags)
     result.insert(QStringLiteral("version"), tags.version);
     result.insert(QStringLiteral("hasV1"), tags.hasV1);
     result.insert(QStringLiteral("hasV2"), tags.hasV2);
+    // A Song Maker song's original key (as the user gave it), for the library.
+    if (const int key = songKeyFromTags(tags); key >= 0)
+        result.insert(QStringLiteral("originalKey"), key);
     return result;
 }
 
@@ -1931,6 +1934,7 @@ void LibraryScanner::analyseSongKeys(std::shared_ptr<SongKeyEngine> engine)
             summary.insert(QStringLiteral("analysed"), progress->analysed);
             summary.insert(QStringLiteral("confident"), progress->confident);
             summary.insert(QStringLiteral("manual"), progress->manual);
+            summary.insert(QStringLiteral("made"), progress->made);
         }
         emit songKeyBatchFinished(summary);
     };

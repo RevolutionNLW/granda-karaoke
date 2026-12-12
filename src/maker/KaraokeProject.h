@@ -72,6 +72,11 @@ struct KaraokeProject {
     // Which song this is (see songIdentity): given when it is first saved,
     // never changed. Empty in songs saved before it existed.
     QString songId;
+    // The key the original recording is in, as the user gave it (0-23,
+    // music::MusicalKey::index; -1 not set). Only a note about the song:
+    // nothing is worked out from it, and it is not the Key (transpose)
+    // setting the song is played at.
+    int originalKey = -1;
     QDateTime created;
     QDateTime modified;
 };
@@ -99,6 +104,9 @@ inline constexpr int kMaxProjectCountIns = 500;
 inline constexpr int kMaxProjectSections = 1000;
 inline constexpr int kMaxProjectVoiceSpans = 50000;
 inline constexpr int kMaxProjectHeardWords = 50000;
+
+// The song's original key as written ("F#m", "Bb"), or empty when not set.
+QString originalKeyName(const KaraokeProject& project);
 
 // Which song this is, whatever it is called (it does not change when its
 // title, artist, words or music do): its songId; for a song saved before

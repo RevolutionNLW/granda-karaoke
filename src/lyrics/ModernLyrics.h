@@ -56,6 +56,10 @@ struct ModernLyrics {
 
     QString title;
     QString artist;
+    // The key the original recording is in, as given when the song was made
+    // ("F#m", "Bb": music::MusicalKey::name), or empty. Not the Key
+    // (transpose) setting the song is played at.
+    QString originalKey;
     QString audioFile;        // the MP3's file name when exported
     qint64 durationMs = 0;
     QByteArray audioSha256;   // of the MP3's MPEG audio (tags excluded)

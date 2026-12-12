@@ -151,6 +151,7 @@ private slots:
     void cleanup();
     void withoutTheEngineNothingCanBeMade();
     void aTypedSongIsMadeReviewedAndSaved();
+    void theOriginalKeyGoesWithANewSong();
     void theOpeningCanBeTurnedOffAndOnAgain();
     void wordsWrittenByListening();
     void aLineNotHeardIsTimedByHand();
@@ -310,6 +311,45 @@ void TestSongMakerDialog::aTypedSongIsMadeReviewedAndSaved()
     QCOMPARE(project.sourcePath, m_song);
     QCOMPARE(project.sourceSha256.size(), 32);
     QCOMPARE(readAll(m_song), original);
+}
+
+void TestSongMakerDialog::theOriginalKeyGoesWithANewSong()
+{
+    // Not set unless chosen; every key, major then minor, with its usual
+    // spelling (and the other name of a black note).
+    QTest::mouseClick(m_dialog->newSongButton(), Qt::LeftButton);
+    QComboBox* keys = m_dialog->newKeyBox();
+    QCOMPARE(keys->currentData().toInt(), -1);
+    QCOMPARE(keys->currentText(), QStringLiteral("Not set"));
+    QStringList labels;
+    for (int i = 0; i < keys->count(); ++i) {
+        if (keys->itemData(i).isValid())
+            labels << keys->itemText(i);
+    }
+    QCOMPARE(labels.size(), 25);
+    QCOMPARE(labels.mid(1, 12), (QStringList{"C major", "Db major (C#)", "D major", "Eb major (D#)", "E major",
+                                             "F major", "F# major (Gb)", "G major", "Ab major (G#)", "A major",
+                                             "Bb major (A#)", "B major"}));
+    QCOMPARE(labels.mid(13), (QStringList{"C minor", "C# minor (Db)", "D minor", "Eb minor (D#)", "E minor",
+                                          "F minor", "F# minor (Gb)", "G minor", "G# minor (Ab)", "A minor",
+                                          "Bb minor (A#)", "B minor"}));
+    keys->setCurrentIndex(keys->findData(18));  // F# minor
+    m_dialog->setMusicFile(m_song);
+    m_dialog->titleEdit()->setText(QStringLiteral("Keyed"));
+    m_dialog->lyricsEdit()->setPlainText(QStringLiteral("a little tune"));
+    QTest::mouseClick(m_dialog->startButton(), Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(m_dialog->page(), SongMakerDialog::Page::Review, 30000);
+    CLICK_SAVE(m_dialog);
+    QCOMPARE(m_dialog->page(), SongMakerDialog::Page::Songs);
+    const QDir folder(QDir(m_dialog->songsFolder()).filePath(QStringLiteral("Test Band - Keyed")));
+    KaraokeProject project;
+    QVERIFY(loadProject(folder.filePath(QStringLiteral("Test Band - Keyed.fksproj")), &project, nullptr));
+    QCOMPARE(project.originalKey, 18);
+    QCOMPARE(parseId3v2(readAll(folder.filePath(QStringLiteral("Test Band - Keyed.mp3")))).initialKey,
+             QStringLiteral("F#m"));
+    // The next new song starts without one.
+    QTest::mouseClick(m_dialog->newSongButton(), Qt::LeftButton);
+    QCOMPARE(m_dialog->newKeyBox()->currentData().toInt(), -1);
 }
 
 void TestSongMakerDialog::theOpeningCanBeTurnedOffAndOnAgain()
@@ -730,10 +770,13 @@ void TestSongMakerDialog::songDetailsAreEditedAfterSaving()
     QVERIFY(m_dialog->detailsButton()->isEnabled());
     SongMakerDialog::Context context = m_context;
     QStringList offered;
-    context.askDetails = [&](QString* title, QString* artist) {
+    int offeredKey = -2;
+    context.askDetails = [&](QString* title, QString* artist, int* key) {
         offered << *title << *artist;
+        offeredKey = *key;
         *title = QStringLiteral("Diamonds & Roses");
         *artist = QStringLiteral("Kingfishr");
+        *key = 10;  // Bb major
         return true;
     };
     SongMakerDialog window(context);
@@ -742,6 +785,9 @@ void TestSongMakerDialog::songDetailsAreEditedAfterSaving()
     m_released.clear();
     QTest::mouseClick(window.detailsButton(), Qt::LeftButton);
     QCOMPARE(offered, (QStringList{before.lyrics.title, before.lyrics.artist}));
+    QCOMPARE(offeredKey, -1);
+    QVERIFY2(window.statusLabel()->text().contains(QStringLiteral("Its original key is now Bb major.")),
+             qPrintable(window.statusLabel()->text()));
     QVERIFY2(window.statusLabel()->text().contains(QStringLiteral("is now \"Kingfishr – Diamonds & Roses\"")),
              qPrintable(window.statusLabel()->text()));
     QCOMPARE(m_released.size(), 1);  // the main window let go of it first
@@ -834,6 +880,25 @@ void TestSongMakerDialog::songDetailsAreEditedAfterSaving()
     m_questions.clear();
     QVERIFY(window.exportSelectedSongs().contains(QStringLiteral("already there")));
     QCOMPARE(m_questions.size(), 1);  // (only the summary)
+
+    // The key alone: the same song, the same sound; its tag follows.
+    {
+        KaraokeProject keyed;
+        QVERIFY(loadProject(newPath, &keyed, nullptr));
+        QCOMPARE(keyed.originalKey, 10);
+        const QString mp3 = QFileInfo(newPath).dir().filePath(playedMp3File(keyed));
+        const QByteArray audio = mp3Audio(readAll(mp3));
+        QVERIFY2(window.editSongDetails(newPath, keyed.lyrics.title, keyed.lyrics.artist, 3),
+                 qPrintable(window.statusLabel()->text()));
+        QVERIFY2(window.statusLabel()->text().startsWith(
+                     QStringLiteral("The original key of \"Kingfishr – Diamonds & Roses\" is now Eb major.")),
+                 qPrintable(window.statusLabel()->text()));
+        QVERIFY(QFileInfo::exists(newPath));
+        QCOMPARE(mp3Audio(readAll(mp3)), audio);
+        QCOMPARE(parseId3v2(readAll(mp3)).initialKey, QStringLiteral("Eb"));
+        QVERIFY(window.editSongDetails(newPath, keyed.lyrics.title, keyed.lyrics.artist, 3));
+        QCOMPARE(window.statusLabel()->text(), QStringLiteral("Nothing was changed."));
+    }
 
     // A song open in the editor: refused, nothing changed.
     QVERIFY(window.editSong(newPath));

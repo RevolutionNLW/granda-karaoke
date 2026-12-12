@@ -43,7 +43,7 @@ add_library(fks_lyrics STATIC
     src/lyrics/ModernLyrics.h
 )
 target_include_directories(fks_lyrics PUBLIC src)
-target_link_libraries(fks_lyrics PUBLIC Qt6::Core Qt6::Gui)
+target_link_libraries(fks_lyrics PUBLIC fks_music Qt6::Core Qt6::Gui)
 # The approved logo for the FKS opening (made from packaging/icon/app-icon-master.png).
 qt_add_resources(fks_lyrics fks_branding PREFIX "/branding" BASE resources/branding
     FILES resources/branding/fks-logo-512.png)

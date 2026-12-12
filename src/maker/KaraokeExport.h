@@ -16,8 +16,11 @@ namespace maker {
 // An ID3v2.3 tag with title (TIT2) and artist (TPE1), UTF-16 text, and
 // (when given) which recording the song was made from (TXXX "FKS Source").
 // songId (when given): which song (songIdentity), TXXX "FKS Song".
+// originalKey (when given, "F#m" as music::MusicalKey::name): the key of the
+// original recording, as the standard key frame (TKEY: at most three letters,
+// "#"/"b" and "m" for minor - what other programs read too).
 QByteArray id3v2Tag(const QString& title, const QString& artist, const QString& source = {},
-                    const QString& songId = {});
+                    const QString& songId = {}, const QString& originalKey = {});
 // The "FKS Source" an MP3's ID3v2 tag records; empty if none.
 QString id3Source(const QByteArray& file);
 // The "FKS Song" an MP3's ID3v2 tag records; empty if none.
@@ -51,6 +54,9 @@ struct ExportSong {
     // a former name is known to be this song's.
     QStringList formerNames;
     QString songId;
+    // The key the original recording is in ("F#m"; KaraokeProject::
+    // originalKey), written into the MP3 as its key (TKEY), or empty.
+    QString originalKey;
 };
 
 struct ExportOutcome {

@@ -1,5 +1,7 @@
 #include "lyrics/ModernLyrics.h"
 
+#include "music/MusicalKey.h"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -105,6 +107,9 @@ bool parse(const QByteArray& json, ModernLyrics* out, QString* error)
     ModernLyrics l;
     l.title = root.value(QStringLiteral("title")).toString().left(300);
     l.artist = root.value(QStringLiteral("artist")).toString().left(300);
+    // (Optional; one that cannot be read is left out, not a broken file.)
+    if (const auto key = music::MusicalKey::parse(root.value(QStringLiteral("originalKey")).toString().left(16).toStdString()))
+        l.originalKey = QString::fromStdString(key->name());
     l.style = root.value(QStringLiteral("display")).toObject().value(QStringLiteral("style")).toString(l.style).left(40);
     l.intro = root.value(QStringLiteral("display")).toObject().value(QStringLiteral("intro")).toString().left(40);
     // The parts every file must have, of the right kind (a file without
@@ -260,7 +265,7 @@ QByteArray serialize(const ModernLyrics& l)
     QJsonArray anchors;
     for (const TimingAnchor& a : l.timing.anchors)
         anchors.append(QJsonObject{{QStringLiteral("beat"), a.beat}, {QStringLiteral("ms"), a.ms}});
-    const QJsonObject root{
+    QJsonObject root{
         {QStringLiteral("format"), QLatin1String(kFormat)},
         {QStringLiteral("version"), ModernLyrics::kVersion},
         {QStringLiteral("title"), l.title},
@@ -279,6 +284,8 @@ QByteArray serialize(const ModernLyrics& l)
         {QStringLiteral("countIns"), countIns},
         {QStringLiteral("display"), QJsonObject{{QStringLiteral("style"), l.style}, {QStringLiteral("intro"), l.intro}}},
     };
+    if (const auto key = music::MusicalKey::parse(l.originalKey.toStdString()))
+        root.insert(QStringLiteral("originalKey"), QString::fromStdString(key->name()));
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 

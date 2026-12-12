@@ -103,6 +103,9 @@ struct SongKeyInfo {
     double confidence = 0.0;
     // Chosen by the user (trusted metadata), -1 for none. Always wins.
     int manualKeyIndex = -1;
+    // Given when the song was made in the Song Maker (its MP3's key, see
+    // songKeyFromTags), -1 for none. Wins over a detected key.
+    int madeKeyIndex = -1;
 
     bool isManual() const { return manualKeyIndex >= 0; }
     // A detected key is shown only when confident.
@@ -110,8 +113,12 @@ struct SongKeyInfo {
     {
         return status == QLatin1String("confident") && keyIndex >= 0 ? keyIndex : -1;
     }
-    // The key to show: the user's, else a confident detected one, else none.
-    int shownKeyIndex() const { return isManual() ? manualKeyIndex : detectedKeyIndex(); }
+    // The key to show: the user's, else the one the song was made with, else
+    // a confident detected one, else none.
+    int shownKeyIndex() const
+    {
+        return isManual() ? manualKeyIndex : madeKeyIndex >= 0 ? madeKeyIndex : detectedKeyIndex();
+    }
     bool shown() const { return shownKeyIndex() >= 0; }
 };
 
@@ -122,6 +129,7 @@ struct SongKeySummary {
     qint64 analysed = 0;
     qint64 confident = 0;
     qint64 manual = 0;  // songs with an original key chosen by hand
+    qint64 made = 0;    // others with the key given when made in the Song Maker
 
     qint64 remaining() const { return total > analysed ? total - analysed : 0; }
 };

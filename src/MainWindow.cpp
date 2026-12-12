@@ -649,7 +649,7 @@ void MainWindow::updateKeyColumn()
         return;
     const auto summary = m_libraryController->songKeySummary();
     const bool available = m_libraryController->songKeyAnalysisEnabled()
-        || (summary && (summary->confident > 0 || summary->manual > 0));
+        || (summary && (summary->confident > 0 || summary->manual > 0 || summary->made > 0));
     m_library->setKeyColumnAvailable(available);
     // The playlists show keys exactly when the library can.
     if (m_playlistView)

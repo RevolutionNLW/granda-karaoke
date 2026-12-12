@@ -6,6 +6,7 @@
 #include "maker/KaraokeExport.h"
 #include "maker/IntroAudio.h"
 #include "lyrics/FksIntro.h"
+#include "music/MusicalKey.h"
 #include "library/Id3Reader.h"
 
 #include <QCryptographicHash>
@@ -62,7 +63,8 @@ bool writeSongFiles(KaraokeProject& project, const QByteArray& music, const QByt
     project.lyricsFile = base + QStringLiteral(".cdg");
     const QString modernFile = base + QStringLiteral(".fkslyrics");
     const QByteArray playedAudio = intro ? introAudio : music;
-    const QByteArray mp3 = id3v2Tag(project.lyrics.title, project.lyrics.artist) + playedAudio;
+    const QByteArray mp3 =
+        id3v2Tag(project.lyrics.title, project.lyrics.artist, {}, {}, originalKeyName(project)) + playedAudio;
     // Moved by exactly the opening the MP3 that plays has.
     const PlaybackIntro shift{intro ? project.introMadeMs : 0};
     const QByteArray cdg = cdgFor(project, shift);
@@ -325,7 +327,7 @@ namespace {
 // same name (newName empty or the folder's own) or a new one.
 bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QString* error,
                       const QString& newInstrumentalMp3, const IntroMp3& intro, QString newName = {},
-                      SavedSong* saved = nullptr)
+                      SavedSong* saved = nullptr, bool detailsOnly = false)
 {
     const auto fail = [error](const QString& why) {
         if (error)
@@ -343,6 +345,9 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
     if (newName.isEmpty())
         newName = name;
     const bool renaming = newName != name;
+    // Only its details changed (Edit Song Details): nothing about the music
+    // or the times is made or worked out again.
+    const bool asItIs = renaming || detailsOnly;
     const QString musicPath = newInstrumentalMp3.isEmpty() ? song.filePath(project.instrumentalFile) : newInstrumentalMp3;
     const QByteArray audio = mp3Audio(readAll(musicPath));
     if (audio.isEmpty())
@@ -352,7 +357,7 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
     // one) - or, renamed only, with any length (kept exactly as it is).
     QByteArray introAudio;
     if (project.fksIntro && project.introMadeFrom == QCryptographicHash::hash(audio, QCryptographicHash::Sha256)
-        && (renaming || project.introMadeMs == lyrics::kFksIntroMs) && project.introMadeMs > 0
+        && (asItIs || project.introMadeMs == lyrics::kFksIntroMs) && project.introMadeMs > 0
         && project.instrumentalFile != playedMp3File(project))
         introAudio = mp3Audio(readAll(song.filePath(playedMp3File(project))));
     // The voice alone goes with it, if the song has it (only ever beside it).
@@ -374,7 +379,7 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
     // version may have other names: they keep them unless it is renamed).
     const QString base = renaming ? newName : info.completeBaseName();
     // Renamed only: every time stays exactly as it is (nothing worked out again).
-    if (!writeSongFiles(project, audio, introAudio, staging.path(), base, error, voice, !renaming))
+    if (!writeSongFiles(project, audio, introAudio, staging.path(), base, error, voice, !asItIs))
         return false;
     const QString previous = previousFolder.filePath(name);
     const QString journal = renameJournal(parent.path(), name);
@@ -444,6 +449,21 @@ bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString
 bool renameSavedSong(const QString& projectPath, const QString& title, const QString& artist, SavedSong* saved,
                      QString* error, const IntroMp3& intro)
 {
+    KaraokeProject project;
+    QString why;
+    if (!loadProject(projectPath, &project, &why)) {
+        if (error)
+            *error = why;
+        return false;
+    }
+    return editSavedSongDetails(projectPath, SongDetails{title, artist, project.originalKey}, saved, error, intro);
+}
+
+bool editSavedSongDetails(const QString& projectPath, const SongDetails& details, SavedSong* saved, QString* error,
+                          const IntroMp3& intro)
+{
+    const QString& title = details.title;
+    const QString& artist = details.artist;
     const auto fail = [error](const QString& why) {
         if (error)
             *error = why;
@@ -472,6 +492,7 @@ bool renameSavedSong(const QString& projectPath, const QString& title, const QSt
     }
     project.lyrics.title = newTitle;
     project.lyrics.artist = newArtist;
+    project.originalKey = music::MusicalKey::fromIndex(details.originalKey) ? details.originalKey : -1;
     // Its new name: its own (perhaps only differently written), or the first
     // free one (another song's, or an old copy kept aside, is not free).
     const QString base = songFileBase(newArtist, newTitle);
@@ -485,7 +506,7 @@ bool renameSavedSong(const QString& projectPath, const QString& title, const QSt
     }
     if (newName.isEmpty())
         return fail(QStringLiteral("no free name for %1").arg(base));
-    if (!rewriteSavedSong(project, projectPath, error, {}, intro, newName, saved))
+    if (!rewriteSavedSong(project, projectPath, error, {}, intro, newName, saved, true))
         return false;
     if (saved && newName != base)
         saved->note = QStringLiteral("saved as \"%1\": another song already had that name").arg(newName);

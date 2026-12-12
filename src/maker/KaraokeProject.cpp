@@ -5,6 +5,7 @@
 
 #include "lyrics/FksIntro.h"
 #include "lyrics/ModernLyrics.h"
+#include "music/MusicalKey.h"
 
 #include <QFileInfo>
 
@@ -139,6 +140,12 @@ void updateAutomaticTiming(KaraokeProject& project)
     project.sections = sections;
 }
 
+QString originalKeyName(const KaraokeProject& project)
+{
+    const auto key = music::MusicalKey::fromIndex(project.originalKey);
+    return key ? QString::fromStdString(key->name()) : QString();
+}
+
 QString songIdentity(const KaraokeProject& project)
 {
     if (!project.songId.isEmpty())
@@ -230,6 +237,8 @@ QByteArray projectToJson(const KaraokeProject& project)
         root.insert(QStringLiteral("formerNames"), QJsonArray::fromStringList(project.formerNames));
     if (!project.songId.isEmpty())
         root.insert(QStringLiteral("songId"), project.songId);
+    if (const auto key = music::MusicalKey::fromIndex(project.originalKey))
+        root.insert(QStringLiteral("originalKey"), QString::fromStdString(key->name()));
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -372,6 +381,10 @@ bool projectFromJson(const QByteArray& json, KaraokeProject* project, QString* e
         if (!key.isEmpty() && key.size() <= 200)
             p.checked.append(key);
     }
+    // (One that cannot be read is left unset: the song is still the song.)
+    if (const auto key = music::MusicalKey::parse(
+            root.value(QStringLiteral("originalKey")).toString().left(16).toStdString()))
+        p.originalKey = key->index();
     const QString songId = root.value(QStringLiteral("songId")).toString();
     if (songId.size() <= 64 && !songId.contains(QLatin1Char('\n')))
         p.songId = songId;

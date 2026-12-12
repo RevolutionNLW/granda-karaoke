@@ -1,4 +1,5 @@
 #include "SongMakerDialog.h"
+#include "music/MusicalKey.h"
 #include <QFormLayout>
 #include <QDialogButtonBox>
 #include <QEventLoop>
@@ -71,6 +72,51 @@
 using namespace maker;
 
 namespace {
+
+// "Original key": the key the original recording is in, if known - a note
+// about the song (shown in the library), never the Key (transpose) setting
+// and never used to change the music. Not set, then the major keys and the
+// minor keys, each with the program's usual spelling and, for the black
+// notes, its other name: "Db major (C#)". Data: 0-23, -1 not set.
+QComboBox* originalKeyBox(QWidget* parent, int keyIndex)
+{
+    auto* box = new QComboBox(parent);
+    box->setObjectName(QStringLiteral("originalKey"));
+    box->setAccessibleName(QStringLiteral("Original key"));
+    box->setToolTip(QStringLiteral("The key the original recording is in, if you know it. It is only a note about "
+                                   "the song: the music and the Key setting it is sung at are not changed."));
+    box->addItem(QStringLiteral("Not set"), -1);
+    static const char* const sharps[12] = {"", "C#", "", "D#", "", "", "F#", "", "G#", "", "A#", ""};
+    static const char* const flats[12] = {"", "Db", "", "Eb", "", "", "Gb", "", "Ab", "", "Bb", ""};
+    for (const bool minor : {false, true}) {
+        box->insertSeparator(box->count());
+        for (int tonic = 0; tonic < 12; ++tonic) {
+            const music::MusicalKey key{tonic, minor};
+            QString note = QString::fromStdString(key.name());
+            if (minor)
+                note.chop(1);
+            QString label = note + (minor ? QStringLiteral(" minor") : QStringLiteral(" major"));
+            if (note.size() == 2)  // a black note: its other name too
+                label += QStringLiteral(" (%1)").arg(
+                    QLatin1String(note.endsWith(QLatin1Char('#')) ? flats[tonic] : sharps[tonic]));
+            box->addItem(label, key.index());
+        }
+    }
+    const int at = box->findData(keyIndex);
+    box->setCurrentIndex(at >= 0 ? at : 0);
+    return box;
+}
+
+QString originalKeyLabel(int keyIndex)
+{
+    const auto key = music::MusicalKey::fromIndex(keyIndex);
+    if (!key)
+        return QStringLiteral("not set");
+    QString note = QString::fromStdString(key->name());
+    if (key->minor)
+        note.chop(1);
+    return note + (key->minor ? QStringLiteral(" minor") : QStringLiteral(" major"));
+}
 
 // A project's music method ("" is the first way) from the engine's name.
 QString projectMethod(const QString& method) { return projectMusicMethod(method); }
@@ -357,6 +403,7 @@ QWidget* SongMakerDialog::buildSongsPage()
         m_fileLabel->setText(QStringLiteral("No music chosen yet"));
         m_title->clear();
         m_artist->clear();
+        m_newKey->setCurrentIndex(0);  // not set
         m_lyricsText->clear();
         m_advancedButton->setChecked(false);  // the words given, the choice hidden
         m_newMethod->setCurrentIndex(0);       // Combined, the usual way
@@ -534,15 +581,16 @@ void SongMakerDialog::editSelectedDetails()
     }
     QString title = project.lyrics.title;
     QString artist = project.lyrics.artist;
-    if (!askDetails(&title, &artist))
+    int originalKey = project.originalKey;
+    if (!askDetails(&title, &artist, &originalKey))
         return;
-    editSongDetails(paths.first(), title, artist);
+    editSongDetails(paths.first(), title, artist, originalKey);
 }
 
-bool SongMakerDialog::askDetails(QString* title, QString* artist)
+bool SongMakerDialog::askDetails(QString* title, QString* artist, int* originalKey)
 {
     if (m_context.askDetails)
-        return m_context.askDetails(title, artist);
+        return m_context.askDetails(title, artist, originalKey);
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("Edit Song Details"));
     auto* form = new QFormLayout(&dialog);
@@ -553,8 +601,10 @@ bool SongMakerDialog::askDetails(QString* title, QString* artist)
     titleEdit->setMinimumWidth(320);
     form->addRow(QStringLiteral("Title:"), titleEdit);
     form->addRow(QStringLiteral("Artist:"), artistEdit);
-    auto* hint = label(QStringLiteral("The song's files are renamed to match. The words, timing and music stay "
-                                      "exactly as they are."),
+    auto* keyBox = originalKeyBox(&dialog, *originalKey);
+    form->addRow(QStringLiteral("Original key:"), keyBox);
+    auto* hint = label(QStringLiteral("A new title or artist renames the song's files to match. The words, timing "
+                                      "and music stay exactly as they are."),
                        &dialog, QStringLiteral("settingsHint"));
     hint->setWordWrap(true);
     form->addRow(hint);
@@ -571,10 +621,12 @@ bool SongMakerDialog::askDetails(QString* title, QString* artist)
         return false;
     *title = titleEdit->text();
     *artist = artistEdit->text();
+    *originalKey = keyBox->currentData().toInt();
     return true;
 }
 
-bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString& title, const QString& artist)
+bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString& title, const QString& artist,
+                                      std::optional<int> originalKey)
 {
     KaraokeProject project;
     QString error;
@@ -584,7 +636,9 @@ bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString&
     }
     const QString before = songName(project);
     // Open in the editor, or with changes not saved: those go first.
-    if ((!m_projectPath.isEmpty() && QFileInfo(m_projectPath) == QFileInfo(projectPath))
+    // (Left without changes, a song is not open any more: m_projectPath
+    // only names the last one opened.)
+    if ((page() == Page::Review && !m_projectPath.isEmpty() && QFileInfo(m_projectPath) == QFileInfo(projectPath))
         || QFileInfo::exists(autosavePath(projectPath))) {
         setStatus(QStringLiteral("\"%1\" has changes that are not saved yet. Open it (Change Words and Timing), save "
                                  "or leave them, then edit its details.")
@@ -592,7 +646,11 @@ bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString&
                   true);
         return false;
     }
-    if (title.simplified() == project.lyrics.title && artist.simplified() == project.lyrics.artist
+    int key = project.originalKey;  // (kept unless given)
+    if (originalKey)
+        key = music::MusicalKey::fromIndex(*originalKey) ? *originalKey : -1;
+    const bool keyChanged = key != project.originalKey;
+    if (title.simplified() == project.lyrics.title && artist.simplified() == project.lyrics.artist && !keyChanged
         && songFileBase(project.lyrics.artist, project.lyrics.title) == QFileInfo(projectPath).dir().dirName()) {
         setStatus(QStringLiteral("Nothing was changed."));
         return true;
@@ -604,7 +662,7 @@ bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString&
     setStatus(QStringLiteral("Changing the song's details…"));
     QApplication::setOverrideCursor(Qt::WaitCursor);
     SavedSong saved;
-    const bool done = renameSavedSong(projectPath, title, artist, &saved, &error);
+    const bool done = editSavedSongDetails(projectPath, SongDetails{title, artist, key}, &saved, &error);
     QApplication::restoreOverrideCursor();
     if (!done) {
         qCWarning(lcUi).noquote() << "Song Maker: details of" << projectPath << "not changed:" << error;
@@ -621,7 +679,13 @@ bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString&
             break;
         }
     }
-    QString status = QStringLiteral("\"%1\" is now \"%2\".").arg(before, songName(now));
+    const QString keyNow = now.originalKey >= 0 ? QStringLiteral("now %1").arg(originalKeyLabel(now.originalKey))
+                                                : QStringLiteral("no longer set");
+    QString status = songName(now) == before
+        ? QStringLiteral("The original key of \"%1\" is %2.").arg(before, keyNow)
+        : QStringLiteral("\"%1\" is now \"%2\".").arg(before, songName(now));
+    if (songName(now) != before && keyChanged)
+        status += QStringLiteral(" Its original key is %1.").arg(keyNow);
     if (!saved.note.isEmpty())
         status += QStringLiteral(" (It was %1.)").arg(saved.note);
     if (project.fksIntro && project.introMadeMs <= 0 && now.introMadeMs > 0)
@@ -875,7 +939,7 @@ QString SongMakerDialog::exportTo(const QStringList& projectPaths, const QString
                          .arg(songName(project));
         songs.append(ExportSong{dir.filePath(played), dir.filePath(project.lyricsFile), project.lyrics.title,
                                 project.lyrics.artist, modern, QString::fromLatin1(project.sourceSha256.toHex()),
-                                project.formerNames, songIdentity(project)});
+                                project.formerNames, songIdentity(project), originalKeyName(project)});
         names << songName(project);
     }
 
@@ -1021,6 +1085,10 @@ QWidget* SongMakerDialog::buildNewPage()
     m_artist->setPlaceholderText(QStringLiteral("Artist"));
     names->addWidget(m_title, 1);
     names->addWidget(m_artist, 1);
+    // (On the same row: the page fits a laptop screen at 150 %.)
+    m_newKey = originalKeyBox(page, -1);
+    names->addWidget(label(QStringLiteral("Original key:"), page));
+    names->addWidget(m_newKey);
     layout->addLayout(names);
     // The words: given by the user, kept exactly as given (spelling, order,
     // every repeat); the computer only finds when each one is sung.
@@ -1308,6 +1376,7 @@ void SongMakerDialog::onJobFinished()
     m_project = KaraokeProject{};
     m_project.lyrics.title = m_title->text().trimmed();
     m_project.lyrics.artist = m_artist->text().trimmed();
+    m_project.originalKey = m_newKey->currentData().toInt();
     m_project.lyrics.durationMs = job->durationMs();
     m_project.sourcePath = m_musicFile;
     m_project.sourceSize = QFileInfo(m_musicFile).size();

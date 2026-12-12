@@ -113,6 +113,7 @@ class TestModernLyrics : public QObject {
 
 private slots:
     void roundTrip();
+    void theOriginalKeyIsOptional();
     void doubtfulFilesAreRefused();
     void sidecarIsFoundBesideTheMp3();
     void mp3AudioIgnoresTags();
@@ -155,6 +156,31 @@ void TestModernLyrics::roundTrip()
     QCOMPARE(back.countIns[0].beatsMs.size(), 4);
     QCOMPARE(back.timing.anchors[1].ms, qint64(52000));
     QCOMPARE(back.offsetMs, qint64(26));
+}
+
+void TestModernLyrics::theOriginalKeyIsOptional()
+{
+    // Absent from a file without one (and files from before it existed read
+    // as before); written in the program's spelling; one that cannot be read
+    // is left out, never a reason to refuse the lyrics.
+    ModernLyrics m = song();
+    QVERIFY(!QJsonDocument::fromJson(serialize(m)).object().contains(QStringLiteral("originalKey")));
+    ModernLyrics back;
+    QString error;
+    QVERIFY2(parse(serialize(m), &back, &error), qPrintable(error));
+    QVERIFY(back.originalKey.isEmpty());
+    m.originalKey = QStringLiteral("A# minor");
+    QJsonObject root = QJsonDocument::fromJson(serialize(m)).object();
+    QCOMPARE(root.value(QStringLiteral("originalKey")).toString(), QStringLiteral("Bbm"));
+    QCOMPARE(root.value(QStringLiteral("version")).toInt(), 1);
+    QVERIFY2(parse(serialize(m), &back, &error), qPrintable(error));
+    QCOMPARE(back.originalKey, QStringLiteral("Bbm"));
+    root.insert(QStringLiteral("originalKey"), QStringLiteral("not a key"));
+    QVERIFY2(parse(QJsonDocument(root).toJson(), &back, &error), qPrintable(error));
+    QVERIFY(back.originalKey.isEmpty());
+    root.insert(QStringLiteral("originalKey"), 7);
+    QVERIFY2(parse(QJsonDocument(root).toJson(), &back, &error), qPrintable(error));
+    QVERIFY(back.originalKey.isEmpty());
 }
 
 void TestModernLyrics::doubtfulFilesAreRefused()

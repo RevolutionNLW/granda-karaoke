@@ -2593,7 +2593,8 @@ namespace {
 // and only its own key: never another recording's. %1 picks the songs; the
 // first row of each song is its copy.
 const char* const kSongKeySql =
-    "SELECT so.id,k.status,k.key_index,k.confidence,so.manual_original_key FROM songs so "
+    "SELECT so.id,k.status,k.key_index,k.confidence,so.manual_original_key,"
+    "json_extract(mf.raw_tags_json,'$.originalKey') FROM songs so "
     "JOIN sources s ON s.song_id=so.id AND s.kind='loose_cdg' "
     "JOIN library_roots r ON r.id=s.root_id "
     "JOIN files mf ON mf.id=s.mp3_file_id JOIN files gf ON gf.id=s.graphics_file_id "
@@ -2605,13 +2606,16 @@ const char* const kSongKeySql =
 // The key of the row the query is on, if anything is known.
 std::optional<SongKeyInfo> songKeyOf(const QSqlQuery& query)
 {
-    if (query.value(1).isNull() && query.value(4).isNull())
+    const QVariant made = query.value(5);
+    const int madeKey = made.isNull() ? -1 : made.toInt();
+    if (query.value(1).isNull() && query.value(4).isNull() && (madeKey < 0 || madeKey > 23))
         return std::nullopt;
     SongKeyInfo info;
     info.status = query.value(1).toString();
     info.keyIndex = query.value(2).isNull() ? -1 : query.value(2).toInt();
     info.confidence = query.value(3).toDouble();
     info.manualKeyIndex = query.value(4).isNull() ? -1 : query.value(4).toInt();
+    info.madeKeyIndex = madeKey >= 0 && madeKey <= 23 ? madeKey : -1;
     return info;
 }
 
@@ -2675,6 +2679,21 @@ qint64 manualKeyCount(const QSqlDatabase& database)
         : 0;
 }
 
+// Playable songs of the active music folder whose MP3 gives the key they were
+// made with in the Song Maker, and not given one by hand.
+qint64 madeKeyCount(const QSqlDatabase& database)
+{
+    QSqlQuery query(database);
+    return query.exec(QStringLiteral(
+               "SELECT count(DISTINCT so.id) FROM songs so JOIN sources s ON s.song_id=so.id "
+               "JOIN library_roots r ON r.id=s.root_id AND r.active=1 JOIN files m ON m.id=s.mp3_file_id "
+               "WHERE so.manual_original_key IS NULL AND s.kind='loose_cdg' AND s.playable=1 AND m.present=1 "
+               "AND json_extract(m.raw_tags_json,'$.originalKey') IS NOT NULL"))
+            && query.next()
+        ? query.value(0).toLongLong()
+        : 0;
+}
+
 } // namespace
 
 std::optional<SongKeySummary> Catalogue::songKeySummaryOn(const QSqlDatabase& database,
@@ -2701,6 +2720,7 @@ std::optional<SongKeySummary> Catalogue::songKeySummaryOn(const QSqlDatabase& da
     summary.analysed = query.value(1).toLongLong();
     summary.confident = query.value(2).toLongLong();
     summary.manual = manualKeyCount(database);
+    summary.made = madeKeyCount(database);
     return summary;
 }
 
@@ -2751,6 +2771,7 @@ std::optional<SongKeySummary> Catalogue::readSongKeySummary(const QString& datab
                     result = SongKeySummary{};
                     result->total = count.value(0).toLongLong();
                     result->manual = manualKeyCount(database);
+                    result->made = madeKeyCount(database);
                 } else if (error) {
                     *error = count.lastError().text();
                 }

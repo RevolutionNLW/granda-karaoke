@@ -13,6 +13,7 @@
 #include <QPointer>
 
 #include <functional>
+#include <optional>
 
 class QButtonGroup;
 class QCheckBox;
@@ -68,9 +69,10 @@ public:
         // the ticked changes (tests tick and answer without a window);
         // default: the dialog, shown until it is closed.
         std::function<bool(RefineTimingDialog& dialog)> reviewRefinement;
-        // Edit Song Details: asks for the title and artist (given: the song's
-        // now); true to use them. Default: a small window with both.
-        std::function<bool(QString* title, QString* artist)> askDetails;
+        // Edit Song Details: asks for the title, artist and original key
+        // (given: the song's now; key -1 not set); true to use them.
+        // Default: a small window with all three.
+        std::function<bool(QString* title, QString* artist, int* originalKey)> askDetails;
     };
 
     explicit SongMakerDialog(Context context, QWidget* parent = nullptr);
@@ -155,10 +157,14 @@ public:
     QPushButton* exportButton() const { return m_export; }
     QPushButton* detailsButton() const { return m_details; }
     QPushButton* playButton() const { return m_play; }
-    // Edit Song Details: gives a saved song another title and artist (its
-    // folder, files, tags and lyrics follow; nothing is made again). Shows
-    // and returns whether it was done.
-    bool editSongDetails(const QString& projectPath, const QString& title, const QString& artist);
+    // Edit Song Details: gives a saved song another title, artist or
+    // original key (its folder, files, tags and lyrics follow; nothing is
+    // made again). originalKey: 0-23, -1 not set, none to keep the song's.
+    // Shows and returns whether it was done.
+    bool editSongDetails(const QString& projectPath, const QString& title, const QString& artist,
+                         std::optional<int> originalKey = std::nullopt);
+    // Make a New Song: the original key chosen (data: 0-23, -1 not set).
+    QComboBox* newKeyBox() const { return m_newKey; }
     void refreshSongs();
     // Before the program closes: true if the window may go (a song being
     // made is stopped after asking; unsaved changes are saved or dropped as
@@ -188,7 +194,7 @@ private:
     void playSelected();
     void editSelected();
     void editSelectedDetails();
-    bool askDetails(QString* title, QString* artist);
+    bool askDetails(QString* title, QString* artist, int* originalKey);
     void discardWork();
     void setStatus(const QString& text, bool problem = false);
     QStringList selectedProjects() const;
@@ -259,6 +265,7 @@ private:
     QWidget* m_advanced = nullptr;       // the choice to let the computer write the words
     QPushButton* m_advancedButton = nullptr;
     QComboBox* m_newMethod = nullptr;
+    QComboBox* m_newKey = nullptr;
     QString m_suppliedWords;             // the words given, as they were when making started
     bool m_computerWrites = false;       // ... or the computer writes them (advanced)
     QPlainTextEdit* m_lyricsText = nullptr;

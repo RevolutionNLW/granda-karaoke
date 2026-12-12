@@ -1615,6 +1615,7 @@ void LibraryController::onKeyBatchFinished(const QVariantMap& summary)
         counts.analysed = summary.value(QStringLiteral("analysed")).toLongLong();
         counts.confident = summary.value(QStringLiteral("confident")).toLongLong();
         counts.manual = summary.value(QStringLiteral("manual")).toLongLong();
+        counts.made = summary.value(QStringLiteral("made")).toLongLong();
         m_keySummary = counts;
         ++m_keySummaryGeneration;
     }
@@ -1947,6 +1948,8 @@ QString LibraryController::songKeyStatusText() const
                         .arg(counts.analysed).arg(counts.total).arg(counts.confident);
     if (counts.manual > 0)
         found += QStringLiteral(" %L1 set by hand.").arg(counts.manual);
+    if (counts.made > 0)
+        found += QStringLiteral(" %L1 given in the Song Maker.").arg(counts.made);
     if (!m_keysEnabled)
         return found;
     if (counts.remaining() == 0 && !scanFirst)

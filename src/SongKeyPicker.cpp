@@ -24,9 +24,10 @@ QLabel* makeLabel(const QString& text, const char* name, QWidget* parent)
 } // namespace
 
 SongKeyPicker::SongKeyPicker(const QString& songText, int manualKeyIndex, int detectedKeyIndex,
-                             QWidget* parent)
+                             QWidget* parent, int madeKeyIndex)
     : QFrame(parent, Qt::Popup)
 {
+    const int suggested = madeKeyIndex >= 0 ? madeKeyIndex : detectedKeyIndex;
     setObjectName(QStringLiteral("keyPicker"));
     setAttribute(Qt::WA_DeleteOnClose);
 
@@ -61,7 +62,7 @@ SongKeyPicker::SongKeyPicker(const QString& songText, int manualKeyIndex, int de
             button->setChecked(index == manualKeyIndex);
             // The key heard in the music, when nobody has chosen one: marked
             // quietly so it is easy to confirm, but not shown as chosen.
-            button->setProperty("detected", index == detectedKeyIndex && manualKeyIndex < 0);
+            button->setProperty("detected", index == suggested && manualKeyIndex < 0);
             theme::setFixedSize(button, 50, 34);
             connect(button, &QPushButton::clicked, this, [this, index] {
                 emit keyChosen(index);
@@ -76,7 +77,9 @@ SongKeyPicker::SongKeyPicker(const QString& songText, int manualKeyIndex, int de
     theme::addSpacing(layout, 4);
     auto* footer = new QHBoxLayout;
     footer->setSpacing(10);
-    m_detected = makeLabel(detectedKeyIndex >= 0
+    m_detected = makeLabel(madeKeyIndex >= 0
+                               ? QStringLiteral("Given when the song was made: %1").arg(songKeyName(madeKeyIndex))
+                           : detectedKeyIndex >= 0
                                ? QStringLiteral("Detected from the music: %1").arg(songKeyName(detectedKeyIndex))
                                : QString(),
                            "keyPickerHint", this);
@@ -85,7 +88,9 @@ SongKeyPicker::SongKeyPicker(const QString& songText, int manualKeyIndex, int de
     m_clear->setObjectName(QStringLiteral("ghostButton"));
     m_clear->setFocusPolicy(Qt::NoFocus);
     m_clear->setEnabled(manualKeyIndex >= 0);
-    m_clear->setToolTip(QStringLiteral("Go back to the key detected from the music (blank if none)"));
+    m_clear->setToolTip(madeKeyIndex >= 0
+                            ? QStringLiteral("Go back to the key given when the song was made")
+                            : QStringLiteral("Go back to the key detected from the music (blank if none)"));
     connect(m_clear, &QPushButton::clicked, this, [this] {
         emit clearRequested();
         close();
