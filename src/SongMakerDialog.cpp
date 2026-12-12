@@ -688,8 +688,6 @@ bool SongMakerDialog::editSongDetails(const QString& projectPath, const QString&
         status += QStringLiteral(" Its original key is %1.").arg(keyNow);
     if (!saved.note.isEmpty())
         status += QStringLiteral(" (It was %1.)").arg(saved.note);
-    if (project.fksIntro && project.introMadeMs <= 0 && now.introMadeMs > 0)
-        status += QStringLiteral(" It now has the 5-second FKS opening.");
     status += QStringLiteral(" If it was exported before, export it again to update Frankie's laptop.");
     setStatus(status);
     return true;

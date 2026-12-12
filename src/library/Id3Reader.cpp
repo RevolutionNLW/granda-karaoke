@@ -225,6 +225,8 @@ Id3Tags parseId3v2(const QByteArray& head)
 
         if (major == 3 && (frameFlags & 0x00c0U))
             continue; // Compression or encryption is outside this small reader.
+        if (major == 3 && (frameFlags & 0x0020U) && !payload.isEmpty())
+            payload.remove(0, 1);  // the group it belongs to
         if (major == 4) {
             if (frameFlags & 0x000cU)
                 continue;
@@ -235,7 +237,7 @@ Id3Tags parseId3v2(const QByteArray& head)
             if (tagUnsynchronised || (frameFlags & 0x0002U))
                 payload = deUnsynchronise(payload);
         }
-        if (id == "TXXX") {
+        if (id == "TXXX" || id == "TXX") {
             // Description, a nul, the value (the decoder drops nuls: the
             // description is told apart by the first one, before decoding).
             if (!payload.isEmpty()) {

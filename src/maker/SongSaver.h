@@ -69,8 +69,8 @@ bool updateSavedSong(KaraokeProject project, const QString& projectPath, QString
 // ("Artist - Title"; a name another song has gets a number, as when saving),
 // the MP3's tags, the CD+G and the modern lyrics are written again with it,
 // and everything else is kept (the words and their times, count-ins, the
-// music and how it was made, the voice, the opening - made now only if the
-// song never had it). Built beside the song and swapped in as one: after any
+// music and how it was made, the voice, the MP3 that plays exactly as it is,
+// with its opening or without one: nothing is made or worked out again). Built beside the song and swapped in as one: after any
 // interruption the song is there under its old name or its new one, never
 // both and never half (recoverSongsFolder). saved: where it is now.
 struct SongDetails {

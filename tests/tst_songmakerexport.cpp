@@ -1150,6 +1150,24 @@ void TestSongMakerExport::theOriginalKeyIsANoteAboutTheSong()
     QCOMPARE(songKeyFromTags(exportedTags), 3);
     QVERIFY2(lyrics::loadFor(exportedMp3, &modern, &why), qPrintable(why));
     QCOMPARE(modern.originalKey, QStringLiteral("Eb"));
+    QCOMPARE(exportSongs({out}, drive.path())[0].status, ExportOutcome::Status::AlreadyThere);
+    // The key changed after: exported again, the MP3 says the new one (the
+    // same sound), and then it is up to date.
+    QVERIFY2(editSavedSongDetails(keyed.projectPath, SongDetails{after.lyrics.title, after.lyrics.artist, 4},
+                                  &keyed, &error),
+             qPrintable(error));
+    out.originalKey = QStringLiteral("E");
+    QCOMPARE(changedSinceExported({out}, drive.path()).size(), 1);
+    QTemporaryDir keptCopies;
+    QList<ExportOutcome> again = exportSongs({out}, drive.path(), ExportOptions{true, keptCopies.path()});
+    QVERIFY2(again[0].status == ExportOutcome::Status::Updated, qPrintable(again[0].detail));
+    QCOMPARE(parseId3v2(readAll(exportedMp3)).initialKey, QStringLiteral("E"));
+    QCOMPARE(songKeyFromTags(parseId3v2(readAll(exportedMp3))), 4);
+    QCOMPARE(mp3Audio(readAll(exportedMp3)), mp3Audio(readAll(keyed.mp3Path)));
+    QVERIFY2(lyrics::loadFor(exportedMp3, &modern, &why), qPrintable(why));
+    QCOMPARE(modern.originalKey, QStringLiteral("E"));
+    QCOMPARE(exportSongs({out}, drive.path())[0].status, ExportOutcome::Status::AlreadyThere);
+    QVERIFY(loadProject(keyed.projectPath, &after, &error));
 
     // Taken off again: no key frame, none in the lyrics; still nothing else.
     QVERIFY2(editSavedSongDetails(keyed.projectPath, SongDetails{after.lyrics.title, after.lyrics.artist, -1},
@@ -1184,6 +1202,63 @@ void TestSongMakerExport::theOriginalKeyIsANoteAboutTheSong()
     QCOMPARE(kept.originalKey, 4);
     QCOMPARE(kept.sections.size(), after.sections.size());
     QCOMPARE(kept.sections.last().label, QStringLiteral("Kept"));
+
+    // A song that never had its opening (saved before openings): given a key,
+    // its MP3 is kept exactly as it is - no opening is made.
+    {
+        KaraokeProject plain = before;
+        plain.fksIntro = false;
+        plain.lyrics.title = QStringLiteral("No Opening");
+        plain.songId.clear();
+        SavedSong plainSaved;
+        QVERIFY2(saveNewSong(plain, song.mp3Path, songs, &plainSaved, &error, song.mp3Path), qPrintable(error));
+        QJsonObject project = QJsonDocument::fromJson(readAll(plainSaved.projectPath)).object();
+        project.remove(QStringLiteral("fksIntro"));  // (as old projects: an opening wanted, none made yet)
+        QVERIFY(testmedia::writeFile(plainSaved.projectPath, QJsonDocument(project).toJson()));
+        const QByteArray played = readAll(plainSaved.mp3Path);
+        SavedSong plainKeyed;
+        QVERIFY2(editSavedSongDetails(plainSaved.projectPath,
+                                      SongDetails{QStringLiteral("No Opening"), QStringLiteral("Joe Dolan"), 7},
+                                      &plainKeyed, &error),
+                 qPrintable(error));
+        QCOMPARE(mp3Audio(readAll(plainKeyed.mp3Path)), mp3Audio(played));
+        KaraokeProject now;
+        QVERIFY(loadProject(plainKeyed.projectPath, &now, &error));
+        QVERIFY(now.fksIntro);
+        QCOMPARE(now.introMadeMs, 0);
+        QCOMPARE(now.instrumentalFile, playedMp3File(now));
+        QCOMPARE(now.originalKey, 7);
+        QVERIFY(!QFileInfo::exists(QFileInfo(plainKeyed.mp3Path).dir().filePath(
+            QStringLiteral("Joe Dolan - No Opening.instrumental.mp3"))));
+    }
+
+    // Read from ID3v2.2 (TKE, TXX) and from v2.3 frames in a group.
+    {
+        const auto v22frame = [](const QByteArray& id, const QByteArray& body) {
+            const int n = int(body.size());
+            return id + char((n >> 16) & 0xff) + char((n >> 8) & 0xff) + char(n & 0xff) + body;
+        };
+        const QByteArray frames = v22frame("TKE", QByteArray("\0Bbm", 4))
+            + v22frame("TXX", QByteArray("\0FKS Song\0abc", 14));
+        const int n = int(frames.size());
+        const QByteArray v22 = QByteArray("ID3\x02\0\0", 6) + char((n >> 21) & 0x7f) + char((n >> 14) & 0x7f)
+            + char((n >> 7) & 0x7f) + char(n & 0x7f) + frames;
+        const Id3Tags read = parseId3v2(v22);
+        QCOMPARE(read.initialKey, QStringLiteral("Bbm"));
+        QVERIFY(read.madeBySongMaker);
+        QCOMPARE(songKeyFromTags(read), 22);
+        const auto v23frame = [](const QByteArray& id, const QByteArray& body) {
+            const int size = int(body.size()) + 1;  // the group byte
+            return id + char((size >> 24) & 0xff) + char((size >> 16) & 0xff) + char((size >> 8) & 0xff)
+                + char(size & 0xff) + char(0) + char(0x20) + char(7) + body;
+        };
+        const QByteArray grouped = v23frame("TKEY", QByteArray("\0D", 2))
+            + v23frame("TXXX", QByteArray("\0FKS Song\0abc", 14));
+        const int m = int(grouped.size());
+        const QByteArray v23 = QByteArray("ID3\x03\0\0", 6) + char((m >> 21) & 0x7f) + char((m >> 14) & 0x7f)
+            + char((m >> 7) & 0x7f) + char(m & 0x7f) + grouped;
+        QCOMPARE(songKeyFromTags(parseId3v2(v23)), 2);
+    }
 
     // Key frames from other programs: not taken for the song's key.
     Id3Tags other;

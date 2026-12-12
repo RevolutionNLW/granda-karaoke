@@ -74,6 +74,18 @@ bool sameContent(const QString& path, const QByteArray& bytes)
 }
 
 // The same MPEG audio as `audio` (tags aside).
+// The original key an MP3's key frame gives (music::MusicalKey::index), -1
+// for none.
+int keyOf(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return -1;
+    const QString key = parseId3v2(file.read(64 * 1024)).initialKey;
+    const auto parsed = key.isEmpty() ? std::nullopt : music::MusicalKey::parse(key.toStdString());
+    return parsed ? parsed->index() : -1;
+}
+
 bool sameAudio(const QString& path, const QByteArray& audio)
 {
     QFile file(path);
@@ -267,6 +279,7 @@ struct Prepared {
     QByteArray modern;  // empty: the song has no modern lyrics
     QString source;
     QString songId;
+    int originalKey = -1;  // (music::MusicalKey::index)
 };
 
 Prepared prepare(const ExportSong& song)
@@ -297,6 +310,8 @@ Prepared prepare(const ExportSong& song)
     p.mp3 = id3v2Tag(song.title, song.artist, song.source, song.songId, song.originalKey) + p.audio;
     p.source = song.source;
     p.songId = song.songId;
+    if (const auto key = music::MusicalKey::parse(song.originalKey.toStdString()))
+        p.originalKey = key->index();
     // Modern lyrics go only with the audio they were made for.
     if (!song.lyricsPath.isEmpty()) {
         lyrics::ModernLyrics parsed;
@@ -355,8 +370,9 @@ Slot look(const QDir& dir, const QString& name, const Prepared& p)
     s.cdgThere = QFileInfo::exists(s.cdgPath);
     s.modernThere = QFileInfo::exists(s.modernPath);
     // An MP3 is the same song's when its audio is (its tags may have been
-    // changed since, by the library or by hand: they are kept).
-    s.mp3Ours = s.mp3There && sameAudio(s.mp3Path, p.audio);
+    // changed since, by the library or by hand: they are kept) - and it gives
+    // the original key the song has now (else it is written again with it).
+    s.mp3Ours = s.mp3There && sameAudio(s.mp3Path, p.audio) && keyOf(s.mp3Path) == p.originalKey;
     s.cdgOurs = s.cdgThere && sameContent(s.cdgPath, p.cdg);
     const QString marked = s.mp3There ? s.mp3Path : QFileInfo::exists(s.setAsidePath) ? s.setAsidePath : QString();
     if (!marked.isEmpty() && !p.source.isEmpty()) {

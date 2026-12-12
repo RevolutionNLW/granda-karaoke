@@ -39,7 +39,7 @@ QByteArray readAll(const QString& path)
 // project.fksIntro).
 bool writeSongFiles(KaraokeProject& project, const QByteArray& music, const QByteArray& introAudio,
                     const QString& folder, const QString& base, QString* error, const QByteArray& voice,
-                    bool automaticTiming = true)
+                    bool detailsOnly = false)
 {
     const auto fail = [error](const QString& why) {
         if (error)
@@ -47,9 +47,11 @@ bool writeSongFiles(KaraokeProject& project, const QByteArray& music, const QByt
         return false;
     };
     const QDir dir(folder);
-    if (automaticTiming)
+    // Its details changed only: nothing worked out again, and the MP3 that
+    // plays as it was (with its opening, or none made yet).
+    if (!detailsOnly)
         updateAutomaticTiming(project);
-    const bool intro = project.fksIntro;
+    const bool intro = detailsOnly ? !introAudio.isEmpty() : project.fksIntro;
     if (intro && introAudio.isEmpty())
         return fail(QStringLiteral("the music with the opening is missing"));
     const QString playedFile = base + QStringLiteral(".mp3");
@@ -354,12 +356,21 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
         return fail(QStringLiteral("the song's music file is missing"));
     // The MP3 with the opening it has now, when it was made from this music
     // with today's length (a song saved with a shorter opening gets the new
-    // one) - or, renamed only, with any length (kept exactly as it is).
+    // one). Its details changed only: the MP3 that plays is kept exactly as
+    // it is, opening or none (nothing is made).
     QByteArray introAudio;
-    if (project.fksIntro && project.introMadeFrom == QCryptographicHash::hash(audio, QCryptographicHash::Sha256)
-        && (asItIs || project.introMadeMs == lyrics::kFksIntroMs) && project.introMadeMs > 0
-        && project.instrumentalFile != playedMp3File(project))
+    if (asItIs) {
+        if (project.instrumentalFile != playedMp3File(project) && project.introMadeMs > 0) {
+            introAudio = mp3Audio(readAll(song.filePath(playedMp3File(project))));
+            if (introAudio.isEmpty())
+                return fail(QStringLiteral("the song's MP3 is missing"));
+        }
+    } else if (project.fksIntro
+               && project.introMadeFrom == QCryptographicHash::hash(audio, QCryptographicHash::Sha256)
+               && project.introMadeMs == lyrics::kFksIntroMs && project.introMadeMs > 0
+               && project.instrumentalFile != playedMp3File(project)) {
         introAudio = mp3Audio(readAll(song.filePath(playedMp3File(project))));
+    }
     // The voice alone goes with it, if the song has it (only ever beside it).
     QByteArray voice;
     if (!project.voiceFile.isEmpty() && !project.voiceFile.contains(QLatin1Char('/')))
@@ -372,14 +383,14 @@ bool rewriteSavedSong(KaraokeProject project, const QString& projectPath, QStrin
         return fail(QStringLiteral("there is no room to save the song"));
     project.modified = QDateTime::currentDateTimeUtc();
     project.songId = songIdentity(project);  // (kept as it was worked out: see songIdentity)
-    if (project.fksIntro && introAudio.isEmpty()
+    if (!asItIs && project.fksIntro && introAudio.isEmpty()
         && !introAudioFor(project, musicPath, audio, intro, staging.path(), &introAudio, error))
         return false;
     // The files are named after the folder (a song saved by an earlier
     // version may have other names: they keep them unless it is renamed).
     const QString base = renaming ? newName : info.completeBaseName();
     // Renamed only: every time stays exactly as it is (nothing worked out again).
-    if (!writeSongFiles(project, audio, introAudio, staging.path(), base, error, voice, !asItIs))
+    if (!writeSongFiles(project, audio, introAudio, staging.path(), base, error, voice, asItIs))
         return false;
     const QString previous = previousFolder.filePath(name);
     const QString journal = renameJournal(parent.path(), name);

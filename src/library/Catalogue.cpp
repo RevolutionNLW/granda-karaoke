@@ -2679,19 +2679,25 @@ qint64 manualKeyCount(const QSqlDatabase& database)
         : 0;
 }
 
-// Playable songs of the active music folder whose MP3 gives the key they were
-// made with in the Song Maker, and not given one by hand.
+// Playable songs of the active music folder whose copy that would play (as
+// songKey() takes it) gives the key it was made with in the Song Maker, and
+// not given one by hand: those that show it.
 qint64 madeKeyCount(const QSqlDatabase& database)
 {
     QSqlQuery query(database);
-    return query.exec(QStringLiteral(
-               "SELECT count(DISTINCT so.id) FROM songs so JOIN sources s ON s.song_id=so.id "
-               "JOIN library_roots r ON r.id=s.root_id AND r.active=1 JOIN files m ON m.id=s.mp3_file_id "
-               "WHERE so.manual_original_key IS NULL AND s.kind='loose_cdg' AND s.playable=1 AND m.present=1 "
-               "AND json_extract(m.raw_tags_json,'$.originalKey') IS NOT NULL"))
-            && query.next()
-        ? query.value(0).toLongLong()
-        : 0;
+    if (!query.exec(QString::fromLatin1(kSongKeySql).arg(QStringLiteral("so.manual_original_key IS NULL"))))
+        return 0;
+    qint64 count = 0;
+    qint64 previous = 0;
+    while (query.next()) {
+        const qint64 songId = query.value(0).toLongLong();
+        if (songId == previous)
+            continue;  // not the copy that would play
+        previous = songId;
+        if (const std::optional<SongKeyInfo> key = songKeyOf(query); key && key->madeKeyIndex >= 0)
+            ++count;
+    }
+    return count;
 }
 
 } // namespace
