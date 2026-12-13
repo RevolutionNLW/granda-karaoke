@@ -87,11 +87,13 @@ QString KaraokePlayer::missingAudioComponentsMessage()
                           "components are missing.\n\nPlease reinstall the program.");
 }
 
-bool KaraokePlayer::initializeGStreamer(QString* errorMessage)
+bool KaraokePlayer::initializeGStreamer(QString* errorMessage, const QString& registryFile)
 {
     // Use a registry private to this application so a different GStreamer
     // installation on the same machine cannot interfere with plugin discovery.
-    if (!qEnvironmentVariableIsSet("GST_REGISTRY")) {
+    if (!registryFile.isEmpty()) {
+        setEnvironmentPath("GST_REGISTRY", registryFile);
+    } else if (!qEnvironmentVariableIsSet("GST_REGISTRY")) {
         const QString dir = appstorage::folder();
         if (!dir.isEmpty() && QDir().mkpath(dir)) {
             const QString registry = QDir(dir).filePath(
@@ -116,8 +118,9 @@ bool KaraokePlayer::initializeGStreamer(QString* errorMessage)
     const QString bundledPlugins = programFolder.filePath(QStringLiteral("lib/gstreamer-1.0"));
     if (QFileInfo(bundledPlugins).isDir()) {
         // Only the program's own plugin list, whatever the computer has set.
-        const QString registry = QDir(appstorage::folder()).filePath(
-            QStringLiteral("gstreamer-registry-%1.bin").arg(QSysInfo::buildCpuArchitecture()));
+        const QString registry = !registryFile.isEmpty() ? registryFile
+            : QDir(appstorage::folder()).filePath(
+                  QStringLiteral("gstreamer-registry-%1.bin").arg(QSysInfo::buildCpuArchitecture()));
         qunsetenv("GST_REGISTRY");
         setEnvironmentPath("GST_REGISTRY_1_0", registry);
         setEnvironmentPath("GST_PLUGIN_SYSTEM_PATH_1_0", bundledPlugins);

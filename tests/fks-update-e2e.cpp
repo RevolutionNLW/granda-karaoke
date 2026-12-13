@@ -2,6 +2,7 @@
 // end, against a local feed and a real installer.
 //
 //   fks-update-e2e <package> <current version> <new version> <updates folder> [<app>]
+//   fks-update-e2e --serve <package> <new version> <port file>
 //
 // Windows: <package> is the installer. macOS: the update ZIP, and <app> a
 // disposable installed copy to update (the real app is never touched).
@@ -30,11 +31,15 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     QTextStream out(stdout);
     const QStringList args = app.arguments();
-    if (args.size() != 5 && args.size() != 6) {
-        out << "usage: fks-update-e2e <package> <current> <new> <updates folder> [<app>]\n";
+    const bool serveOnly = args.value(1) == QLatin1String("--serve");
+    if ((serveOnly && args.size() != 5) || (!serveOnly && args.size() != 5 && args.size() != 6)) {
+        out << "usage: fks-update-e2e <package> <current> <new> <updates folder> [<app>]\n"
+               "       fks-update-e2e --serve <package> <new> <port file>\n";
         return 2;
     }
-    QFile file(args.at(1));
+    const QString packagePath = args.at(serveOnly ? 2 : 1);
+    const QString newVersion = args.at(3);
+    QFile file(packagePath);
     if (!file.open(QIODevice::ReadOnly))
         return 2;
     const QByteArray installer = file.readAll();
@@ -43,7 +48,7 @@ int main(int argc, char** argv)
         return 2;
     const QString base = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
     QJsonObject entry;
-    entry.insert(QStringLiteral("url"), base + QStringLiteral("/") + QFileInfo(args.at(1)).fileName());
+    entry.insert(QStringLiteral("url"), base + QStringLiteral("/") + QFileInfo(packagePath).fileName());
     entry.insert(QStringLiteral("size"), double(installer.size()));
     entry.insert(QStringLiteral("sha256"),
                  QString::fromLatin1(QCryptographicHash::hash(installer, QCryptographicHash::Sha256).toHex()));
@@ -52,7 +57,7 @@ int main(int argc, char** argv)
     QJsonObject root;
     root.insert(QStringLiteral("format"), 1);
     root.insert(QStringLiteral("product"), QStringLiteral("FrankiesKaraokeStudio"));
-    root.insert(QStringLiteral("version"), args.at(3));
+    root.insert(QStringLiteral("version"), newVersion);
     root.insert(QStringLiteral("downloads"), downloads);
     const QByteArray manifest = QJsonDocument(root).toJson();
     const QByteArray publicKey = QByteArray::fromHex(FKS_TEST_PUBLIC_KEY);
@@ -73,6 +78,19 @@ int main(int argc, char** argv)
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
         }
     });
+
+    if (serveOnly) {
+        QFile portFile(args.at(4));
+        if (!portFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || portFile.write(QByteArray::number(server.serverPort())) < 1) {
+            out << "could not write port file\n";
+            return 2;
+        }
+        portFile.close();
+        out << "serving signed update feed on " << base << "\n";
+        out.flush();
+        return app.exec();
+    }
 
     Updater::Config config = Updater::releaseConfig(QString(), args.at(2));
     config.manifestUrl = QUrl(base + QStringLiteral("/fks-update.json"));

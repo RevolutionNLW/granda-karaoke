@@ -14,6 +14,13 @@ endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Sql Network)
 include(cmake/GStreamer.cmake)
 
+set(FKS_UPDATE_REPOSITORY "RevolutionNLW/fks-releases" CACHE STRING
+    "GitHub owner/repository that publishes Frankie's Karaoke Studio update files")
+if(NOT FKS_UPDATE_REPOSITORY MATCHES "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+    message(FATAL_ERROR
+        "FKS_UPDATE_REPOSITORY must be owner/name using only letters, numbers, '.', '_' and '-'")
+endif()
+
 # Development runs link against the SDK in place. Packaging/deployment of the
 # GStreamer runtime is a later milestone.
 if(GSTREAMER_LIBRARY_DIR)
@@ -273,6 +280,8 @@ add_library(fks_core STATIC
 )
 target_include_directories(fks_core PUBLIC src)
 target_link_libraries(fks_core PUBLIC fks_ocr fks_playlist fks_maker Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network GStreamer::GStreamer)
+set_property(SOURCE src/update/Updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    FKS_UPDATE_REPOSITORY="${FKS_UPDATE_REPOSITORY}")
 
 if(APPLE)
     target_link_libraries(fks_core PRIVATE "-framework IOKit" "-framework CoreFoundation" "-framework Security")

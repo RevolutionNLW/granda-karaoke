@@ -22,16 +22,57 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QScreen>
 #include <QSysInfo>
+#include <QTimer>
 
+#include <cstring>
 #include <cstdlib>
+
+namespace {
+
+bool componentSelfCheckRequested(int argc, char* argv[])
+{
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--self-check") == 0)
+            return i + 2 >= argc || argv[i + 2][0] == '\0';
+    }
+    return false;
+}
+
+class ScopedSelfCheckWatchdog {
+public:
+    explicit ScopedSelfCheckWatchdog(bool armed)
+        : m_armed(armed)
+    {
+    }
+    ~ScopedSelfCheckWatchdog()
+    {
+        if (m_armed)
+            selfcheck::disarmProcessWatchdog();
+    }
+
+private:
+    bool m_armed = false;
+};
+
+} // namespace
 
 int main(int argc, char* argv[])
 {
+    const bool boundedSelfCheck = componentSelfCheckRequested(argc, argv);
+    if (boundedSelfCheck)
+        selfcheck::armProcessWatchdog();
+    const ScopedSelfCheckWatchdog selfCheckWatchdog(boundedSelfCheck);
     QElapsedTimer launch;
     launch.start();
     QApplication app(argc, argv);
+    const QStringList launchArguments = QCoreApplication::arguments();
+    if (boundedSelfCheck) {
+        const qsizetype check = launchArguments.indexOf(QStringLiteral("--self-check"));
+        selfcheck::setProcessWatchdogReportPath(launchArguments.value(check + 1));
+    }
     QApplication::setOrganizationName(QStringLiteral("Granda"));
     QApplication::setApplicationName(QStringLiteral("FrankiesKaraokeStudio"));
     QApplication::setApplicationDisplayName(QStringLiteral("Frankie's Karaoke Studio"));
@@ -45,7 +86,6 @@ int main(int argc, char* argv[])
     // inside a music folder (only a system that moved it there could do that).
     // A music folder given on the command line (automated checks) counts too.
     const QString appDataPath = appstorage::folder();
-    const QStringList launchArguments = QApplication::arguments();
     QStringList musicFolders = KnownLibraryRoots::load();
     if (const qsizetype option = launchArguments.indexOf(QStringLiteral("--music-folder"));
         option >= 0 && !launchArguments.value(option + 1).isEmpty())
@@ -62,9 +102,13 @@ int main(int argc, char* argv[])
     }
 
     // Installation check: FrankiesKaraokeStudio --self-check <report> [<song.mp3>]
-    if (const qsizetype check = launchArguments.indexOf(QStringLiteral("--self-check")); check >= 0)
-        return selfcheck::run(launchArguments.value(check + 1), launchArguments.value(check + 2),
-                              musicFolders);
+    // Without a song it is the installer's component check, which must end
+    // within two minutes; with a song it runs as long as it needs.
+    if (const qsizetype check = launchArguments.indexOf(QStringLiteral("--self-check")); check >= 0) {
+        const QString report = launchArguments.value(check + 1);
+        const QString song = launchArguments.value(check + 2);
+        return selfcheck::run(report, song, musicFolders);
+    }
 
     if (appDataPath.isEmpty() || !QDir().mkpath(appDataPath)) {
         QMessageBox::critical(nullptr, QStringLiteral("Frankie's Karaoke Studio"),
@@ -197,6 +241,22 @@ int main(int argc, char* argv[])
         // Updates: from our GitHub Releases only (see update/Updater.h).
         // Made before the window, so it outlives everything that shows it.
         Updater::Config updateConfig = Updater::releaseConfig(appDataPath, QStringLiteral(FKS_VERSION));
+#ifdef FKS_UPDATE_TESTING
+        // The separately built Windows updater test program is never
+        // packaged in a release. Production builds do not compile these
+        // environment reads or the tests' public key.
+        const QString testFeed = qEnvironmentVariable("FKS_UPDATE_TEST_FEED");
+        if (testFeed.isEmpty()) {
+            updateConfig.trustedKeys.clear();
+        } else {
+            const QUrl manifestUrl(testFeed);
+            updateConfig.manifestUrl = manifestUrl;
+            updateConfig.signatureUrl = QUrl(testFeed + QStringLiteral(".sig"));
+            updateConfig.trustedKeys = {QByteArray::fromHex(FKS_TEST_PUBLIC_KEY)};
+            updateConfig.rules.allowedHosts.clear();
+            updateConfig.rules.allowLocalHttp = true;
+        }
+#endif
         updateConfig.rules.newestSeen =
             update::Version::parse(settings.text(pref::UpdatesNewestSeen)).value_or(update::Version{});
         updateConfig.rememberNewest = [&settings](const update::Version& version) {
@@ -246,6 +306,19 @@ int main(int argc, char* argv[])
         libraryController.startConfiguredScan();
 
         window.setUpdater(&updater);
+#ifdef FKS_UPDATE_TESTING
+        if (qEnvironmentVariableIntValue("FKS_UPDATE_TEST_ACCEPT") == 1) {
+            auto* acceptTimer = new QTimer(&window);
+            QObject::connect(acceptTimer, &QTimer::timeout, &window, [&window, acceptTimer] {
+                if (QPushButton* button = window.findChild<QPushButton*>(QStringLiteral("updateNow"))) {
+                    acceptTimer->stop();
+                    button->click();
+                    acceptTimer->deleteLater();
+                }
+            });
+            acceptTimer->start(50);
+        }
+#endif
         window.setSongMakerFolder(appDataPath);
         qCInfo(lcApp).noquote() << "Updates:"
                                 << (updater.state() == Updater::State::NotConfigured

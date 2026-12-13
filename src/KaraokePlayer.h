@@ -45,8 +45,10 @@ public:
     ~KaraokePlayer() override;
 
     // Initialises GStreamer and checks that the required elements exist.
-    // Must be called once before creating a player.
-    static bool initializeGStreamer(QString* errorMessage);
+    // Must be called once before creating a player. registryFile: where
+    // GStreamer keeps its plugin list; empty = the program's data folder (the
+    // installer's component check passes a temporary file instead).
+    static bool initializeGStreamer(QString* errorMessage, const QString& registryFile = {});
     // The GStreamer elements a karaoke song needs, all checked at start-up.
     static QList<const char*> requiredElements();
     // What the user is told when any of them is missing (no plugin names).

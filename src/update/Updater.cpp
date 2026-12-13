@@ -22,7 +22,7 @@ namespace {
 
 Q_LOGGING_CATEGORY(lcUpdate, "fks.update")
 
-const char* const kFeedBase = "https://github.com/RevolutionNLW/granda-karaoke/releases/latest/download/";
+const char* const kFeedBase = "https://github.com/" FKS_UPDATE_REPOSITORY "/releases/latest/download/";
 
 // Reads a whole small reply, refusing anything bigger than `limit`.
 QByteArray readSmall(QNetworkReply* reply, qint64 limit, bool* tooBig)
@@ -345,7 +345,8 @@ void Updater::removeLeftovers(const QString& updatesFolder, bool afterUpdate)
     const QFileInfoList entries = QDir(updatesFolder).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot
                                                                     | QDir::Hidden);
     for (const QFileInfo& entry : entries) {
-        if (entry.fileName() == QLatin1String("update-result.json") || entry.isSymLink())
+        if (entry.fileName() == QLatin1String("update-result.json")
+            || entry.fileName() == QLatin1String("update-health-check.txt") || entry.isSymLink())
             continue;
         if (!afterUpdate && entry.lastModified() > old)
             continue;

@@ -105,6 +105,30 @@ target_link_libraries(fks-update-e2e PRIVATE fks_core)
 target_compile_definitions(fks-update-e2e PRIVATE
     FKS_TEST_PUBLIC_KEY="${FKS_TEST_PUBLIC_KEY}" FKS_TEST_PRIVATE_KEY="${FKS_TEST_PRIVATE_KEY}")
 
+# Windows clean-machine CI installs this as an older real application and
+# lets its normal start-up UI perform the update. It is a test target only;
+# package.ps1 always packages the production executable above.
+add_executable(FrankiesKaraokeStudio-updatetest WIN32 ../src/main.cpp)
+target_link_libraries(FrankiesKaraokeStudio-updatetest PRIVATE fks_core)
+target_compile_definitions(FrankiesKaraokeStudio-updatetest PRIVATE
+    FKS_VERSION="0.0.1" FKS_UPDATE_TESTING FKS_TEST_PUBLIC_KEY="${FKS_TEST_PUBLIC_KEY}")
+if(WIN32)
+    target_sources(FrankiesKaraokeStudio-updatetest PRIVATE
+        "${CMAKE_SOURCE_DIR}/packaging/icon/FrankiesKaraokeStudio.rc")
+endif()
+if(MSVC)
+    target_compile_options(FrankiesKaraokeStudio-updatetest PRIVATE
+        "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive->")
+    if(FKS_WARNINGS_AS_ERRORS)
+        target_compile_options(FrankiesKaraokeStudio-updatetest PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/WX>")
+    endif()
+else()
+    target_compile_options(FrankiesKaraokeStudio-updatetest PRIVATE -Wall -Wextra -Wpedantic)
+    if(FKS_WARNINGS_AS_ERRORS)
+        target_compile_options(FrankiesKaraokeStudio-updatetest PRIVATE -Werror)
+    endif()
+endif()
+
 # The Song Maker engine's word timer (packaging/maker/engine/fks_align.py):
 # the pieces that need no model (the path's own tests need numpy, and are
 # skipped without it).

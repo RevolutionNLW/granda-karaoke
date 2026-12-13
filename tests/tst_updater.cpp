@@ -5,8 +5,11 @@
 // checksum the signed feed gives. Test-only keys; no real network.
 
 #include "BackgroundWork.h"
+#include "AppPreferences.h"
 #include "BusTestPlayer.h"
+#include "LibraryController.h"
 #include "MainWindow.h"
+#include "MetadataReviewDialog.h"
 #include "SettingsDialog.h"
 #include "SongSettings.h"
 #include "TestMedia.h"
@@ -380,6 +383,12 @@ void TestUpdater::releaseBuildTrustsNoTestKey()
     QTemporaryDir dir;
     const Updater::Config config = Updater::releaseConfig(dir.path(), QStringLiteral("0.1.3"));
     QVERIFY(!config.rules.allowLocalHttp);
+    QCOMPARE(config.manifestUrl,
+             QUrl(QStringLiteral("https://github.com/RevolutionNLW/fks-releases/releases/latest/download/"
+                                 "fks-update.json")));
+    QCOMPARE(config.signatureUrl,
+             QUrl(QStringLiteral("https://github.com/RevolutionNLW/fks-releases/releases/latest/download/"
+                                 "fks-update.json.sig")));
     QCOMPARE(config.manifestUrl.scheme(), QStringLiteral("https"));
     QVERIFY(update::urlAllowed(config.manifestUrl, config.rules.allowedHosts, false));
     QVERIFY(update::urlAllowed(config.signatureUrl, config.rules.allowedHosts, false));
@@ -650,6 +659,9 @@ void TestUpdater::lastResultIsReportedOnce()
     QVERIFY(!QFile::exists(dir.filePath(QStringLiteral("Setup-old.exe"))));
     Updater::removeLeftovers(dir.path(), true);
     QVERIFY(QDir(dir.path()).isEmpty());
+    QVERIFY(make(QStringLiteral("update-health-check.txt"), 3));
+    Updater::removeLeftovers(dir.path(), true);
+    QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({QStringLiteral("update-health-check.txt")}));
     Updater::removeLeftovers(QString(), true);  // nothing at all
 }
 
@@ -825,6 +837,7 @@ void TestUpdater::aboutPageChecksAndInstalls()
     auto* install = dialog->findChild<QPushButton*>(QStringLiteral("installUpdate"));
     auto* automatic = dialog->findChild<QCheckBox*>(QStringLiteral("checkForUpdatesAtStart"));
     QVERIFY(status && check && install && automatic);
+    QCOMPARE(install->text(), QStringLiteral("Update & Restart"));
     QVERIFY(automatic->isChecked());  // on unless turned off
     QVERIFY(install->isHidden());
     check->click();
@@ -856,43 +869,209 @@ void TestUpdater::aboutPageChecksAndInstalls()
 
 void TestUpdater::startupOfferOnlyBeforeSinging()
 {
+    QString error;
+    QVERIFY2(KaraokePlayer::initializeGStreamer(&error), qPrintable(error));
     QTemporaryDir temporary;
-    BusTestPlayer player;
-    SongSettingsStore settings(temporary.filePath(QStringLiteral("settings.json")));
     const QByteArray installer = "x";
-    const auto offerShown = [&](bool singFirst) {
-        Fixture f;
+    const QString song = temporary.filePath(QStringLiteral("song.mp3"));
+    QVERIFY(testmedia::writeMp3(song, 3000));
+    QVERIFY(testmedia::writeCdg(temporary.filePath(QStringLiteral("song.cdg")), testmedia::markerCdg(3000, 500)));
+
+    const auto publishUpdate = [&](Fixture& f) {
         setUp(f, installer);
         const QByteArray bytes = manifest(entry(f.server.url(QStringLiteral("/files/Setup.exe")), 1,
                                                 QCryptographicHash::hash(installer, QCryptographicHash::Sha256)));
         publish(f, bytes, signA(bytes));
+    };
+    const auto showAndSchedule = [](MainWindow& window) {
+        window.show();
+        window.activateWindow();
+        QCoreApplication::processEvents();
+        window.scheduleUpdateCheck(10);
+    };
+
+    // The automatic offer has Frankie's exact wording and choices. Later
+    // starts nothing and does not offer again in this session.
+    {
+        Fixture f;
+        publishUpdate(f);
         Updater updater(f.config);
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("later-settings.json")));
+        MainWindow window(&player, &settings);
+        window.setUpdater(&updater);
+        showAndSchedule(window);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>(QStringLiteral("updateNow")), 5000);
+        QPushButton* now = window.findChild<QPushButton*>(QStringLiteral("updateNow"));
+        QPushButton* later = window.findChild<QPushButton*>(QStringLiteral("updateLater"));
+        QVERIFY(now && later);
+        QCOMPARE(now->text(), QStringLiteral("Update & Restart"));
+        QCOMPARE(later->text(), QStringLiteral("Later"));
+        auto* offer = qobject_cast<QMessageBox*>(now->window());
+        QVERIFY(offer);
+        QVERIFY2(offer->text().contains(QStringLiteral("A new version of Frankie's Karaoke Studio is ready "
+                                                       "(version 0.1.4).")),
+                 qPrintable(offer->text()));
+        QVERIFY(offer->text().contains(QLatin1String("open again in about a minute")));
+        QCOMPARE(offer->defaultButton(), now);
+        later->click();
+        QTRY_VERIFY(!window.findChild<QPushButton*>(QStringLiteral("updateLater")));
+        QVERIFY(!f.started);
+        QCOMPARE(updater.state(), Updater::State::Available);
+        window.scheduleUpdateCheck(10);  // the one automatic attempt is spent
+        QTest::qWait(100);
+        QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("updateNow")));
+    }
+
+    // Accepting the start-up offer uses the same verified download/start path
+    // as Settings, then closes the main window for the installer.
+    {
+        Fixture f;
+        publishUpdate(f);
+        Updater updater(f.config);
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("accept-settings.json")));
+        MainWindow window(&player, &settings);
+        window.setUpdater(&updater);
+        showAndSchedule(window);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>(QStringLiteral("updateNow")), 5000);
+        window.findChild<QPushButton*>(QStringLiteral("updateNow"))->click();
+        QTRY_VERIFY_WITH_TIMEOUT(f.started, 10000);
+        // The installer is started with the signed feed's SHA-256, on the
+        // verified file, and the main window closes for it.
+        QCOMPARE(f.startedSha256, QCryptographicHash::hash(installer, QCryptographicHash::Sha256));
+        QFile started(f.startedWith);
+        QVERIFY(started.open(QIODevice::ReadOnly));
+        QCOMPARE(started.readAll(), installer);
+        QTRY_VERIFY(!window.isVisible());
+    }
+
+    // "Update & Restart" while a song is playing starts nothing.
+    {
+        Fixture f;
+        publishUpdate(f);
+        Updater updater(f.config);
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("press-while-playing.json")));
+        MainWindow window(&player, &settings);
+        window.setUpdater(&updater);
+        showAndSchedule(window);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPushButton*>(QStringLiteral("updateNow")), 5000);
+        QPushButton* now = window.findChild<QPushButton*>(QStringLiteral("updateNow"));
+        QVERIFY(window.openSong(song));
+        window.playButton()->click();
+        QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+        now->click();
+        QTest::qWait(300);
+        QVERIFY(!f.started);
+        QCOMPARE(updater.state(), Updater::State::Available);
+        QVERIFY(window.isVisible());
+        player.stop();
+    }
+
+    // Once anything has been sung, including a currently playing or paused
+    // song, the automatic check and offer stay out of the way.
+    for (const int songState : {0, 1, 2}) {
+        Fixture f;
+        publishUpdate(f);
+        Updater updater(f.config);
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("song-state-%1-settings.json").arg(songState)));
+        MainWindow window(&player, &settings);
+        window.setUpdater(&updater);
+        showAndSchedule(window);
+        QVERIFY(window.openSong(song));
+        window.playButton()->click();
+        QCOMPARE(player.state(), KaraokePlayer::State::Playing);
+        if (songState == 1) {
+            window.pauseButton()->click();
+            QCOMPARE(player.state(), KaraokePlayer::State::Paused);
+        } else if (songState == 2) {
+            player.stop();
+            QCOMPARE(player.state(), KaraokePlayer::State::Stopped);
+        }
+        QTest::qWait(100);
+        QCOMPARE(updater.state(), Updater::State::Idle);
+        QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("updateNow")));
+        if (player.state() != KaraokePlayer::State::Stopped)
+            player.stop();
+    }
+
+    // Turning the automatic check off is enforced by MainWindow as well as
+    // main.cpp.
+    {
+        Fixture f;
+        publishUpdate(f);
+        Updater updater(f.config);
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("automatic-off.json")));
+        AppPreferences preferences;
+        QVERIFY(preferences.setFlag(pref::CheckForUpdates, false));
+        MainWindow window(&player, &settings, nullptr, nullptr, &preferences);
+        window.setUpdater(&updater);
+        window.show();
+        window.activateWindow();
+        QCoreApplication::processEvents();
+        window.scheduleUpdateCheck(10);
+        QTest::qWait(100);
+        QCOMPARE(updater.state(), Updater::State::Idle);
+        QVERIFY(f.server.requested.isEmpty());
+    }
+
+    // Settings does not stop the small automatic check, but the available
+    // version is never offered over that window.
+    {
+        Fixture f;
+        publishUpdate(f);
+        Updater updater(f.config);
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("settings-open.json")));
         MainWindow window(&player, &settings);
         window.setUpdater(&updater);
         window.show();
-        if (singFirst) {
-            const QString song = temporary.filePath(QStringLiteral("song.mp3"));
-            if (!QFile::exists(song)) {
-                testmedia::writeMp3(song, 500);
-                testmedia::writeCdg(temporary.filePath(QStringLiteral("song.cdg")), testmedia::markerCdg(500, 100));
-            }
-            window.openSong(song);
-            window.playButton()->click();
-            player.stop();
-        }
+        window.activateWindow();
+        QCoreApplication::processEvents();
+        window.openSettings();
         window.scheduleUpdateCheck(10);
-        QTest::qWait(300);
-        (void)QTest::qWaitFor([&] { return updater.state() != Updater::State::Checking; }, 5000);
-        QTest::qWait(100);
-        bool shown = false;
-        for (QMessageBox* box : window.findChildren<QMessageBox*>()) {
-            shown = shown || box->text().contains(QLatin1String("version 0.1.4"));
-            box->close();
-        }
-        return shown;
-    };
-    QVERIFY(offerShown(false));
-    QVERIFY(!offerShown(true));  // something was sung: not offered (Settings still has it)
+        QTRY_COMPARE_WITH_TIMEOUT(updater.state(), Updater::State::Available, 5000);
+        QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("updateNow")));
+    }
+
+    // Metadata Review is modeless: the offer must not appear while it is
+    // open, whichever window is active (MainWindow checks it explicitly, so
+    // FKS not being the focused application cannot let the offer through).
+    {
+        Fixture f;
+        publishUpdate(f);
+        Updater updater(f.config);
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("review-open.json")));
+        LibraryController controller(temporary.filePath(QStringLiteral("review-library.sqlite")));
+        MainWindow window(&player, &settings, &controller);
+        window.setUpdater(&updater);
+        window.show();
+        MetadataReviewDialog* review = window.openMetadataReview();
+        QVERIFY(review && review->isVisible());
+        window.scheduleUpdateCheck(10);
+        QTRY_COMPARE_WITH_TIMEOUT(updater.state(), Updater::State::Available, 5000);
+        QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("updateNow")));
+    }
+
+    // A failed automatic fetch is logged by Updater but has no dialog or
+    // status message in the main window.
+    {
+        Fixture f;
+        setUp(f, installer);  // no feed answer: 404
+        Updater updater(f.config);
+        BusTestPlayer player;
+        SongSettingsStore settings(temporary.filePath(QStringLiteral("failed-settings.json")));
+        MainWindow window(&player, &settings);
+        window.setUpdater(&updater);
+        showAndSchedule(window);
+        QTRY_COMPARE_WITH_TIMEOUT(updater.state(), Updater::State::Failed, 5000);
+        QVERIFY(!window.findChild<QMessageBox*>());
+        QVERIFY(!window.statusText().contains(QLatin1String("update"), Qt::CaseInsensitive));
+    }
 }
 
 void TestUpdater::updateResultIsToldPlainly()

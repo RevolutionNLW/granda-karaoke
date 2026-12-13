@@ -29,12 +29,30 @@
 
 #include <gst/gst.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <utility>
 
 namespace selfcheck {
 
 namespace {
+
+struct ProcessWatchdogState {
+    std::mutex mutex;
+    std::condition_variable changed;
+    QString reportPath;
+    bool finished = false;
+    int timeoutMs = 120000;
+};
+
+std::mutex processWatchdogMutex;
+std::shared_ptr<ProcessWatchdogState> processWatchdog;
 
 class Report {
 public:
@@ -125,10 +143,10 @@ void checkDataFolder(Report& report)
     report.check(separate, QStringLiteral("Program data folder is not inside the program folder"));
 }
 
-void checkAudioComponents(Report& report, bool packaged)
+void checkAudioComponents(Report& report, bool packaged, const QString& registryFile)
 {
     QString error;
-    const bool started = KaraokePlayer::initializeGStreamer(&error);
+    const bool started = KaraokePlayer::initializeGStreamer(&error, registryFile);
     gchar* version = gst_version_string();
     report.check(started, QStringLiteral("Audio system starts with every karaoke component"),
                  started ? QString::fromUtf8(version) : error);
@@ -340,6 +358,14 @@ int run(const QString& reportPath, const QString& songPath, const QStringList& m
         }
     }
 
+    const bool componentOnly = songPath.isEmpty();
+    // GStreamer may refresh its plugin registry during initialisation. The
+    // installer's component check must not write in the user's data folder,
+    // so that registry is kept beside its report instead.
+    const QString registry = componentOnly && !reportPath.isEmpty()
+        ? QFileInfo(reportPath).absoluteDir().filePath(QStringLiteral("gstreamer-self-check-registry.bin"))
+        : QString();
+
     Report report;
     report.line(QStringLiteral("Frankie's Karaoke Studio installation check"));
     report.note(QStringLiteral("Version"), QCoreApplication::applicationVersion());
@@ -355,9 +381,10 @@ int run(const QString& reportPath, const QString& songPath, const QStringList& m
     report.note(QStringLiteral("Packaged copy"), packaged ? QStringLiteral("yes") : QStringLiteral("no"));
 
     checkSqlite(report);
-    checkDataFolder(report);
+    if (!componentOnly)
+        checkDataFolder(report);
     checkSecureConnections(report, packaged);
-    checkAudioComponents(report, packaged);
+    checkAudioComponents(report, packaged, registry);
     // MP3s are decoded below (the test song, the Song Maker's conversions)
     // only where that is safe: where the decoders' start-up race exists (ARM)
     // the guard must be in place, as the program itself requires.
@@ -372,9 +399,9 @@ int run(const QString& reportPath, const QString& songPath, const QStringList& m
     }
     if (!songPath.isEmpty() && mp3Safe)
         checkPlayback(report, songPath);
-    if (mp3Safe)
+    if (!componentOnly && mp3Safe)
         checkSongMaker(report, packaged, songPath);
-    if (gst_is_initialized()) {
+    if (!componentOnly && gst_is_initialized()) {
         noteSoundOutputs(report);
         checkDefaultOutput(report);
     }
@@ -392,6 +419,66 @@ int run(const QString& reportPath, const QString& songPath, const QStringList& m
             return 2;
     }
     return report.failures() == 0 ? 0 : 1;
+}
+
+void armProcessWatchdog(int timeoutMs)
+{
+    auto state = std::make_shared<ProcessWatchdogState>();
+    state->timeoutMs = timeoutMs;
+    {
+        const std::lock_guard lock(processWatchdogMutex);
+        processWatchdog = state;
+    }
+    std::thread([state] {
+        std::unique_lock lock(state->mutex);
+        if (state->changed.wait_for(lock, std::chrono::milliseconds(state->timeoutMs),
+                                    [state] { return state->finished; }))
+            return;
+        const QString reportPath = state->reportPath;
+        lock.unlock();
+        const QByteArray text = "Frankie's Karaoke Studio installation check\n"
+                                "[FAIL] The check did not finish within two minutes\n"
+                                "RESULT: FAIL (timed out)\n";
+        if (!reportPath.isEmpty()) {
+            QFile file(reportPath);
+            if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                file.write(text);
+                file.flush();
+            }
+        }
+        std::fputs(text.constData(), stderr);
+        std::fflush(stderr);
+        std::_Exit(1);
+    }).detach();
+}
+
+void setProcessWatchdogReportPath(const QString& reportPath)
+{
+    std::shared_ptr<ProcessWatchdogState> state;
+    {
+        const std::lock_guard lock(processWatchdogMutex);
+        state = processWatchdog;
+    }
+    if (state) {
+        const std::lock_guard lock(state->mutex);
+        state->reportPath = reportPath;
+    }
+}
+
+void disarmProcessWatchdog()
+{
+    std::shared_ptr<ProcessWatchdogState> state;
+    {
+        const std::lock_guard lock(processWatchdogMutex);
+        state = std::exchange(processWatchdog, {});
+    }
+    if (!state)
+        return;
+    {
+        const std::lock_guard lock(state->mutex);
+        state->finished = true;
+    }
+    state->changed.notify_all();
 }
 
 } // namespace selfcheck

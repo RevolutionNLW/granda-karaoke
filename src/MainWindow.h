@@ -231,6 +231,7 @@ private:
     Updater* m_updater = nullptr;
     bool m_installWhenReady = false;
     bool m_offerUpdate = false;
+    bool m_updateCheckScheduled = false;
     bool m_sungThisSession = false;
     DisplaySleepBlocker m_displaySleepBlocker;
     bool m_keepScaleWithinScreen = false;

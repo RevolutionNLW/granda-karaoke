@@ -1625,18 +1625,25 @@ void MainWindow::setUpdater(Updater* updater)
         switch (m_updater->state()) {
         case Updater::State::Available:
             // Offered once at start-up: only before anything has been sung,
-            // and never over another window.
+            // and never over another of the program's windows. The program
+            // not being the focused application (Windows may not give it the
+            // foreground after an update reopened it) is no reason to wait.
             if (std::exchange(m_offerUpdate, false) && !m_sungThisSession && !songActive()
-                && !QApplication::activeModalWidget() && !m_settings) {
+                && !m_previewing && !QApplication::activeModalWidget() && !m_settings
+                && !(m_songMaker && m_songMaker->isVisible())
+                && !(m_review && m_review->isVisible())
+                && (QApplication::activeWindow() == nullptr || QApplication::activeWindow() == this)) {
                 auto* box = new QMessageBox(
                     QMessageBox::Question, QStringLiteral("Frankie's Karaoke Studio"),
-                    QStringLiteral("A new version of Frankie's Karaoke Studio is ready: version %1.\n\n"
-                                   "Install it now? The program will close, update itself and open "
-                                   "again in about a minute. Songs, playlists and settings are kept.")
+                    QStringLiteral("A new version of Frankie's Karaoke Studio is ready (version %1).\n\n"
+                                   "Update now? The program will close, update itself and open again in about "
+                                   "a minute. Your songs, playlists and settings are kept.")
                         .arg(m_updater->available()->version.toString()),
                     QMessageBox::NoButton, this);
-                QPushButton* now = box->addButton(QStringLiteral("Install Now"), QMessageBox::AcceptRole);
-                box->addButton(QStringLiteral("Later"), QMessageBox::RejectRole);
+                QPushButton* now = box->addButton(QStringLiteral("Update & Restart"), QMessageBox::AcceptRole);
+                now->setObjectName(QStringLiteral("updateNow"));
+                QPushButton* later = box->addButton(QStringLiteral("Later"), QMessageBox::RejectRole);
+                later->setObjectName(QStringLiteral("updateLater"));
                 box->setDefaultButton(now);
                 box->setAttribute(Qt::WA_DeleteOnClose);
                 connect(box, &QMessageBox::finished, this, [this, box, now] {
@@ -1695,9 +1702,15 @@ void MainWindow::installUpdate()
 
 void MainWindow::scheduleUpdateCheck(int delayMs)
 {
-    if (!m_updater || m_updater->state() == Updater::State::NotConfigured)
+    if (m_updateCheckScheduled || !m_updater || m_updater->state() == Updater::State::NotConfigured
+        || !m_preferences->flag(pref::CheckForUpdates, true))
         return;
+    m_updateCheckScheduled = true;
     QTimer::singleShot(delayMs, this, [this] {
+        // This is the one automatic attempt for this start. If Frankie has
+        // begun singing it stays completely out of the way. Another open
+        // window does not prevent the small check, but the result handler
+        // above will never place an offer over it.
         if (m_sungThisSession || m_updater->state() != Updater::State::Idle)
             return;
         m_offerUpdate = true;
@@ -1710,9 +1723,12 @@ void MainWindow::showUpdateResult(bool installed, const QString& version, const 
     const QString current = QCoreApplication::applicationVersion();
     QString text;
     if (installed && version == current) {
+        qCInfo(lcUi).noquote() << "Update result: update to version" << version << "was installed";
         text = QStringLiteral("Frankie's Karaoke Studio has been updated to version %1. Songs, playlists "
                               "and settings are as they were.").arg(version);
     } else {
+        qCWarning(lcUi).noquote() << "Update result: update to version" << version
+                                  << "was not installed:" << detail;
         text = QStringLiteral("The update to version %1 could not be installed%2. Version %3 is still "
                               "installed and works as before.")
                    .arg(version, detail.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(detail), current);

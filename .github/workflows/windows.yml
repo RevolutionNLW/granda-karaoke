@@ -308,7 +308,7 @@ jobs:
     needs: build-test
     if: always() && needs.build-test.outputs.installer == 'true'
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:

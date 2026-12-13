@@ -1749,7 +1749,7 @@ QWidget* SettingsDialog::buildAbout()
         auto* buttons = new QHBoxLayout;
         auto* check = makeButton(QStringLiteral("Check for Updates"), page);
         check->setObjectName(QStringLiteral("checkForUpdates"));
-        auto* install = makeButton(QStringLiteral("Install Update"), page);
+        auto* install = makeButton(QStringLiteral("Update & Restart"), page);
         install->setObjectName(QStringLiteral("installUpdate"));
         buttons->addWidget(check);
         buttons->addWidget(install);
