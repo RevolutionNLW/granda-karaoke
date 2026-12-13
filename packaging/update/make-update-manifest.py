@@ -7,13 +7,13 @@
         --output fks-update.json
 
 Each file's size and SHA-256 are taken from the file itself; its URL is the
-GitHub Release download URL for the tag. The manifest is then signed, on the
-owner's machine or in CI with the release key, exactly as it is written:
+GitHub Release download URL for the tag. The manifest is then signed on the
+owner's Mac, exactly as it is written:
 
     openssl dgst -sha256 -sign release-key.pem -out fks-update.json.sig fks-update.json
 
 and both files are uploaded to the same release as the packages. The private
-key never goes into the repository.
+key never leaves that Mac and never goes into the repository or CI.
 """
 import argparse
 import hashlib
@@ -22,8 +22,18 @@ import os
 import re
 import sys
 
-REPOSITORY = "RevolutionNLW/granda-karaoke"
+DEFAULT_REPOSITORY = "RevolutionNLW/fks-releases"
 PLATFORMS = {"windows-x64", "macos-arm64", "macos-x86_64"}
+
+
+def repository_name(value):
+    owner_pattern = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
+    repository_pattern = r"[A-Za-z0-9._-]{1,100}"
+    if not re.fullmatch(rf"{owner_pattern}/{repository_pattern}", value):
+        raise argparse.ArgumentTypeError("the repository must be a GitHub owner/name")
+    if value.rsplit("/", 1)[1] in {".", ".."}:
+        raise argparse.ArgumentTypeError("the repository must be a GitHub owner/name")
+    return value
 
 
 def main():
@@ -33,6 +43,7 @@ def main():
     parser.add_argument("--notes", default="")
     parser.add_argument("--released", default="")
     parser.add_argument("--file", action="append", required=True, help="platform=path")
+    parser.add_argument("--repository", type=repository_name, default=DEFAULT_REPOSITORY)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})", args.version):
@@ -50,7 +61,7 @@ def main():
             for chunk in iter(lambda: stream.read(1 << 20), b""):
                 digest.update(chunk)
         downloads[platform] = {
-            "url": f"https://github.com/{REPOSITORY}/releases/download/{args.tag}/{name}",
+            "url": f"https://github.com/{args.repository}/releases/download/{args.tag}/{name}",
             "size": os.path.getsize(path),
             "sha256": digest.hexdigest(),
         }
