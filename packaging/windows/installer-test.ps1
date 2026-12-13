@@ -333,7 +333,6 @@ try {
 $updated = Wait-Until { (InstalledVersion) -eq $Version } 480
 Check $updated "real program registered the update as $Version"
 Check (Wait-Until { $oldProgram.HasExited } 120) 'old real program closed itself for the update'
-Check (-not (Test-Path $obsolete)) 'obsolete file gone after the real program update'
 
 $realHealthReport = Join-Path $dataDir 'updates\update-health-check.txt'
 $transactionFinished = Wait-Until {
@@ -344,6 +343,9 @@ $transactionFinished = Wait-Until {
         -not (Test-Path (Join-Path $appDir 'Program.previous'))
 } 180
 Check $transactionFinished 'real installer finished its checked swap before reopened-process detection'
+# Inno registers the new version before its post-install swap, so the old
+# files are only gone once the checked swap has finished (above).
+Check (-not (Test-Path $obsolete)) 'obsolete file gone after the real program update'
 $reopened = Wait-NormalProgram @($oldProgram.Id) 120
 Check-NormalProgramStaysAlive $reopened 'after the real program update'
 
