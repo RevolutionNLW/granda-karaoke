@@ -364,8 +364,8 @@ begin
         RegWriteStringValue(HKCU, UninstallKey, 'DisplayVersion', OldVersion);
       Log('The swap failed; the previous version (' + OldVersion + ') was kept.');
       if DirExists(ProgramDir()) then
-        TellPerson('The new version of {#AppNameInCode} could not be put in place, so it was not installed.' +
-          #13#10#13#10 + 'The version you had before is still installed and works as before.')
+        TellPerson('The new version of {#AppNameInCode} could not be put in place, so it was not installed.' + #13#10#13#10 +
+          'The version you had before is still installed and works as before.')
       else
         TellPerson('The new version of {#AppNameInCode} could not be put in place.' + #13#10#13#10 +
           'Please restart the computer and run this installer again.');
