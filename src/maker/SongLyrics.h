@@ -50,6 +50,14 @@ struct SongLyrics {
 // ("[Verse 2]", "(Chorus)") is not sung: it names the part of the song that
 // the next line begins (LyricLine::section).
 QList<LyricLine> linesFromText(const QString& text);
+// The words as plain text, the way linesFromText reads them: one line of
+// the song per text line, a part's name ("[Chorus]") on its own line before
+// the line that begins it, after a blank line. Nothing of the times. It
+// reads back as the same words and parts for every line the editor can
+// make (it refuses words that read as a part's name, and names a part in at
+// most 40 letters without brackets); a line in a hand-edited file whose
+// words read as a part's name would read back as one.
+QString textOf(const QList<LyricLine>& lines);
 // Every word, in order, exactly as written (each line's words, then a line
 // break as "\n"): what must not change when the words are only timed.
 QStringList wordsOf(const QList<LyricLine>& lines);

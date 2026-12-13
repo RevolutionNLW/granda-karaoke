@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lyrics/FksIntro.h"
 #include "lyrics/ModernLyrics.h"
 
 #include <QColor>
@@ -133,5 +134,11 @@ struct TitleLayout {
     QList<QRectF> rects;  // every row, title first
 };
 TitleLayout titleLayout(const ModernLyrics& lyrics, const QRectF& area);
+
+// The small FKS logo kept in a corner after the opening (songs with the FKS
+// opening only), where paintLyrics puts it at this size and position.
+FksCornerLogo fksCornerLogoFor(const ModernLyrics& lyrics, const QRectF& area, qint64 positionMs);
+// For tests: where everything paintLyrics shows at this position is.
+QList<QRectF> shownRectsAt(const ModernLyrics& lyrics, const QRectF& area, qint64 positionMs);
 
 } // namespace lyrics

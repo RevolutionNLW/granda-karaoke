@@ -15,6 +15,10 @@
 #include "maker/ReviewFlags.h"
 
 #include <QCheckBox>
+#include <QClipboard>
+#include <QLineEdit>
+#include <QMenu>
+#include <QTimer>
 #include <algorithm>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
@@ -96,6 +100,7 @@ private slots:
     void previewShowsBothKindsOfLyrics();
     void problemsAreVisitedAndChecked();
     void wordsOfPlacedLinesAreTimedInOneUndoableStep();
+    void allTheWordsAreCopiedAsText();
 
 private:
     QTemporaryDir m_media;
@@ -761,6 +766,82 @@ void TestSongEditor::wordsOfPlacedLinesAreTimedInOneUndoableStep()
     QVERIFY(!editor.applyWordTiming(plan, QList<QList<HeardWord>>(plan.parts.size()), &report));
     QCOMPARE(report.notHeard, QList<int>{1});
     QCOMPARE(editor.undoStack()->count(), steps + 1);
+}
+
+void TestSongEditor::allTheWordsAreCopiedAsText()
+{
+    SongLyrics s = song();
+    QVERIFY(setLineSection(s, 0, QStringLiteral("Verse 1")));
+    QVERIFY(setLineSection(s, 2, QStringLiteral("Chorus")));
+    KaraokeProject p = projectOf(s);
+    const KaraokeProject before = p;
+    SongEditor editor;
+    editor.open(&p, {}, {});
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    QSignalSpy messages(&editor, &SongEditor::message);
+    QClipboard* clipboard = QApplication::clipboard();
+    const QString all = QStringLiteral("[Verse 1]\nthe kettle sings\na tune\n\n[Chorus]\ndown the lane\n");
+
+    // Cmd-C (Ctrl-C) on the lines: the words alone, no times, no markup.
+    // (The Song Maker window fills the rows: the time, then the words.)
+    QTableWidget* table = editor.lineTable();
+    table->setRowCount(int(p.lyrics.lines.size()));
+    for (int i = 0; i < p.lyrics.lines.size(); ++i) {
+        table->setItem(i, 0, new QTableWidgetItem(QString::number(p.lyrics.lines[i].startMs)));
+        table->setItem(i, 1, new QTableWidgetItem(p.lyrics.lines[i].text()));
+    }
+    table->setFocus();
+    QVERIFY(QTest::qWaitForWindowActive(&editor));
+    table->selectRow(1);
+    clipboard->setText(QStringLiteral("something else"));
+    QTest::keySequence(table, QKeySequence::Copy);
+    QCOMPARE(clipboard->text(), all);
+    QCOMPARE(messages.count(), 1);
+    // Nothing of the song has changed, and nothing waits to be undone.
+    QCOMPARE(editor.undoStack()->count(), 0);
+    QCOMPARE(p.lyrics.lines.size(), before.lyrics.lines.size());
+    for (int i = 0; i < p.lyrics.lines.size(); ++i) {
+        QCOMPARE(p.lyrics.lines[i].startMs, before.lyrics.lines[i].startMs);
+        QCOMPARE(p.lyrics.lines[i].text(), before.lyrics.lines[i].text());
+    }
+    // Pasted back as a new song's words, it reads as the same lines and parts.
+    const QList<LyricLine> back = linesFromText(clipboard->text());
+    QCOMPARE(wordsOf(back), wordsOf(p.lyrics.lines));
+    for (int i = 0; i < back.size(); ++i)
+        QCOMPARE(back[i].section, p.lyrics.lines[i].section);
+
+    // While a line's words are being typed, Copy is the text field's own.
+    table->editItem(table->item(1, 1));
+    QLineEdit* field = table->findChild<QLineEdit*>();
+    QVERIFY(field && field->isVisible());
+    field->setFocus();
+    field->selectAll();
+    QTest::keySequence(field, QKeySequence::Copy);
+    QCOMPARE(clipboard->text(), QStringLiteral("a tune"));
+    QCOMPARE(messages.count(), 1);
+    QTest::keyClick(field, Qt::Key_Escape);
+
+    // Right-click on the lines offers the same.
+    clipboard->clear();
+    bool offered = false;
+    QTimer::singleShot(0, this, [&offered] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu)
+            return;
+        for (QAction* a : menu->actions()) {
+            if (a->text() == QStringLiteral("Copy All the Words as Text") && a->isEnabled()) {
+                offered = true;
+                a->trigger();
+            }
+        }
+        menu->close();
+    });
+    emit table->customContextMenuRequested(QPoint(4, 4));
+    QVERIFY(offered);
+    QCOMPARE(clipboard->text(), all);
+    QCOMPARE(editor.undoStack()->count(), 0);
+    editor.close();
 }
 
 QTEST_MAIN(TestSongEditor)

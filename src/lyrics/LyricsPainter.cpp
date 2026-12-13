@@ -582,6 +582,83 @@ const QList<Page>& PageCache::pages(const ModernLyrics& l, const QRectF& area)
     return d.pages;
 }
 
+namespace {
+
+// Lays out what the screen shows at a position (kept in the cache) and says
+// where it is: the corner logo keeps clear of all of it.
+QList<QRectF> prepareShown(const ModernLyrics& l, const QList<Page>& pages, PageCacheData& d, const QRectF& area,
+                           const ScreenState& state, qint64 positionMs)
+{
+    QList<QRectF> out;
+    const auto rowsOf = [&out, &area](const FittedText& f, double top) {
+        const QFontMetricsF fm(f.font);
+        double y = top;
+        for (const QString& row : f.rows) {
+            const double w = fm.horizontalAdvance(row);
+            out.append(QRectF(area.center().x() - w / 2, y, w, fm.height()));
+            y += f.rowHeight;
+        }
+    };
+    if (state.fksIntro)
+        return out;
+    if (state.titlePage) {
+        if (!d.title)
+            d.title = layOutTitle(l, area);
+        rowsOf(d.title->title, d.title->top);
+        rowsOf(d.title->artist, d.title->top + rowsHeight(d.title->title) + d.title->gap);
+        return out;
+    }
+    if (state.instrumental) {
+        const Section* section = instrumentalAt(l, positionMs);
+        const QString label = section && !section->label.isEmpty() ? section->label : QStringLiteral("Instrumental");
+        if (!d.labelText || d.label != label) {
+            d.label = label;
+            d.labelText = fitText(QStringLiteral("♪  %1  ♪").arg(label), titleUnit(area.size()) * 0.6, false,
+                                  area.width() * 0.88, 2, area.height() * 0.5);
+        }
+        rowsOf(*d.labelText, area.center().y() - rowsHeight(*d.labelText) / 2);
+        return out;
+    }
+    if (state.page < 0 || state.page >= pages.size())
+        return out;
+    auto laid = d.laidOut.find(state.page);
+    if (laid == d.laidOut.end())
+        laid = d.laidOut.insert(state.page, layOutPage(l, pages[state.page], area));
+    const LaidOutPage& page = *laid;
+    const Metrics& m = page.metrics;
+    // As paintLyrics draws them: each row with its shadow, and the dots.
+    for (const PlacedRow& row : page.rows)
+        out.append(QRectF(row.left, row.baseline - m.ascent, row.width, m.height)
+                       .adjusted(0, 0, m.pixels * 0.05 + 1, m.pixels * 0.06 + 1));
+    if (state.countIn >= 0 && state.dotsLeft > 0) {
+        const double r = std::max(3.0, m.pixels * 0.22);
+        const double totalWidth = (state.dotsLeft - 1) * r * 3.2;
+        const double dotsY = page.top - r * 2.4;
+        const double startX = area.center().x() - totalWidth / 2;
+        out.append(QRectF(startX - r * 1.6, dotsY - r * 1.6, totalWidth + r * 3.2, r * 3.2));
+    }
+    return out;
+}
+
+bool showsCornerLogo(const ModernLyrics& l)
+{
+    return l.intro == QLatin1String(kFksIntroStyle) && l.introMs > 0;
+}
+
+// The corner logo at positionMs. While it moves (at the end of the opening)
+// it keeps clear of what the screen will show once the opening is over.
+FksCornerLogo cornerLogo(const ModernLyrics& l, const QList<Page>& pages, PageCacheData& d, const QRectF& area,
+                         qint64 positionMs)
+{
+    if (!showsCornerLogo(l))
+        return {};
+    const qint64 shownAt = std::max(positionMs, l.introMs);
+    const ScreenState shown = screenAt(l, pages, shownAt);
+    return fksCornerLogoAt(area, positionMs, l.introMs, prepareShown(l, pages, d, area, shown, shownAt));
+}
+
+} // namespace
+
 int letterCount(const QString& text)
 {
     int n = 0;
@@ -785,10 +862,16 @@ void paintLyrics(QPainter& p, const QRectF& area, const ModernLyrics& l, qint64 
     const ScreenState state = screenAt(l, pages, positionMs);
 
     if (state.fksIntro) {
-        paintFksIntro(p, area, positionMs, l.introMs);
+        // At its end the card's logo leaves it for its corner.
+        const FksCornerLogo logo = cornerLogo(l, pages, d, area, positionMs);
+        paintFksIntro(p, area, positionMs, l.introMs, logo.corner < 0);
+        paintFksCornerLogo(p, logo);
         p.restore();
         return;
     }
+    // The small FKS logo, under everything else (so it can never hide a
+    // word).
+    paintFksCornerLogo(p, cornerLogo(l, pages, d, area, positionMs));
     if (state.titlePage) {
         if (!d.title)
             d.title = layOutTitle(l, area);
@@ -897,6 +980,21 @@ QList<QPair<QString, double>> wordRowsAt(const ModernLyrics& l, const QRectF& ar
         }
     }
     return out;
+}
+
+FksCornerLogo fksCornerLogoFor(const ModernLyrics& l, const QRectF& area, qint64 positionMs)
+{
+    PageCache cache;
+    const QList<Page>& pages = cache.pages(l, area);
+    return cornerLogo(l, pages, cache.data(), area, positionMs);
+}
+
+QList<QRectF> shownRectsAt(const ModernLyrics& l, const QRectF& area, qint64 positionMs)
+{
+    PageCache cache;
+    const QList<Page>& pages = cache.pages(l, area);
+    const ScreenState state = screenAt(l, pages, positionMs);
+    return prepareShown(l, pages, cache.data(), area, state, positionMs);
 }
 
 TitleLayout titleLayout(const ModernLyrics& l, const QRectF& area)

@@ -77,6 +77,7 @@ class TestSongMaker : public QObject {
 
 private slots:
     void textBecomesLines();
+    void wordsCopyAsTextAndReadBackTheSame();
     void wordTimesAreSharedOutByLength();
     void inconsistentTimesAreRefused();
     void cdgShowsEachLineBeforeItIsSung();
@@ -120,6 +121,33 @@ void TestSongMaker::textBecomesLines()
     QCOMPARE(lines[0].text(), QStringLiteral("one two"));
     QCOMPARE(lines[1].text(), QStringLiteral("three"));
     QCOMPARE(lines[2].words.size(), 3);
+}
+
+void TestSongMaker::wordsCopyAsTextAndReadBackTheSame()
+{
+    // Copied out of the editor (to check or correct elsewhere), the words
+    // come back exactly, part names included; times are not part of it.
+    QList<LyricLine> lines = linesFromText(QStringLiteral(
+        "[Verse 1]\nthe kettle sings at seven\nand the window's bright\n\n(Chorus)\noh come home, come home\n"
+        "come home tonight\n[Verse 2]\nthe last bus, it's gone"));
+    lines[0].startMs = 1000;
+    lines[0].endMs = 2500;
+    lines[0].words[0].startMs = 1000;
+    const QString text = textOf(lines);
+    QCOMPARE(text, QStringLiteral("[Verse 1]\nthe kettle sings at seven\nand the window's bright\n\n[Chorus]\n"
+                                  "oh come home, come home\ncome home tonight\n\n[Verse 2]\nthe last bus, it's gone\n"));
+    const QList<LyricLine> back = linesFromText(text);
+    QCOMPARE(wordsOf(back), wordsOf(lines));
+    QCOMPARE(back.size(), lines.size());
+    for (int i = 0; i < lines.size(); ++i)
+        QCOMPARE(back[i].section, lines[i].section);
+    QCOMPARE(textOf({}), QString());
+    // A part's name from an older or hand-made file (longer than the editor
+    // allows, or with brackets) still reads back as a part's name.
+    lines[0].section = QStringLiteral("Verse 1 [sung softly, by the whole family, as the lights go down low]");
+    const QList<LyricLine> again = linesFromText(textOf(lines));
+    QCOMPARE(wordsOf(again), wordsOf(lines));
+    QCOMPARE(again[0].section, QStringLiteral("Verse 1 sung softly, by the whole family"));
 }
 
 void TestSongMaker::wordTimesAreSharedOutByLength()

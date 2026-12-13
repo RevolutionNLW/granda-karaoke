@@ -69,6 +69,24 @@ QList<LyricLine> linesFromText(const QString& text)
     return lines;
 }
 
+QString textOf(const QList<LyricLine>& lines)
+{
+    QStringList out;
+    for (const LyricLine& line : lines) {
+        // As the editor names a part (setLineSection), so that it reads back
+        // as one (a name from an older or hand-made file may be longer).
+        const QString section =
+            QString(line.section).remove(QLatin1Char('[')).remove(QLatin1Char(']')).simplified().left(40);
+        if (!section.isEmpty()) {
+            if (!out.isEmpty())
+                out << QString();
+            out << QStringLiteral("[%1]").arg(section);
+        }
+        out << line.text();
+    }
+    return out.isEmpty() ? QString() : out.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
 void tidyTimes(QList<LyricLine>& lines, qint64 durationMs, qint64 minLineMs)
 {
     qint64 previousEnd = 0;

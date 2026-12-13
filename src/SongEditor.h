@@ -74,6 +74,8 @@ public:
     void releaseRecordings();
     void reloadRecording() { loadRecording(); }
     bool isOpen() const { return m_project != nullptr; }
+    // All the words as plain text on the clipboard (as the lines show them).
+    void copyWordsAsText();
 
     // Changes the project undoably; the automatic count-ins and sections are
     // made again after it. False (nothing recorded) if the change says it

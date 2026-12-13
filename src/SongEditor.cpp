@@ -13,6 +13,7 @@
 #include "ui/Theme.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -317,6 +318,22 @@ SongEditor::SongEditor(QWidget* parent)
     m_table->verticalHeader()->setVisible(false);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     theme::setMinimumWidth(m_table, 220);
+    // The words as plain text, to check or correct elsewhere (and paste
+    // back as they are: part names in brackets, one line of the song a
+    // line). Right-click on the lines, or Ctrl-C (Cmd-C) there when no
+    // line's words are being typed.
+    m_table->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_table, &QWidget::customContextMenuRequested, this, [this](const QPoint& at) {
+        if (!m_project)
+            return;
+        QMenu menu(this);
+        QAction* copy = menu.addAction(tr("Copy All the Words as Text"), this, &SongEditor::copyWordsAsText);
+        copy->setEnabled(!m_project->lyrics.lines.isEmpty());
+        menu.exec(m_table->viewport()->mapToGlobal(at));
+    });
+    auto* copyWords = new QShortcut(QKeySequence::Copy, m_table);
+    copyWords->setContext(Qt::WidgetShortcut);
+    connect(copyWords, &QShortcut::activated, this, &SongEditor::copyWordsAsText);
 
     // Beside them: the preview, and (a tab away, so the preview keeps its
     // room on a small screen) the beat and the count-in.
@@ -1293,6 +1310,16 @@ void SongEditor::lineTool(const QString& what, const LineTool& tool)
     }
     setCurrentLine(*next);
     emit lineChosen(*next);
+}
+
+void SongEditor::copyWordsAsText()
+{
+    if (!m_project || m_project->lyrics.lines.isEmpty())
+        return;
+    QApplication::clipboard()->setText(maker::textOf(m_project->lyrics.lines));
+    emit message(tr("The words of all %n line(s) are copied as text. Nothing of the song or its times has changed.",
+                    nullptr, int(m_project->lyrics.lines.size())),
+                 false);
 }
 
 void SongEditor::showMenu(const QPoint& globalPos, qint64 ms, int line, int countIn)

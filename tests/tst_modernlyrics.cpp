@@ -11,9 +11,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineF>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <algorithm>
 
 using namespace lyrics;
 
@@ -142,6 +145,7 @@ private slots:
     void keptLayoutFollowsTheAreaWhenItMoves();
     void snapshots();
     void theFksOpeningComesBeforeTheMusic();
+    void theLogoSettlesInACornerAfterTheOpening();
 };
 
 void TestModernLyrics::roundTrip()
@@ -949,6 +953,10 @@ void TestModernLyrics::snapshots()
                                 kFksIntroMs * 28 / 30})
             render(opening, at, size).save(QDir(folder).filePath(
                 QStringLiteral("opening-%1x%2-%3ms.png").arg(size.width()).arg(size.height()).arg(at)));
+        // The logo moving into its corner, and settled there.
+        for (const qint64 after : {qint64(0), qint64(160), qint64(325), qint64(490), kFksCornerMoveMs, qint64(3650)})
+            render(opening, kFksIntroMs - kFksCornerMoveMs + after, size).save(QDir(folder).filePath(
+                QStringLiteral("corner-%1x%2-%3ms.png").arg(size.width()).arg(size.height()).arg(kFksIntroMs - kFksCornerMoveMs + after)));
     }
 }
 
@@ -1025,6 +1033,118 @@ void TestModernLyrics::theFksOpeningComesBeforeTheMusic()
     QCOMPARE(middle.logo, 1.0);
     QCOMPARE(middle.name, 1.0);
     QCOMPARE(fksIntroStateAt(kFksIntroMs).fade, 0.0);
+}
+
+void TestModernLyrics::theLogoSettlesInACornerAfterTheOpening()
+{
+    // A song as the Song Maker writes it with the opening.
+    ModernLyrics m = song();
+    m.durationMs += kFksIntroMs;
+    for (Line& l : m.lines) {
+        l.startMs += kFksIntroMs;
+        l.endMs += kFksIntroMs;
+        for (Word& w : l.words) {
+            w.startMs += kFksIntroMs;
+            w.endMs += kFksIntroMs;
+        }
+    }
+    for (Section& s : m.sections) {
+        s.startMs += kFksIntroMs;
+        s.endMs += kFksIntroMs;
+    }
+    for (CountIn& c : m.countIns) {
+        for (qint64& b : c.beatsMs)
+            b += kFksIntroMs;
+        c.entranceMs += kFksIntroMs;
+    }
+    for (TimingAnchor& a : m.timing.anchors)
+        a.ms += kFksIntroMs;
+    m.introMs = kFksIntroMs;
+    m.intro = QString::fromLatin1(kFksIntroStyle);
+
+    for (const QSize size : {QSize(1920, 1080), QSize(1366, 768), QSize(1280, 800), QSize(1024, 768),
+                             QSize(1080, 1920), QSize(640, 360)}) {
+        const QRectF area(QPointF(0, 0), QSizeF(size));
+        const QString at = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+        // Not before the end of the opening (the card is unchanged).
+        const qint64 moveFrom = kFksIntroMs - kFksCornerMoveMs;
+        for (qint64 t = 0; t < moveFrom; t += 250)
+            QCOMPARE(fksCornerLogoFor(m, area, t).opacity, 0.0);
+        // It leaves the card from where the card shows it, as visible as the
+        // card shows it then, and moves by the song's position alone.
+        const FksCornerLogo start = fksCornerLogoFor(m, area, moveFrom);
+        QCOMPARE(start.rect, fksIntroLogoRect(area));
+        const FksIntroState card = fksIntroStateAt(moveFrom);
+        QCOMPARE(start.opacity, card.fade * card.logo);
+        const FksCornerLogo half = fksCornerLogoFor(m, area, moveFrom + kFksCornerMoveMs / 2);
+        const QRectF corner = fksCornerRect(area, 0);
+        QVERIFY2(half.rect.width() < start.rect.width() && half.rect.width() > corner.width(), qPrintable(at));
+        // The same at the same position however it was reached (a seek back
+        // or a restart).
+        QCOMPARE(fksCornerLogoFor(m, area, moveFrom + kFksCornerMoveMs / 2).rect, half.rect);
+        // One smooth move: never out of sight, never dimmer than at either
+        // end, and no jump between one frame (10 ms) and the next.
+        QRectF before = start.rect;
+        for (qint64 t = moveFrom; t <= kFksIntroMs; t += 10) {
+            const FksCornerLogo logo = fksCornerLogoFor(m, area, t);
+            QVERIFY2(logo.opacity >= std::min(start.opacity, kFksCornerOpacity) - 1e-9,
+                     qPrintable(QStringLiteral("%1 at %2 ms").arg(at).arg(t)));
+            QVERIFY2(QLineF(logo.rect.center(), before.center()).length() < 0.03 * area.width()
+                         && std::abs(logo.rect.width() - before.width()) < 0.02 * area.width(),
+                     qPrintable(QStringLiteral("%1 at %2 ms").arg(at).arg(t)));
+            before = logo.rect;
+        }
+        // Settled in its corner when the opening ends, before any words show.
+        QCOMPARE(fksCornerLogoFor(m, area, kFksIntroMs).rect, corner);
+        // Then small, in the top right, for the rest of the song, never over
+        // anything the screen shows.
+        for (qint64 t = kFksIntroMs; t <= m.durationMs; t += 50) {
+            const FksCornerLogo logo = fksCornerLogoFor(m, area, t);
+            QVERIFY2(logo.corner == 0, qPrintable(QStringLiteral("%1 at %2 ms").arg(at).arg(t)));
+            QCOMPARE(logo.opacity, kFksCornerOpacity);
+            QCOMPARE(logo.rect, corner);
+            QVERIFY(corner.width() <= 0.05 * std::min(area.width(), area.height()) + 12);
+            for (const QRectF& shown : shownRectsAt(m, area, t))
+                QVERIFY2(!shown.intersects(logo.rect), qPrintable(QStringLiteral("%1 at %2 ms").arg(at).arg(t)));
+        }
+    }
+
+    // Painted: gold in the corner once settled, with the lyrics as before.
+    const QRectF area(0, 0, 1366, 768);
+    const qint64 settled = kFksIntroMs + 500;
+    const QImage image = render(m, settled);
+    QVERIFY(goldPixels(image.copy(fksCornerRect(area, 0).toAlignedRect())) > 10);
+    ModernLyrics plain = m;
+    plain.intro.clear();
+    QCOMPARE(goldPixels(render(plain, settled).copy(fksCornerRect(area, 0).toAlignedRect())), 0);
+
+    // Settled only once the move is over (then drawn from a copy scaled
+    // for its size), and sharp on a double-density screen too.
+    QVERIFY(!fksCornerLogoFor(m, area, kFksIntroMs - 1).settled);
+    QVERIFY(fksCornerLogoFor(m, area, kFksIntroMs).settled);
+    const QImage doubled = render(m, settled, area.size().toSize(), 2.0);
+    QVERIFY(goldPixels(doubled.copy(QRectF(fksCornerRect(area, 0).topLeft() * 2, fksCornerRect(area, 0).size() * 2)
+                                        .toAlignedRect())) > 40);
+
+    // A song saved with the earlier 3-second opening: the same move, at the
+    // end of its own opening.
+    ModernLyrics legacy = m;
+    legacy.introMs = kFksIntroMsBeforeRecorded;
+    QCOMPARE(fksCornerLogoFor(legacy, area, legacy.introMs - kFksCornerMoveMs - 1).opacity, 0.0);
+    QCOMPARE(fksCornerLogoFor(legacy, area, legacy.introMs - kFksCornerMoveMs).rect, fksIntroLogoRect(area));
+    QVERIFY(fksCornerLogoFor(legacy, area, legacy.introMs).settled);
+
+    // Another corner when the first is taken; none (not shown) when all are.
+    const QRectF topRight = fksCornerRect(area, 0);
+    const FksCornerLogo moved = fksCornerLogoAt(area, kFksIntroMs + 1000, kFksIntroMs, {topRight});
+    QCOMPARE(moved.corner, 1);
+    QCOMPARE(moved.rect, fksCornerRect(area, 1));
+    QCOMPARE(fksCornerLogoAt(area, kFksIntroMs + 1000, kFksIntroMs, {area}).opacity, 0.0);
+
+    // Only songs with the FKS opening: a song without it (and every
+    // commercial song) is shown exactly as before.
+    for (const qint64 t : {qint64(0), qint64(3000), qint64(20000)})
+        QCOMPARE(fksCornerLogoFor(song(), area, t).opacity, 0.0);
 }
 
 QTEST_MAIN(TestModernLyrics)
