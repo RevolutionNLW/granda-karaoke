@@ -373,12 +373,16 @@ void TestUpdater::onlyReleaseHostsAndHttps()
 
 void TestUpdater::releaseBuildTrustsNoTestKey()
 {
-    // The program itself never believes the tests' keys, and with no
-    // release key at all it offers no updates.
-    for (const QByteArray& key : update::releaseKeys()) {
+    // The program believes exactly the owner's primary and backup keys
+    // (uncompressed P-256 points), never the tests' keys.
+    const QList<QByteArray> keys = update::releaseKeys();
+    QCOMPARE(keys.size(), 2);
+    QVERIFY(keys.at(0) != keys.at(1));
+    for (const QByteArray& key : keys) {
         QVERIFY(key != keyA());
         QVERIFY(key != keyB());
         QCOMPARE(key.size(), 65);
+        QCOMPARE(key.at(0), char(0x04));
     }
     QTemporaryDir dir;
     const Updater::Config config = Updater::releaseConfig(dir.path(), QStringLiteral("0.1.3"));
@@ -392,9 +396,7 @@ void TestUpdater::releaseBuildTrustsNoTestKey()
     QCOMPARE(config.manifestUrl.scheme(), QStringLiteral("https"));
     QVERIFY(update::urlAllowed(config.manifestUrl, config.rules.allowedHosts, false));
     QVERIFY(update::urlAllowed(config.signatureUrl, config.rules.allowedHosts, false));
-    Updater updater(config);
-    if (update::releaseKeys().isEmpty())
-        QCOMPARE(updater.state(), Updater::State::NotConfigured);
+    QCOMPARE(config.trustedKeys, keys);
 }
 
 void TestUpdater::checkFindsAVerifiedUpdate()

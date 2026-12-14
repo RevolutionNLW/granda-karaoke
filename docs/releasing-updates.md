@@ -11,6 +11,12 @@ Run the commands from the source repository's top-level folder.
 
 ## One-time setup
 
+Status (2026-12-14): steps 1 and 2 are done. Both keys exist in
+`~/.fks-release-keys`, their public halves are in `src/update/UpdateKeys.h`
+(primary first, then backup), and the public `RevolutionNLW/fks-releases`
+repository exists with a README only. Still to do: move the backup key
+offline (below). Nothing has been published.
+
 ### 1. Create the two release keys
 
 Run:
@@ -38,6 +44,33 @@ in a secure password manager. It is not a second everyday signing key; it is
 the way to make another accepted release if `primary.pem` is lost. Keep the
 backup passphrase separately and safely.
 
+To move it offline safely, verify the copy before deleting anything. With an
+encrypted USB stick mounted (named `FKSKEYS` here; use your own name):
+
+```bash
+cp -p ~/.fks-release-keys/backup.pem /Volumes/FKSKEYS/fks-backup.pem
+```
+
+```bash
+cmp ~/.fks-release-keys/backup.pem /Volumes/FKSKEYS/fks-backup.pem && echo "copy identical"
+```
+
+```bash
+./packaging/update/release-key.sh public /Volumes/FKSKEYS/fks-backup.pem
+```
+
+The last command asks for the backup passphrase. It must print the second
+(BACKUP) line in `src/update/UpdateKeys.h`, beginning `042d05d7`. Only after
+all three succeed, and the stick is ejected and stored somewhere safe, remove
+the Mac's copy:
+
+```bash
+rm ~/.fks-release-keys/backup.pem
+```
+
+The file is encrypted, so an older copy in a Time Machine backup is protected
+by its passphrase; still keep that passphrase only in your password manager.
+
 The primary file remains encrypted on the owner's Mac. The key script reads
 its passphrase without echo and passes it to OpenSSL on a private file
 descriptor. Neither script accepts a passphrase on the command line or in an
@@ -46,7 +79,7 @@ primary key's passphrase.
 
 ### 2. Create the public release-files repository
 
-On GitHub, create a **public** repository named
+Done 2026-12-14. For reference: on GitHub, create a **public** repository named
 `RevolutionNLW/fks-releases`. Give it a README and no application source. This
 repository holds only published release files and can stay public if the
 source repository later becomes private.
