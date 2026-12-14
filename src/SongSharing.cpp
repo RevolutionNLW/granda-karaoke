@@ -468,10 +468,10 @@ void SongSharing::download(QList<Download> list,
 QStringList SongSharing::finishPending()
 {
     const QMutexLocker locker(&pendingLock());
-    QString why;
-    const std::optional<Pending> read = readPending(m_setup.dataFolder, &why);
+    QString damage;
+    const std::optional<Pending> read = readPending(m_setup.dataFolder, &damage);
     if (!read) {
-        qCWarning(lcSongSharing).noquote() << "Song Sharing's list of unfinished work is damaged (" + why
+        qCWarning(lcSongSharing).noquote() << "Song Sharing's list of unfinished work is damaged (" + damage
                                                   + "); it is kept as it is:" << pendingPath(m_setup.dataFolder);
         return {QStringLiteral("Song Sharing's list of unfinished work could not be read, so the Key/Tempo "
                                "and history of updated songs may not have moved to them.")};
