@@ -2036,8 +2036,12 @@ QWidget* SongMakerDialog::buildReviewPage()
     m_goToCheck = button(QStringLiteral("Go to the First Line to Check"), page);
     m_goToCheck->setObjectName(QStringLiteral("goToCheck"));
     connect(m_goToCheck, &QPushButton::clicked, this, &SongMakerDialog::goToLineToCheck);
-    m_earlier = button(QStringLiteral("Earlier (0.2 s)"), page);
-    m_later = button(QStringLiteral("Later (0.2 s)"), page);
+    // Short names: with Finish & Push the row has little width to spare on a
+    // 1366-wide laptop at 150 % (Windows CI); the step is in the tooltip.
+    m_earlier = button(QStringLiteral("Earlier"), page);
+    m_earlier->setToolTip(QStringLiteral("Move the selected line(s) 0.2 seconds earlier"));
+    m_later = button(QStringLiteral("Later"), page);
+    m_later->setToolTip(QStringLiteral("Move the selected line(s) 0.2 seconds later"));
     m_previewButton = button(QStringLiteral("Play It"), page);
     m_pausePreview = button(QStringLiteral("Pause"), page);
     m_pausePreview->setObjectName(QStringLiteral("pausePreview"));
@@ -2060,14 +2064,12 @@ QWidget* SongMakerDialog::buildReviewPage()
     row->addStretch();
     row->addWidget(m_earlier);
     row->addWidget(m_later);
-    // Playing the song in the main window, and its own controls here. The
-    // gaps are small: with Finish & Push the row has little width to spare
-    // on a 1366-wide laptop at 150 % (Windows CI).
-    row->addSpacing(theme::px(4));
+    // Playing the song in the main window, and its own controls here.
+    row->addSpacing(theme::px(12));
     row->addWidget(m_previewButton);
     row->addWidget(m_pausePreview);
     row->addWidget(m_stopPreview);
-    row->addSpacing(theme::px(4));
+    row->addSpacing(theme::px(12));
     row->addWidget(m_save);
     row->addWidget(m_finishPush);
     layout->addLayout(row);

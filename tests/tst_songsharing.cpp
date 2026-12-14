@@ -415,10 +415,13 @@ private slots:
         QVERIFY(keyTempo.store(oldIdentity, SongSettings{1, 105}, SongPair{mp3, cdg}));
         const QString pending = temporary.filePath(QStringLiteral("data/song-sharing/pending.json"));
         QVERIFY(QDir().mkpath(QFileInfo(pending).absolutePath()));
+        // Built by append: MSVC takes QJsonArray{QJsonArray{...}} as a copy.
+        QJsonArray carry;
+        carry.append(QJsonArray{oldIdentity, newIdentity, mp3, cdg});
         QVERIFY(testmedia::writeFile(pending, QJsonDocument(QJsonObject{
             {QStringLiteral("format"), 1},
             {QStringLiteral("showInLibrary"), false},
-            {QStringLiteral("carry"), QJsonArray{QJsonArray{oldIdentity, newIdentity, mp3, cdg}}}}).toJson()));
+            {QStringLiteral("carry"), carry}}).toJson()));
         SongSharing::Setup setup;
         setup.dataFolder = temporary.filePath(QStringLiteral("data"));
         setup.songSettings = &keyTempo;
