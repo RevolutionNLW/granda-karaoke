@@ -217,10 +217,11 @@ private slots:
         python.start(QStringLiteral("python3"), {QStringLiteral(FKS_SIGV4_REFERENCE)});
         QVERIFY(python.waitForFinished(10000));
         QCOMPARE(python.exitCode(), 0);
+        // Python on Windows ends its lines with CR LF.
         const QList<QByteArray> lines = python.readAllStandardOutput().trimmed().split('\n');
         QCOMPARE(lines.size(), 2);
-        QCOMPARE(lines.at(0), vanilla.signature);
-        QCOMPARE(lines.at(1), put.signature);
+        QCOMPARE(lines.at(0).trimmed(), vanilla.signature);
+        QCOMPARE(lines.at(1).trimmed(), put.signature);
     }
 
     void manifestsAreCanonicalAndStrict()
@@ -797,9 +798,9 @@ private slots:
         QVERIFY2(installed.installed, qPrintable(installed.message));
         QCOMPARE(installed.revision, 2);
 
-        QByteArray newPrivate;
-        QByteArray newPublic;
-        QVERIFY(ecdsa::generateP256KeyPair(&newPrivate, &newPublic));
+        // A second fixed key: Windows does not make keys (songs are sent from macOS).
+        const QByteArray newPrivate = fakes3::kOtherPrivate;
+        const QByteArray newPublic = fakes3::kOtherPublic;
         rig.server.objects.clear();  // a new, empty bucket
         rig.mac.connection.signingPrivateKey = newPrivate;
         rig.mac.connection.signingPublicKey = newPublic;

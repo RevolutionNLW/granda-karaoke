@@ -2060,12 +2060,14 @@ QWidget* SongMakerDialog::buildReviewPage()
     row->addStretch();
     row->addWidget(m_earlier);
     row->addWidget(m_later);
-    // Playing the song in the main window, and its own controls here.
-    row->addSpacing(theme::px(12));
+    // Playing the song in the main window, and its own controls here. The
+    // gaps are small: with Finish & Push the row has little width to spare
+    // on a 1366-wide laptop at 150 % (Windows CI).
+    row->addSpacing(theme::px(4));
     row->addWidget(m_previewButton);
     row->addWidget(m_pausePreview);
     row->addWidget(m_stopPreview);
-    row->addSpacing(theme::px(12));
+    row->addSpacing(theme::px(4));
     row->addWidget(m_save);
     row->addWidget(m_finishPush);
     layout->addLayout(row);

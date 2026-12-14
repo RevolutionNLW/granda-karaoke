@@ -20,6 +20,12 @@ const QByteArray kPrivate = QByteArray::fromHex(
 const QByteArray kPublic = QByteArray::fromHex(
     "04d51127b7cad20eea7f005120d95b00d32c2c4e259b9b11175ad9ee24bbd7937d"
     "4d466479956a6f1ef6946e3f3ca2be68bb8100d5dfbc55754dd1fe5b38ded234");
+// A second test pair, for a change of signing key.
+const QByteArray kOtherPrivate = QByteArray::fromHex(
+    "d896bff69c1f1f06307e20b5807eec59a3a77fe33d9df01875b9375514b7ff26");
+const QByteArray kOtherPublic = QByteArray::fromHex(
+    "0448e7ebd05a2451fa8327792f1f31aefbe995d098c5206a5621fdbc8fe63badab"
+    "84b3f2829cab94d2246507d1ccc1a9044c6eb60c7344efd8f9cd6ad7877a2c7f");
 
 inline QByteArray hmac(const QByteArray& key, const QByteArray& data)
 {

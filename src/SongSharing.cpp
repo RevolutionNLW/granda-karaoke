@@ -58,30 +58,36 @@ QString pendingPath(const QString& dataFolder)
 
 // None when the file is there but cannot be read or is damaged: it is then
 // left as it is (never emptied), and said.
-std::optional<Pending> readPending(const QString& dataFolder)
+std::optional<Pending> readPending(const QString& dataFolder, QString* why = nullptr)
 {
+    const auto fail = [why](const QString& reason) -> std::optional<Pending> {
+        if (why)
+            *why = reason;
+        return std::nullopt;
+    };
     Pending pending;
     QFile file(pendingPath(dataFolder));
     if (!file.exists())
         return pending;
     if (!file.open(QIODevice::ReadOnly))
-        return std::nullopt;
+        return fail(QStringLiteral("it could not be opened: ") + file.errorString());
     QJsonParseError parse{};
     const QJsonDocument document = QJsonDocument::fromJson(file.read(4 * 1024 * 1024 + 1), &parse);
+    if (parse.error != QJsonParseError::NoError || !document.isObject())
+        return fail(QStringLiteral("it is not readable JSON: ") + parse.errorString());
     const QJsonObject root = document.object();
-    if (parse.error != QJsonParseError::NoError || !document.isObject()
-        || root.value(QStringLiteral("format")).toInt() != 1 || !root.value(QStringLiteral("showInLibrary")).isBool()
+    if (root.value(QStringLiteral("format")).toInt() != 1 || !root.value(QStringLiteral("showInLibrary")).isBool()
         || !root.value(QStringLiteral("carry")).isArray())
-        return std::nullopt;
+        return fail(QStringLiteral("it is not in the known format"));
     pending.showInLibrary = root.value(QStringLiteral("showInLibrary")).toBool();
     for (const QJsonValue& value : root.value(QStringLiteral("carry")).toArray()) {
         const QJsonArray item = value.toArray();
         if (item.size() != 4)
-            return std::nullopt;
+            return fail(QStringLiteral("an item does not have four parts"));
         Carried carried;
         for (int i = 0; i < 4; ++i) {
             if (!item.at(i).isString() || item.at(i).toString().isEmpty())
-                return std::nullopt;
+                return fail(QStringLiteral("an item has an empty or wrong part"));
             carried[std::size_t(i)] = item.at(i).toString();
         }
         pending.carry.append(carried);
@@ -462,9 +468,11 @@ void SongSharing::download(QList<Download> list,
 QStringList SongSharing::finishPending()
 {
     const QMutexLocker locker(&pendingLock());
-    const std::optional<Pending> read = readPending(m_setup.dataFolder);
+    QString why;
+    const std::optional<Pending> read = readPending(m_setup.dataFolder, &why);
     if (!read) {
-        qCWarning(lcSongSharing) << "Song Sharing's list of unfinished work is damaged; it is kept as it is";
+        qCWarning(lcSongSharing).noquote() << "Song Sharing's list of unfinished work is damaged (" + why
+                                                  + "); it is kept as it is:" << pendingPath(m_setup.dataFolder);
         return {QStringLiteral("Song Sharing's list of unfinished work could not be read, so the Key/Tempo "
                                "and history of updated songs may not have moved to them.")};
     }
