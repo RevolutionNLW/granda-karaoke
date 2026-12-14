@@ -379,6 +379,17 @@ int run(const QString& reportPath, const QString& songPath, const QStringList& m
     const bool packaged = QFileInfo(QCoreApplication::applicationDirPath()
                                     + QStringLiteral("/lib/gstreamer-1.0")).isDir();
     report.note(QStringLiteral("Packaged copy"), packaged ? QStringLiteral("yes") : QStringLiteral("no"));
+    if (packaged) {
+        // Without it, a plugin scanner installed elsewhere could be used.
+        const QDir programFolder(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_WIN
+        const QString scanner = programFolder.filePath(QStringLiteral("gst-plugin-scanner.exe"));
+#else
+        const QString scanner = programFolder.filePath(QStringLiteral("gst-plugin-scanner"));
+#endif
+        report.check(QFileInfo(scanner).isFile(), QStringLiteral("Plugin scanner beside the program"),
+                     QDir::toNativeSeparators(scanner));
+    }
 
     checkSqlite(report);
     if (!componentOnly)

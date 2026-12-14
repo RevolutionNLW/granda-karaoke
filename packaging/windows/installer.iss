@@ -196,10 +196,17 @@ end;
 // What an earlier, interrupted run left: the installed version is put back
 // if it was moved aside, and an unfinished new copy is removed. A
 // Program.previous beside a Program is what a finished swap left behind.
-procedure Recover();
+// False when the installed version could not be put back: then nothing else
+// may happen, or a failing new copy could take its place.
+function Recover(): Boolean;
 begin
+  Result := True;
   if not DirExists(ProgramDir()) and DirExists(PreviousDir()) then
-    RenameFile(PreviousDir(), ProgramDir());
+    if not RenameWaiting(PreviousDir(), ProgramDir()) then begin
+      Log('The previous version could not be put back from ' + PreviousDir());
+      Result := False;
+      Exit;
+    end;
   if DirExists(NewDir()) then
     DelTree(NewDir(), True, True, True);
   if DirExists(ProgramDir()) and DirExists(PreviousDir()) then
@@ -241,7 +248,12 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  Recover();
+  if not Recover() then begin
+    WriteResult(False, 'the previous version could not be put back; please restart the computer and run it again');
+    Result := '{#AppNameInCode} could not be prepared for the update. Nothing has been changed; ' +
+      'please restart the computer and run the installer again.';
+    Exit;
+  end;
   if DirExists(ProgramDir()) then begin
     if not RenameWaiting(ProgramDir(), PreviousDir()) then begin
       WriteResult(False, 'the old version was still in use');
@@ -317,6 +329,7 @@ function NewProgramPassesHealthCheck(): Boolean;
 var
   Code: Integer;
   Report, Parameters: String;
+  Text: AnsiString;
 begin
   Report := HealthReportPath();
   DeleteFile(Report);
@@ -330,6 +343,11 @@ begin
     ewWaitUntilTerminated, Code);
   if Result then
     Result := Code = 0;
+  // Exit code 0 is not enough: the report must say that the copy used its
+  // own audio components (not ones installed elsewhere on the computer).
+  if Result then
+    Result := LoadStringFromFile(Report, Text) and (Pos('Packaged copy: yes', Text) > 0) and
+      (Pos('RESULT: PASS', Text) > 0);
 #endif
   if Result then
     Log('The new program passed its component health check: ' + Report)
@@ -352,7 +370,9 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
   Finished := True;
-  HadProgram := DirExists(ProgramDir());
+  // A Program.previous counts too: a failing new copy never replaces an
+  // installed version, wherever it is.
+  HadProgram := DirExists(ProgramDir()) or DirExists(PreviousDir());
   if NewProgramPassesHealthCheck() then begin
     if SwapIn() then begin
       if DirExists(PreviousDir()) then

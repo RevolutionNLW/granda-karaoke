@@ -45,9 +45,13 @@ def main():
     parser.add_argument("--file", action="append", required=True, help="platform=path")
     parser.add_argument("--repository", type=repository_name, default=DEFAULT_REPOSITORY)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--source-commit", default="",
+                        help="the source commit this release was built from (signed with the manifest)")
     args = parser.parse_args()
     if not re.fullmatch(r"(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})", args.version):
         sys.exit("the version must be three whole numbers, such as 0.1.3")
+    if args.source_commit and not re.fullmatch(r"[0-9a-f]{40}", args.source_commit):
+        sys.exit("--source-commit must be a full 40-character commit id")
     downloads = {}
     for item in args.file:
         platform, _, path = item.partition("=")
@@ -73,6 +77,10 @@ def main():
         "notes": args.notes,
         "downloads": downloads,
     }
+    # Ignored by the program; lets the next release find, from signed data,
+    # which keys this version really trusts (a moved source tag cannot lie).
+    if args.source_commit:
+        manifest["source"] = args.source_commit
     with open(args.output, "w", encoding="utf-8", newline="\n") as stream:
         json.dump(manifest, stream, indent=2, ensure_ascii=False)
         stream.write("\n")

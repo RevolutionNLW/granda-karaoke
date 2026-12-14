@@ -88,6 +88,11 @@ commit. That tagged `src/update/UpdateKeys.h` must contain at least one valid
 P-256 public key. `prepare` refuses a build with no key because such a build
 could never authenticate a later update.
 
+Never move or delete a release tag once that version is published. Each
+signed update file records the commit it was built from, and the next
+`prepare` refuses to continue if the published version's tag no longer names
+that commit (it reads the keys that installed copies really trust from it).
+
 Write the plain-language release notes in a file, for example:
 
 ```bash
@@ -166,9 +171,11 @@ sizes. It does not install or publish anything.
 
 ## What Frankie sees
 
-About eight seconds after the program opens, and only if nothing has been
-sung yet and no other window of the program is open, it checks two small
-signed files. When a newer version is available it shows:
+About eight seconds after the program opens it checks two small signed
+files in the background (if automatic checks are on in Settings). The offer
+appears only if nothing has been sung yet, no song is playing or paused and
+no other window of the program (Settings, the Song Maker, Metadata Review or
+a message) is open. When a newer version is available it shows:
 
 > A new version of Frankie's Karaoke Studio is ready (version X).
 > Update now? The program will close, update itself and open again in about

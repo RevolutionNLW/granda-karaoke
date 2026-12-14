@@ -19,6 +19,7 @@ temporary_dir=""
 unfinished_stage=""
 published_feed_exists=0
 published_version=""
+published_source=""
 
 cleanup()
 {
@@ -212,6 +213,9 @@ for platform, entry in downloads.items():
     digest = entry.get("sha256")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise SystemExit(f"{platform} has an invalid SHA-256")
+source = root.get("source", "")
+if not isinstance(source, str) or (source and not re.fullmatch(r"[0-9a-f]{40}", source)):
+    raise SystemExit("manifest has an invalid source commit")
 PY
 }
 
@@ -303,6 +307,7 @@ require_newer_than_feed()
     current_file="$temporary_dir/current-feed.json"
     published_feed_exists=0
     published_version=""
+    published_source=""
 
     if [ -n "$local_feed" ]; then
         [ -f "$local_feed" ] || die "--current-feed file does not exist: $local_feed"
@@ -348,6 +353,11 @@ PY
     fi
     published_feed_exists=1
     published_version=$current_version
+    published_source=$(python3 - "$current_file" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding="utf-8")).get("source", ""))
+PY
+) || die "could not read the current update feed's source commit"
     echo "Version $version is newer than published version $current_version."
 }
 
@@ -423,6 +433,15 @@ verify_with_published_keys()
     if [ -n "$header_override" ]; then
         [ -f "$header_override" ] || die "published-version keys header does not exist: $header_override"
         /bin/cp "$header_override" "$header"
+    elif [ -n "$published_source" ]; then
+        # The live, signature-checked manifest names the commit it was built
+        # from: its keys are what installed copies of that version trust.
+        local tag_commit
+        tag_commit=$(tag_commit_on_origin "$published_version")
+        [ "$tag_commit" = "$published_source" ] ||
+            die "source tag v$published_version ($tag_commit) no longer names the published build ($published_source); release tags must never be moved"
+        git show "$published_source:$DEFAULT_KEYS_HEADER" > "$header" ||
+            die "cannot read $DEFAULT_KEYS_HEADER from published source commit $published_source"
     else
         tag_commit_on_origin "$published_version" >/dev/null
         git show "v$published_version:$DEFAULT_KEYS_HEADER" > "$header" ||
@@ -750,6 +769,9 @@ prepare_release()
         --file "windows-x64=$unfinished_stage/$expected_installer"
         --output "$unfinished_stage/fks-update.json"
     )
+    if printf '%s\n' "$commit_value" | /usr/bin/grep -Eq '^[0-9a-f]{40}$'; then
+        manifest_args+=(--source-commit "$commit_value")
+    fi
     if [ -n "$mac_platform" ]; then
         manifest_args+=(--file "$mac_platform=$unfinished_stage/$mac_name")
     fi
