@@ -134,8 +134,8 @@ bool verifyP256Sha256(const QByteArray& publicKey, const QByteArray& message, co
         == 0;
 }
 
-QByteArray signP256Sha256ForTesting(const QByteArray& privateKey, const QByteArray& publicKey,
-                                    const QByteArray& message)
+QByteArray signP256Sha256(const QByteArray& privateKey, const QByteArray& publicKey,
+                          const QByteArray& message)
 {
     Algorithm algorithm(BCRYPT_ECDSA_P256_ALGORITHM);
     Key key;
@@ -150,6 +150,11 @@ QByteArray signP256Sha256ForTesting(const QByteArray& privateKey, const QByteArr
         || written != ULONG(raw.size()))
         return {};
     return rawToDer(raw);
+}
+
+bool generateP256KeyPair(QByteArray*, QByteArray*)
+{
+    return false; // the owner creates signing keys on macOS
 }
 
 #elif defined(Q_OS_MACOS)
@@ -202,8 +207,8 @@ bool verifyP256Sha256(const QByteArray& publicKey, const QByteArray& message, co
                                  nullptr);
 }
 
-QByteArray signP256Sha256ForTesting(const QByteArray& privateKey, const QByteArray& publicKey,
-                                    const QByteArray& message)
+QByteArray signP256Sha256(const QByteArray& privateKey, const QByteArray& publicKey,
+                          const QByteArray& message)
 {
     if (privateKey.size() != kPart || publicKey.size() != 1 + 2 * kPart)
         return {};
@@ -218,6 +223,36 @@ QByteArray signP256Sha256ForTesting(const QByteArray& privateKey, const QByteArr
     return QByteArray(reinterpret_cast<const char*>(CFDataGetBytePtr(sig.ref)), CFDataGetLength(sig.ref));
 }
 
+bool generateP256KeyPair(QByteArray* privateKey, QByteArray* publicKey)
+{
+    if (!privateKey || !publicKey)
+        return false;
+    const void* keys[] = {kSecAttrKeyType, kSecAttrKeySizeInBits};
+    const int bits = 256;
+    Owned<CFNumberRef> size(CFNumberCreate(nullptr, kCFNumberIntType, &bits));
+    const void* values[] = {kSecAttrKeyTypeECSECPrimeRandom, size.ref};
+    Owned<CFDictionaryRef> attributes(CFDictionaryCreate(nullptr, keys, values, 2,
+                                                         &kCFTypeDictionaryKeyCallBacks,
+                                                         &kCFTypeDictionaryValueCallBacks));
+    if (!size.ref || !attributes.ref)
+        return false;
+    Owned<SecKeyRef> key(SecKeyCreateRandomKey(attributes.ref, nullptr));
+    Owned<SecKeyRef> pub(key.ref ? SecKeyCopyPublicKey(key.ref) : nullptr);
+    Owned<CFDataRef> privData(key.ref ? SecKeyCopyExternalRepresentation(key.ref, nullptr) : nullptr);
+    Owned<CFDataRef> pubData(pub.ref ? SecKeyCopyExternalRepresentation(pub.ref, nullptr) : nullptr);
+    if (!privData.ref || !pubData.ref)
+        return false;
+    const QByteArray priv(reinterpret_cast<const char*>(CFDataGetBytePtr(privData.ref)),
+                          CFDataGetLength(privData.ref));
+    const QByteArray point(reinterpret_cast<const char*>(CFDataGetBytePtr(pubData.ref)),
+                           CFDataGetLength(pubData.ref));
+    if (priv.size() != 97 || point.size() != 65 || priv.left(65) != point)
+        return false;
+    *privateKey = priv.mid(65);
+    *publicKey = point;
+    return true;
+}
+
 #else
 
 bool verifyP256Sha256(const QByteArray&, const QByteArray&, const QByteArray&)
@@ -225,11 +260,22 @@ bool verifyP256Sha256(const QByteArray&, const QByteArray&, const QByteArray&)
     return false;  // no update signatures on other systems
 }
 
-QByteArray signP256Sha256ForTesting(const QByteArray&, const QByteArray&, const QByteArray&)
+QByteArray signP256Sha256(const QByteArray&, const QByteArray&, const QByteArray&)
 {
     return {};
 }
 
+bool generateP256KeyPair(QByteArray*, QByteArray*)
+{
+    return false;
+}
+
 #endif
+
+QByteArray signP256Sha256ForTesting(const QByteArray& privateKey, const QByteArray& publicKey,
+                                    const QByteArray& message)
+{
+    return signP256Sha256(privateKey, publicKey, message);
+}
 
 } // namespace ecdsa

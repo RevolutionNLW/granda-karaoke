@@ -358,7 +358,7 @@ struct Slot {
     }
 };
 
-Slot look(const QDir& dir, const QString& name, const Prepared& p)
+Slot look(const QDir& dir, const QString& name, const Prepared& p, bool received = false)
 {
     Slot s;
     s.name = name;
@@ -373,6 +373,9 @@ Slot look(const QDir& dir, const QString& name, const Prepared& p)
     // changed since, by the library or by hand: they are kept) - and it gives
     // the original key the song has now (else it is written again with it).
     s.mp3Ours = s.mp3There && sameAudio(s.mp3Path, p.audio) && keyOf(s.mp3Path) == p.originalKey;
+    // A received song is kept exactly as sent: its tags too.
+    if (received)
+        s.mp3Ours = s.mp3There && sameContent(s.mp3Path, p.mp3);
     s.cdgOurs = s.cdgThere && sameContent(s.cdgPath, p.cdg);
     const QString marked = s.mp3There ? s.mp3Path : QFileInfo::exists(s.setAsidePath) ? s.setAsidePath : QString();
     if (!marked.isEmpty() && !p.source.isEmpty()) {
@@ -389,6 +392,12 @@ Slot look(const QDir& dir, const QString& name, const Prepared& p)
                 s.owner = Slot::Owner::Ours;
         }
     }
+    // For a received song, files that do not say they are this song are
+    // another song's, never an earlier version to replace.
+    if (received && s.owner == Slot::Owner::Unknown && (s.mp3There || QFileInfo::exists(s.setAsidePath)))
+        s.owner = Slot::Owner::Other;
+    if (received && !s.mp3There && !QFileInfo::exists(s.setAsidePath) && (s.cdgThere || s.modernThere))
+        s.owner = Slot::Owner::Other;
     s.hasModern = !p.modern.isEmpty();
     s.modernOurs = s.hasModern ? s.modernThere && sameContent(s.modernPath, p.modern) : !s.modernThere;
     return s;
@@ -437,7 +446,8 @@ struct Choice {
     Slot slot;
 };
 
-Choice choose(const QDir& dir, const Prepared& p, const QString& base, const QSet<QString>& taken)
+Choice choose(const QDir& dir, const Prepared& p, const QString& base, const QSet<QString>& taken,
+              bool received = false)
 {
     const QList<int> there = numbersThere(dir, base);
     // The same song already there, under its own name or a numbered one
@@ -446,7 +456,7 @@ Choice choose(const QDir& dir, const Prepared& p, const QString& base, const QSe
         const QString name = numbered(base, n);
         if (taken.contains(name.toCaseFolded()))
             continue;
-        const Slot s = look(dir, name, p);
+        const Slot s = look(dir, name, p, received);
         if (s.same() && s.owner != Slot::Owner::Other)
             return {Kind::AlreadyThere, s};
     }
@@ -455,7 +465,7 @@ Choice choose(const QDir& dir, const Prepared& p, const QString& base, const QSe
         const QString name = numbered(base, n);
         if (taken.contains(name.toCaseFolded()))
             continue;
-        const Slot s = look(dir, name, p);
+        const Slot s = look(dir, name, p, received);
         if (s.owner == Slot::Owner::Ours)
             return {s.addable() ? Kind::Add : Kind::Replace, s};
     }
@@ -463,7 +473,7 @@ Choice choose(const QDir& dir, const Prepared& p, const QString& base, const QSe
     // (files that do not say which song they are: an export made before
     // songs recorded it, or a song put there by hand).
     if (!taken.contains(base.toCaseFolded())) {
-        const Slot s = look(dir, base, p);
+        const Slot s = look(dir, base, p, received);
         if (s.owner != Slot::Owner::Other)
             return {s.addable() ? Kind::Add : Kind::Replace, s};
     }
@@ -472,7 +482,7 @@ Choice choose(const QDir& dir, const Prepared& p, const QString& base, const QSe
         const QString name = numbered(base, n);
         if (taken.contains(name.toCaseFolded()))
             continue;
-        const Slot s = look(dir, name, p);
+        const Slot s = look(dir, name, p, received);
         if (s.addable() && s.owner != Slot::Owner::Other)
             return {Kind::Add, s};
     }
@@ -492,7 +502,9 @@ QList<int> changedSinceExported(const QList<ExportSong>& songs, const QString& f
         const Prepared p = prepare(songs[i]);
         if (!p.failure.isEmpty())
             continue;
-        const Choice c = choose(dir, p, songFileBase(songs[i].artist, songs[i].title), taken);
+        const QString base = songs[i].preferredFileBase.isEmpty()
+            ? songFileBase(songs[i].artist, songs[i].title) : songs[i].preferredFileBase;
+        const Choice c = choose(dir, p, base, taken);
         if (c.kind == Kind::None)
             continue;
         taken.insert(c.slot.name.toCaseFolded());
@@ -599,8 +611,9 @@ QList<ExportOutcome> exportSongs(const QList<ExportSong>& songs, const QString& 
             failed(prepared.failure);
             continue;
         }
-        const QString base = songFileBase(song.artist, song.title);
-        const Choice choice = choose(dir, prepared, base, takenThisRun);
+        const QString base = song.preferredFileBase.isEmpty()
+            ? songFileBase(song.artist, song.title) : song.preferredFileBase;
+        const Choice choice = choose(dir, prepared, base, takenThisRun, options.receivedSong);
         if (choice.kind == Kind::None) {
             failed(QStringLiteral("no free name for %1").arg(base));
             continue;

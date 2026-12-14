@@ -31,6 +31,7 @@ class QTableWidget;
 class QTimer;
 class RefineTimingDialog;
 class SongEditor;
+class SongSharing;
 namespace maker {
 class PartListener;
 class VoiceTimer;
@@ -73,6 +74,9 @@ public:
         // (given: the song's now; key -1 not set); true to use them.
         // Default: a small window with all three.
         std::function<bool(QString* title, QString* artist, int* originalKey)> askDetails;
+        // Song Sharing (see SongSharing.h): Finish & Push and Push to
+        // Frankie's Laptop send saved songs with it. None: no pushing.
+        SongSharing* sharing = nullptr;
     };
 
     explicit SongMakerDialog(Context context, QWidget* parent = nullptr);
@@ -90,7 +94,15 @@ public:
     QPushButton* newSongButton() const { return m_newSong; }
     QPushButton* startButton() const { return m_start; }
     QPushButton* cancelButton() const { return m_cancel; }
+    // Finish (saves the song) and Finish & Push (saves it, then sends it).
     QPushButton* saveButton() const { return m_save; }
+    QPushButton* finishAndPushButton() const { return m_finishPush; }
+    // Songs page: sends the selected saved song, and what was last sent.
+    QPushButton* pushButton() const { return m_push; }
+    QLabel* pushStatusLabel() const { return m_pushStatus; }
+    bool pushing() const { return m_pushing; }
+    // Sends a saved song (its project file) with Song Sharing.
+    void pushSong(const QString& projectPath);
     QPushButton* previewButton() const { return m_previewButton; }
     QPushButton* earlierButton() const { return m_earlier; }
     QPushButton* deleteButton() const { return m_delete; }
@@ -288,6 +300,14 @@ private:
     QPushButton* m_pausePreview = nullptr;
     QPushButton* m_stopPreview = nullptr;
     QPushButton* m_save = nullptr;
+    QPushButton* m_finishPush = nullptr;
+    QPushButton* m_push = nullptr;
+    QLabel* m_pushStatus = nullptr;
+    bool m_pushAfterSave = false;
+    bool m_pushing = false;
+    void refreshPushControls();
+    bool sendingSong() const;
+    void pushAfterSaving(const QString& projectPath);
     QCheckBox* m_opening = nullptr;
     QPushButton* m_reviewBack = nullptr;
     QLabel* m_status = nullptr;

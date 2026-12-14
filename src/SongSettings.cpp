@@ -281,6 +281,14 @@ bool SongSettingsStore::forgetAll(QString* backupPath, QString* error)
     return true;
 }
 
+bool SongSettingsStore::copySettings(const QString& oldId, const QString& newId,
+                                     const SongPair& newPair)
+{
+    if (oldId.isEmpty() || newId.isEmpty() || oldId == newId || !m_entries.contains(oldId))
+        return oldId == newId || !m_entries.contains(oldId);
+    return store(newId, m_entries.value(oldId).settings, newPair);
+}
+
 bool SongSettingsStore::save() const
 {
     const QFileInfo info(m_path);

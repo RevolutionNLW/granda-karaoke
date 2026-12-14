@@ -1,4 +1,6 @@
 #include "SongMakerDialog.h"
+
+#include "SongSharing.h"
 #include "music/MusicalKey.h"
 #include <QFormLayout>
 #include <QDialogButtonBox>
@@ -395,6 +397,18 @@ QWidget* SongMakerDialog::buildSongsPage()
     folderRow->addWidget(m_showExportFolder);
     layout->addLayout(folderRow);
     updateExportFolderLabel();
+    // Song Sharing: sending the selected song, and what was last sent.
+    auto* pushRow = new QHBoxLayout;
+    m_pushStatus = label(QString(), page, QStringLiteral("settingsHint"));
+    m_push = button(QStringLiteral("Push to Frankie's Laptop"), page);
+    pushRow->addWidget(m_pushStatus, 1);
+    pushRow->addWidget(m_push);
+    layout->addLayout(pushRow);
+    connect(m_push, &QPushButton::clicked, this, [this] {
+        const QList<QListWidgetItem*> selected = m_songs->selectedItems();
+        if (selected.size() == 1)
+            pushSong(selected.first()->data(Qt::UserRole).toString());
+    });
     m_engineHint = label(QString(), page, QStringLiteral("settingsHint"));
     layout->addWidget(m_engineHint);
 
@@ -427,6 +441,7 @@ QWidget* SongMakerDialog::buildSongsPage()
         m_details->setEnabled(n == 1 && !unfinished);
         m_export->setEnabled(n >= 1 && !unfinished);
         m_delete->setEnabled(n >= 1);
+        refreshPushControls();
     });
     connect(m_songs, &QListWidget::itemDoubleClicked, this, [this] { playSelected(); });
     return page;
@@ -466,6 +481,7 @@ void SongMakerDialog::refreshSongs()
     m_details->setEnabled(false);
     m_export->setEnabled(false);
     m_delete->setEnabled(false);
+    refreshPushControls();
     QString why;
     const bool engine = EngineSetup::load(EngineSetup::defaultFolder(m_context.dataFolder), &why).has_value();
     m_newSong->setEnabled(engine);
@@ -512,6 +528,10 @@ bool SongMakerDialog::requestClose()
 
 void SongMakerDialog::deleteSelected()
 {
+    if (sendingSong()) {
+        setStatus(QStringLiteral("Please wait a moment: a song is being sent to Frankie's laptop."));
+        return;
+    }
     const QList<QListWidgetItem*> items = m_songs->selectedItems();
     if (items.isEmpty())
         return;
@@ -570,6 +590,10 @@ void SongMakerDialog::editSelected()
 
 void SongMakerDialog::editSelectedDetails()
 {
+    if (sendingSong()) {
+        setStatus(QStringLiteral("Please wait a moment: a song is being sent to Frankie's laptop."));
+        return;
+    }
     const QStringList paths = selectedProjects();
     if (paths.size() != 1 || anyUnfinishedSelected())
         return;
@@ -2019,7 +2043,11 @@ QWidget* SongMakerDialog::buildReviewPage()
     m_pausePreview->setObjectName(QStringLiteral("pausePreview"));
     m_stopPreview = button(QStringLiteral("Stop Playing"), page);
     m_stopPreview->setObjectName(QStringLiteral("stopPreview"));
-    m_save = button(QStringLiteral("Save"), page);
+    m_save = button(QStringLiteral("Finish"), page);
+    m_save->setToolTip(QStringLiteral("Save the song in My Karaoke Songs"));
+    m_finishPush = button(QStringLiteral("Finish & Push"), page);
+    m_finishPush->setToolTip(QStringLiteral("Save the song, then send it to Frankie's laptop"));
+    m_finishPush->setVisible(m_context.sharing != nullptr);
     m_opening = new QCheckBox(QStringLiteral("Start with the FKS opening"), page);
     m_opening->setObjectName(QStringLiteral("fksOpening"));
     heading->addWidget(m_opening);
@@ -2039,6 +2067,7 @@ QWidget* SongMakerDialog::buildReviewPage()
     row->addWidget(m_stopPreview);
     row->addSpacing(theme::px(12));
     row->addWidget(m_save);
+    row->addWidget(m_finishPush);
     layout->addLayout(row);
     connect(m_opening, &QCheckBox::toggled, this, [this](bool on) {
         if (m_filling || !m_editor->isOpen() || m_project.fksIntro == on)
@@ -2060,7 +2089,14 @@ QWidget* SongMakerDialog::buildReviewPage()
     });
     connect(m_stopPreview, &QPushButton::clicked, this, [this] { controlPreview(PlayItAction::Stop); });
     playbackChanged();
-    connect(m_save, &QPushButton::clicked, this, &SongMakerDialog::saveCurrent);
+    connect(m_save, &QPushButton::clicked, this, [this] {
+        m_pushAfterSave = false;
+        saveCurrent();
+    });
+    connect(m_finishPush, &QPushButton::clicked, this, [this] {
+        m_pushAfterSave = true;
+        saveCurrent();
+    });
     connect(back, &QPushButton::clicked, this, [this] {
         if (leaveReview())
             showPage(Page::Songs);
@@ -2459,6 +2495,10 @@ void SongMakerDialog::previewCurrent()
 
 void SongMakerDialog::saveCurrent()
 {
+    if (sendingSong()) {
+        setStatus(QStringLiteral("Please wait a moment: a song is being sent to Frankie's laptop."));
+        return;
+    }
     if (stillFindingTheBeat({}) || stillTimingWords({}))
         return;
     QString error;
@@ -2471,6 +2511,8 @@ void SongMakerDialog::saveCurrent()
         // (Also when it was being made to play it: saving comes first.)
         m_openingThen = OpeningThen::Save;
         m_save->setEnabled(false);
+        if (m_finishPush)
+            m_finishPush->setEnabled(false);
         setStatus(QStringLiteral("Adding the FKS opening: the song is saved in a moment."));
         return;
     }
@@ -2549,6 +2591,7 @@ void SongMakerDialog::saveCurrent()
         showPage(Page::Songs);
         setStatus(saved.note.isEmpty() ? QStringLiteral("Saved in My Karaoke Songs.")
                                        : QStringLiteral("Saved in My Karaoke Songs (%1).").arg(saved.note));
+        pushAfterSaving(saved.projectPath);
     } else {
         if (!updateSavedSong(m_project, m_projectPath, &error, newMusic ? currentInstrumental() : QString(), opening)) {
             failed(error);
@@ -2559,8 +2602,112 @@ void SongMakerDialog::saveCurrent()
         removeAutosave();
         m_dirty = false;
         m_recovered = false;
+        const QString savedPath = m_projectPath;
         showPage(Page::Songs);
         setStatus(QStringLiteral("Saved."));
+        pushAfterSaving(savedPath);
+    }
+}
+
+void SongMakerDialog::pushAfterSaving(const QString& projectPath)
+{
+    if (!m_pushAfterSave)
+        return;
+    m_pushAfterSave = false;
+    if (!m_context.sharing || !m_context.sharing->canSend()) {
+        setStatus(QStringLiteral("Saved in My Karaoke Songs. Sending songs is not set up yet "
+                                 "(Settings > Song Sharing)."));
+        return;
+    }
+    // Select it, so the Songs page shows how sending it goes.
+    for (int i = 0; i < m_songs->count(); ++i) {
+        if (QFileInfo(m_songs->item(i)->data(Qt::UserRole).toString()) == QFileInfo(projectPath))
+            m_songs->setCurrentRow(i);
+    }
+    pushSong(projectPath);
+}
+
+void SongMakerDialog::pushSong(const QString& projectPath)
+{
+    if (!m_context.sharing)
+        return;
+    if (sendingSong()) {
+        setStatus(QStringLiteral("Please wait: a song is being sent."));
+        return;
+    }
+    if (!m_context.sharing->canSend()) {
+        setStatus(QStringLiteral("Sending songs is not set up yet (Settings > Song Sharing)."), true);
+        return;
+    }
+    KaraokeProject project;
+    const QString name = loadProject(projectPath, &project, nullptr) ? project.lyrics.title
+                                                                     : QFileInfo(projectPath).dir().dirName();
+    m_pushing = true;
+    refreshPushControls();
+    setStatus(QStringLiteral("Sending “%1” to Frankie's laptop…").arg(name));
+    const QPointer<SongMakerDialog> self(this);
+    m_context.sharing->push(projectPath, [self, name](const songs::PushResult& result) {
+        if (!self)
+            return;
+        self->m_pushing = false;
+        if (result.confirmed) {
+            self->setStatus(result.alreadyUpToDate
+                                ? QStringLiteral("Frankie's laptop already has “%1” (version %2).")
+                                      .arg(name).arg(result.revision)
+                                : QStringLiteral("Sent to Frankie: “%1” (version %2).").arg(name).arg(result.revision));
+        } else if (result.mayHaveArrived) {
+            self->setStatus(QStringLiteral("Sending “%1” was not confirmed: %2. It may have arrived; "
+                                           "pressing Push again is safe.")
+                                .arg(name, result.message),
+                            true);
+        } else {
+            self->setStatus(QStringLiteral("“%1” was not sent: %2. Nothing was changed for Frankie. "
+                                           "You can try again.")
+                                .arg(name, result.message),
+                            true);
+        }
+        self->refreshPushControls();
+    });
+}
+
+bool SongMakerDialog::sendingSong() const
+{
+    // A push started from another Song Maker window (this one was closed
+    // and opened again) counts too: the song files are still being read.
+    return m_pushing || (m_context.sharing && m_context.sharing->sending());
+}
+
+void SongMakerDialog::refreshPushControls()
+{
+    if (!m_push)
+        return;
+    const bool available = m_context.sharing != nullptr;
+    m_push->setVisible(available);
+    m_pushStatus->setVisible(available);
+    if (!available)
+        return;
+    const QList<QListWidgetItem*> selected = m_songs->selectedItems();
+    m_push->setText(QStringLiteral("Push to Frankie's Laptop"));
+    m_push->setToolTip(QStringLiteral("Send the selected song to Frankie's laptop"));
+    if (selected.size() != 1 || selected.first()->data(Qt::UserRole + 1).toBool()) {
+        m_push->setEnabled(false);
+        m_pushStatus->setText(selected.size() > 1 ? QStringLiteral("Select one song to send it.") : QString());
+        return;
+    }
+    const songs::PushedRecord record =
+        m_context.sharing->pushedRecord(selected.first()->data(Qt::UserRole).toString());
+    if (record.revision == 0) {
+        m_pushStatus->setText(QStringLiteral("Not sent"));
+        m_push->setEnabled(!sendingSong());
+    } else if (record.changedSince) {
+        m_pushStatus->setText(QStringLiteral("Changed since sent (version %1 was sent)").arg(record.revision));
+        m_push->setText(QStringLiteral("Push Update"));
+        m_push->setToolTip(QStringLiteral("Send the changed song to Frankie's laptop"));
+        m_push->setEnabled(!sendingSong());
+    } else {
+        m_pushStatus->setText(QStringLiteral("Sent (version %1)").arg(record.revision));
+        m_push->setToolTip(QStringLiteral("Already sent"));
+        m_push->setEnabled(false);
     }
 }
 
@@ -2609,6 +2756,8 @@ void SongMakerDialog::makeOpening(const QString& music, const QByteArray& madeFr
         }
         self->m_openingThread = nullptr;
         self->m_save->setEnabled(true);
+        if (self->m_finishPush)
+            self->m_finishPush->setEnabled(true);
         const bool save = self->m_openingThen == OpeningThen::Save;
         if (stop->load() || !*ok) {
             QFile::remove(out);
@@ -2627,8 +2776,11 @@ void SongMakerDialog::makeOpening(const QString& music, const QByteArray& madeFr
             self->previewCurrent();  // or play it, as it will be saved
         }
     });
-    if (then == OpeningThen::Save)
+    if (then == OpeningThen::Save) {
         m_save->setEnabled(false);  // (playing it: Save stays, and takes over)
+        if (m_finishPush)
+            m_finishPush->setEnabled(false);
+    }
     setStatus(then == OpeningThen::Save ? QStringLiteral("Adding the FKS opening: the song is saved in a moment.")
                                         : QStringLiteral("Adding the FKS opening: the song plays in a moment."));
     thread->start(QThread::LowPriority);
@@ -2643,6 +2795,8 @@ void SongMakerDialog::stopMakingOpening()
         thread->wait();  // stops within a moment (the conversion checks the flag)
         if (m_save)
             m_save->setEnabled(true);
+        if (m_finishPush)
+            m_finishPush->setEnabled(true);
     }
     if (!m_openingMp3.isEmpty())
         QFile::remove(m_openingMp3);

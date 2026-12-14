@@ -79,6 +79,10 @@ public:
     QString lastPathFor(const QString& id) const override { return m_entries.value(id).lastPath; }
     bool forgetAll(QString* backupPath = nullptr, QString* error = nullptr) override;
 
+    // Copies remembered Key/Tempo to a replacement song identity while
+    // retaining the old record for recovery copies.
+    bool copySettings(const QString& oldId, const QString& newId, const SongPair& newPair);
+
     QString path() const { return m_path; }
     // True when an existing file could not be read or safely preserved, or was
     // written by a newer version: changes are then kept in memory only, so that

@@ -57,6 +57,10 @@ public:
     // location is still `expected` (a newer play's location always wins).
     bool updateLocation(const PlayHistoryEntry& where, const PlayHistoryEntry& expected,
                         QString* error = nullptr);
+    // Copies history to a replacement content identity, retaining the old
+    // record. Existing newer history under the new identity is not reduced.
+    bool copyPlayHistory(const QString& oldIdentity, const PlayHistoryEntry& replacement,
+                         QString* error = nullptr);
 
     QString preference(const QString& key, QString* error = nullptr) const;
     bool setPreference(const QString& key, const QString& value, QString* error = nullptr);

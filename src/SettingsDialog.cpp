@@ -1,5 +1,7 @@
 #include "SettingsDialog.h"
 
+#include "SongSharing.h"
+
 #include "update/Updater.h"
 
 #include "AppPreferences.h"
@@ -21,9 +23,11 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QDesktopServices>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -159,6 +163,10 @@ SettingsDialog::SettingsDialog(Context context, QWidget* parent)
     if (m_context.openSongMaker) {
         // Between Metadata and Advanced.
         m_builders.insert(m_builders.size() - 2, {QStringLiteral("Song Maker"), &SettingsDialog::buildSongMaker});
+    }
+    if (m_context.songSharing) {
+        // Before Advanced.
+        m_builders.insert(m_builders.size() - 2, {QStringLiteral("Song Sharing"), &SettingsDialog::buildSongSharing});
     }
     for (const auto& [name, builder] : std::as_const(m_builders)) {
         m_nav->addItem(name);
@@ -1633,6 +1641,244 @@ QWidget* SettingsDialog::buildSongMaker()
             m_context.openSongMaker();
     });
     layout->addWidget(open, 0, Qt::AlignLeft);
+    layout->addStretch();
+    return page;
+}
+
+QWidget* SettingsDialog::buildSongSharing()
+{
+    const Timed timed("build Song Sharing");
+    QVBoxLayout* layout = nullptr;
+    QWidget* page = addPage(QStringLiteral("Song Sharing"), &layout);
+    SongSharing* sharing = m_context.songSharing;
+    const auto chooseFile = [this](bool save) {
+        if (m_sharingFiles)
+            return m_sharingFiles(this, save);
+        const QString filter = QStringLiteral("Song connection (*.fks-songs.json *.json)");
+        return save ? QFileDialog::getSaveFileName(this, QStringLiteral("Make the Connection File"),
+                                                   QStringLiteral("Karaoke Songs Connection.fks-songs.json"), filter)
+                    : QFileDialog::getOpenFileName(this, QStringLiteral("Connect for Songs"), {}, filter);
+    };
+    const auto ask = [this](const QString& text) {
+        if (m_sharingQuestion)
+            return m_sharingQuestion(text);
+        return QMessageBox::question(this, QStringLiteral("Song Sharing"), text, QMessageBox::Yes | QMessageBox::No,
+                                     QMessageBox::No)
+            == QMessageBox::Yes;
+    };
+
+    if (m_context.openSongMaker) {
+        // The computer that makes songs: sending them.
+        addSection(layout, QStringLiteral("Sending Songs"), page);
+        addHint(layout, QStringLiteral("Finished songs can be sent to Frankie's laptop through private storage "
+                                       "(a Cloudflare R2 bucket). Only the finished song files are sent, never the "
+                                       "original recordings."),
+                page);
+        auto* form = new QFormLayout;
+        auto* account = new QLineEdit(page);
+        account->setObjectName(QStringLiteral("sharingAccount"));
+        auto* bucket = new QLineEdit(page);
+        bucket->setObjectName(QStringLiteral("sharingBucket"));
+        auto* keyId = new QLineEdit(page);
+        keyId->setObjectName(QStringLiteral("sharingKeyId"));
+        auto* secret = new QLineEdit(page);
+        secret->setObjectName(QStringLiteral("sharingSecret"));
+        secret->setEchoMode(QLineEdit::Password);
+        form->addRow(QStringLiteral("Account ID"), account);
+        form->addRow(QStringLiteral("Bucket"), bucket);
+        form->addRow(QStringLiteral("Access key ID"), keyId);
+        form->addRow(QStringLiteral("Secret access key"), secret);
+        layout->addLayout(form);
+        auto* row = new QHBoxLayout;
+        auto* save = makeButton(QStringLiteral("Save"), page);
+        save->setObjectName(QStringLiteral("sharingSave"));
+        auto* test = makeButton(QStringLiteral("Test Connection"), page, QStringLiteral("ghostButton"));
+        test->setObjectName(QStringLiteral("sharingTest"));
+        auto* laptopFile = makeButton(QStringLiteral("Make Frankie's Connection File…"), page,
+                                      QStringLiteral("ghostButton"));
+        laptopFile->setObjectName(QStringLiteral("sharingMakeFile"));
+        row->addWidget(save);
+        row->addWidget(test);
+        row->addWidget(laptopFile);
+        row->addStretch();
+        layout->addLayout(row);
+        auto* status = makeLabel(QString(), page, QStringLiteral("settingsHint"));
+        status->setObjectName(QStringLiteral("sharingStatus"));
+        status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(status);
+        auto* message = makeLabel(QString(), page);
+        message->setObjectName(QStringLiteral("sharingMessage"));
+        layout->addWidget(message);
+
+        const auto refresh = [sharing, account, bucket, keyId, secret, status, test, laptopFile] {
+            if (sharing->canSend()) {
+                status->setText(QStringLiteral("Sending is set up. The secret key and the signing key are kept "
+                                               "in this Mac's Keychain."));
+                if (account->text().isEmpty())
+                    account->setText(sharing->accountId());
+                if (bucket->text().isEmpty())
+                    bucket->setText(sharing->bucket());
+                secret->setPlaceholderText(QStringLiteral("(kept; type a new one to change it)"));
+            } else {
+                status->setText(QStringLiteral("Sending is not set up yet."));
+                secret->setPlaceholderText({});
+            }
+            Q_UNUSED(keyId)
+            test->setEnabled(sharing->canSend());
+            laptopFile->setEnabled(sharing->canSend());
+        };
+        connect(save, &QPushButton::clicked, page, [sharing, account, bucket, keyId, secret, message, refresh] {
+            QString why;
+            if (sharing->setUpSending(account->text(), bucket->text(), keyId->text(), secret->text(), &why)) {
+                message->setText(QStringLiteral("Saved."));
+                message->setStyleSheet({});
+            } else {
+                message->setText(why);
+                message->setStyleSheet(theme::dangerStyle());
+            }
+            secret->clear();
+            refresh();
+        });
+        connect(test, &QPushButton::clicked, page, [sharing, message, test] {
+            test->setEnabled(false);
+            message->setStyleSheet({});
+            message->setText(QStringLiteral("Testing…"));
+            const QPointer<QLabel> shown(message);
+            const QPointer<QPushButton> button(test);
+            sharing->testConnection([shown, button](bool ok, const QString& text) {
+                if (button)
+                    button->setEnabled(true);
+                if (!shown)
+                    return;
+                shown->setText(text);
+                shown->setStyleSheet(ok ? QString() : theme::dangerStyle());
+            });
+        });
+        connect(laptopFile, &QPushButton::clicked, page, [this, sharing, message, chooseFile] {
+            QString readKey;
+            QString readSecret;
+            bool given = false;
+            if (m_readKeyQuestion) {
+                given = m_readKeyQuestion(&readKey, &readSecret);
+            } else {
+                QDialog ask(this);
+                ask.setWindowTitle(QStringLiteral("Frankie's Connection File"));
+                auto* askLayout = new QVBoxLayout(&ask);
+                auto* hint = new QLabel(QStringLiteral("Make a separate READ-ONLY key for this bucket in Cloudflare, "
+                                                       "and enter it here. The laptop can then only download songs."),
+                                        &ask);
+                hint->setWordWrap(true);
+                askLayout->addWidget(hint);
+                auto* askForm = new QFormLayout;
+                auto* id = new QLineEdit(&ask);
+                auto* key = new QLineEdit(&ask);
+                key->setEchoMode(QLineEdit::Password);
+                askForm->addRow(QStringLiteral("Read-only key ID"), id);
+                askForm->addRow(QStringLiteral("Read-only secret"), key);
+                askLayout->addLayout(askForm);
+                auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &ask);
+                connect(buttons, &QDialogButtonBox::accepted, &ask, &QDialog::accept);
+                connect(buttons, &QDialogButtonBox::rejected, &ask, &QDialog::reject);
+                askLayout->addWidget(buttons);
+                given = ask.exec() == QDialog::Accepted;
+                readKey = id->text();
+                readSecret = key->text();
+            }
+            if (!given)
+                return;
+            const QString path = chooseFile(true);
+            if (path.isEmpty())
+                return;
+            QString why;
+            if (sharing->makeReceivingConnectionFile(path, readKey, readSecret, &why)) {
+                message->setStyleSheet({});
+                message->setText(QStringLiteral("The connection file was made. Give it only to Frankie's laptop "
+                                                "(Settings > Song Sharing > Connect…), then delete it."));
+            } else {
+                message->setStyleSheet(theme::dangerStyle());
+                message->setText(why);
+            }
+        });
+        connect(sharing, &SongSharing::connectionChanged, page, refresh);
+        m_refreshers.append(refresh);
+        refresh();
+    } else {
+        // The computer that plays songs: receiving them.
+        addSection(layout, QStringLiteral("Receiving Songs"), page);
+        addHint(layout, QStringLiteral("Songs made on the Song Maker computer can be downloaded here with Check for "
+                                       "New Songs. They go into their own folder in the library; the music folders "
+                                       "are never changed."),
+                page);
+        auto* status = makeLabel(QString(), page);
+        status->setObjectName(QStringLiteral("sharingStatus"));
+        layout->addWidget(status);
+        auto* row = new QHBoxLayout;
+        auto* connectButton = makeButton(QStringLiteral("Connect…"), page);
+        connectButton->setObjectName(QStringLiteral("sharingConnect"));
+        auto* disconnectButton = makeButton(QStringLiteral("Disconnect"), page, QStringLiteral("ghostButton"));
+        disconnectButton->setObjectName(QStringLiteral("sharingDisconnect"));
+        row->addWidget(connectButton);
+        row->addWidget(disconnectButton);
+        row->addStretch();
+        layout->addLayout(row);
+        auto* automatic = new QCheckBox(QStringLiteral("Look for new songs when the program starts"), page);
+        automatic->setObjectName(QStringLiteral("checkForSongsAtStart"));
+        layout->addWidget(automatic);
+        auto* message = makeLabel(QString(), page);
+        message->setObjectName(QStringLiteral("sharingMessage"));
+        layout->addWidget(message);
+        AppPreferences* prefs = m_context.preferences;
+        if (prefs) {
+            connect(automatic, &QCheckBox::toggled, prefs,
+                    [prefs](bool on) { prefs->setFlag(pref::CheckForSongs, on); });
+        }
+        const auto refresh = [sharing, status, connectButton, disconnectButton, automatic, prefs] {
+            const bool connected = sharing->receives();
+            status->setText(connected ? QStringLiteral("Connected. New songs can be downloaded with Check for New Songs.")
+                                      : QStringLiteral("Not connected."));
+            connectButton->setVisible(!connected);
+            disconnectButton->setVisible(connected);
+            automatic->setEnabled(connected && prefs);
+            const QSignalBlocker blocker(automatic);
+            automatic->setChecked(prefs && prefs->flag(pref::CheckForSongs, true));
+        };
+        connect(connectButton, &QPushButton::clicked, page, [sharing, message, chooseFile, ask] {
+            const QString path = chooseFile(false);
+            if (path.isEmpty())
+                return;
+            QString why;
+            if (!sharing->connectWithFile(path, &why)) {
+                message->setStyleSheet(theme::dangerStyle());
+                message->setText(why);
+                return;
+            }
+            message->setStyleSheet({});
+            message->setText(QStringLiteral("Connected."));
+            if (ask(QStringLiteral("Connected. The connection is now kept safely on this computer.\n\n"
+                                   "Delete the connection file now? (Recommended.)"))) {
+                if (QFile::remove(path))
+                    message->setText(QStringLiteral("Connected. The connection file was deleted."));
+                else
+                    message->setText(QStringLiteral("Connected. The connection file could not be deleted: please "
+                                                    "delete it yourself."));
+            }
+        });
+        connect(disconnectButton, &QPushButton::clicked, page, [sharing, message, ask] {
+            if (!ask(QStringLiteral("Disconnect? Songs already downloaded stay in the library.")))
+                return;
+            QString why;
+            if (!sharing->disconnect(&why)) {
+                message->setStyleSheet(theme::dangerStyle());
+                message->setText(why);
+                return;
+            }
+            message->setStyleSheet({});
+            message->setText(QStringLiteral("Disconnected. Songs already downloaded stay in the library."));
+        });
+        connect(sharing, &SongSharing::connectionChanged, page, refresh);
+        m_refreshers.append(refresh);
+        refresh();
+    }
     layout->addStretch();
     return page;
 }

@@ -19,8 +19,17 @@ bool derToRaw(const QByteArray& der, QByteArray* raw64);
 // The reverse (minimal DER).
 QByteArray rawToDer(const QByteArray& raw64);
 
-// For tests only (the program never signs): signs with a private key, 32
-// bytes (D) plus its public key. Empty on failure.
+// Signs with a private key, 32 bytes (D), and its matching public key.
+// Empty on failure. Song-index signing uses this on the owner's Mac.
+QByteArray signP256Sha256(const QByteArray& privateKey, const QByteArray& publicKey,
+                          const QByteArray& message);
+
+// Creates a P-256 signing key with the operating system crypto provider.
+// The private value must immediately be put in secure platform storage.
+// Implemented on macOS, where song publishing is supported.
+bool generateP256KeyPair(QByteArray* privateKey, QByteArray* publicKey);
+
+// Compatibility name retained for existing tests.
 QByteArray signP256Sha256ForTesting(const QByteArray& privateKey, const QByteArray& publicKey,
                                     const QByteArray& message);
 

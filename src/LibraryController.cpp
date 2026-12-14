@@ -573,6 +573,33 @@ void LibraryController::recordPlay(qint64 songId, const QString& identity,
     flushPendingWrites(false);
 }
 
+bool LibraryController::carryPlayHistory(const QString& oldIdentity, const QString& newIdentity,
+                                         const QString& mp3Path, const QString& cdgPath, QString* error)
+{
+    if (!m_userState || oldIdentity.isEmpty() || newIdentity.isEmpty() || oldIdentity == newIdentity)
+        return true;
+    PlayHistoryEntry where;
+    where.identity = newIdentity;
+    const QString file = Catalogue::canonicalPath(mp3Path);
+    for (const QString& rootPath : libraryRoots()) {
+        const QString root = Catalogue::canonicalPath(rootPath);
+        if (file != root && Catalogue::pathIsInsideOrEqual(file, root)) {
+            where.rootPath = rootPath;
+            where.mp3RelPath = QDir(root).relativeFilePath(file);
+            break;
+        }
+    }
+    if (where.rootPath.isEmpty()) {
+        // (The folder joins the library just after the first songs arrive.)
+        where.rootPath = QFileInfo(mp3Path).absolutePath();
+        where.mp3RelPath = QFileInfo(mp3Path).fileName();
+    }
+    where.mp3Size = QFileInfo(mp3Path).size();
+    where.cdgSize = QFileInfo(cdgPath).size();
+    const QMutexLocker lock(&UserStateStore::synchronisation());
+    return m_userState->copyPlayHistory(oldIdentity, where, error);
+}
+
 void LibraryController::requestReviewSummary()
 {
     if (m_reviewSummary) {

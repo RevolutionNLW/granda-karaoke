@@ -95,6 +95,16 @@ set_tests_properties(tst_shutdown PROPERTIES TIMEOUT 1500)
 fks_add_test(tst_updater LIBS fks_core ENV "QT_QPA_PLATFORM=offscreen")
 target_compile_definitions(tst_updater PRIVATE FKS_UPDATE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/update")
 
+# Private song delivery: strict formats, independent SigV4 vectors, and an
+# in-memory fake S3 server that independently verifies every request.
+fks_add_test(tst_songdelivery LIBS fks_core ENV "QT_QPA_PLATFORM=offscreen")
+target_compile_definitions(tst_songdelivery PRIVATE
+    FKS_SIGV4_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/sigv4_reference.py")
+set_tests_properties(tst_songdelivery PROPERTIES TIMEOUT 180)
+# Song Sharing screens (Settings, Song Maker push, Check for New Songs).
+fks_add_test(tst_songsharing LIBS fks_core ENV "QT_QPA_PLATFORM=offscreen;FKS_MAKER_AUDIO_SINK=fakesink")
+set_tests_properties(tst_songsharing PROPERTIES TIMEOUT 300)
+
 # Windows CI: the update code end to end against a real installer (never packaged).
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/update/test-a.pub.hex" FKS_TEST_PUBLIC_KEY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/update/test-a.priv.hex" FKS_TEST_PRIVATE_KEY)

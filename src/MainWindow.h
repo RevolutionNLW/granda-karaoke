@@ -13,6 +13,8 @@
 
 class AppPreferences;
 class AudibleEnds;
+class ReceiveSongsDialog;
+class SongSharing;
 class Updater;
 class LyricsView;
 class QAction;
@@ -99,6 +101,16 @@ public:
     // At start-up: looks for a new version a little later and offers it, if
     // nothing has been sung by then.
     void scheduleUpdateCheck(int delayMs = 8000);
+    // Song Sharing (see SongSharing.h). On a computer connected to receive
+    // songs, the Check for New Songs button is shown; none: no button.
+    void setSongSharing(SongSharing* sharing);
+    SongSharing* songSharing() const { return m_songSharing; }
+    QPushButton* checkSongsButton() const { return m_checkSongsButton; }
+    // Opens Check for New Songs (the songs sent to this computer).
+    ReceiveSongsDialog* openReceiveSongs();
+    // At start-up: a quiet look for new songs a little later (if turned on
+    // and nothing has been sung by then); the button then shows how many.
+    void scheduleSongCheck(int delayMs = 12000);
     // What the last update did, said once after it (see Updater::takeLastResult).
     void showUpdateResult(bool installed, const QString& version, const QString& detail);
     // Library maintenance (song-name review and correction). Opened with
@@ -231,6 +243,10 @@ private:
     Updater* m_updater = nullptr;
     bool m_installWhenReady = false;
     bool m_offerUpdate = false;
+    SongSharing* m_songSharing = nullptr;
+    QPushButton* m_checkSongsButton = nullptr;
+    QPointer<ReceiveSongsDialog> m_receiveSongs;
+    void refreshCheckSongsButton(int available = 0);
     bool m_sungThisSession = false;
     DisplaySleepBlocker m_displaySleepBlocker;
     bool m_keepScaleWithinScreen = false;

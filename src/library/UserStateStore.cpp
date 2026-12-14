@@ -222,6 +222,41 @@ bool UserStateStore::recordPlay(const PlayHistoryEntry& where, qint64 playedAtMs
     return true;
 }
 
+bool UserStateStore::copyPlayHistory(const QString& oldIdentity,
+                                     const PlayHistoryEntry& replacement, QString* error)
+{
+    if (oldIdentity.isEmpty() || replacement.identity.isEmpty()) {
+        setError(QStringLiteral("Play history needs both song identities"), error);
+        return false;
+    }
+    if (oldIdentity == replacement.identity)
+        return true;
+    const PlayHistoryEntry old = playHistoryFor(oldIdentity, error);
+    if (old.identity.isEmpty())
+        return error == nullptr || error->isEmpty();
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral(
+        "INSERT INTO play_history(identity,play_count,last_played_ms,root_path,mp3_rel_path,mp3_size,cdg_size) "
+        "VALUES(?,?,?,?,?,?,?) ON CONFLICT(identity) DO UPDATE SET "
+        "play_count=max(play_count,excluded.play_count),"
+        "last_played_ms=max(coalesce(last_played_ms,0),excluded.last_played_ms),"
+        "root_path=excluded.root_path,mp3_rel_path=excluded.mp3_rel_path,"
+        "mp3_size=excluded.mp3_size,cdg_size=excluded.cdg_size"));
+    query.addBindValue(replacement.identity);
+    query.addBindValue(old.playCount);
+    query.addBindValue(old.lastPlayedMs);
+    query.addBindValue(replacement.rootPath);
+    query.addBindValue(replacement.mp3RelPath);
+    query.addBindValue(replacement.mp3Size);
+    query.addBindValue(replacement.cdgSize);
+    if (!query.exec()) {
+        setError(QStringLiteral("Play history could not be carried to the updated song: %1")
+                     .arg(query.lastError().text()), error);
+        return false;
+    }
+    return true;
+}
+
 QList<PlayHistoryEntry> UserStateStore::playHistory(QString* error) const
 {
     QList<PlayHistoryEntry> result;

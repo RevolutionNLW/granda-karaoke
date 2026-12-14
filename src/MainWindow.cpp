@@ -15,6 +15,8 @@
 #include "AppPreferences.h"
 #include "SettingsDialog.h"
 #include "SongMakerDialog.h"
+#include "ReceiveSongsDialog.h"
+#include "SongSharing.h"
 #include "maker/MakerEngine.h"
 #include "maker/SongSaver.h"
 #include "SmartAutoplayEnd.h"
@@ -450,6 +452,12 @@ QWidget* MainWindow::buildPlayerBar()
     // Lyrics and Settings sit at the top right, beside Now Playing. There is
     // no Exit button: the window's close button, the Exit shortcut and
     // Settings > General > Quit Application close the program.
+    // Song Sharing: shown only on a computer connected to receive songs.
+    m_checkSongsButton = makeButton(QStringLiteral("Check for New Songs"), bar, QStringLiteral("ghostButton"));
+    m_checkSongsButton->setFocusPolicy(Qt::NoFocus);
+    m_checkSongsButton->setToolTip(QStringLiteral("Songs sent from the Song Maker computer"));
+    m_checkSongsButton->hide();
+    topRow->addWidget(m_checkSongsButton);
     topRow->addWidget(m_lyricsButton);
     topRow->addWidget(m_settingsButton);
 
@@ -683,6 +691,7 @@ SongMakerDialog* MainWindow::openSongMaker()
     if (!m_songMaker) {
         SongMakerDialog::Context context;
         context.dataFolder = m_songMakerFolder;
+        context.sharing = m_songSharing;
         context.preview = [this](const QString& mp3) { return playSongFile(mp3); };
         const auto playing = [this](const QString& mp3) {
             return m_player->hasSong() && QFileInfo(m_player->song().mp3Path) == QFileInfo(mp3);
@@ -767,6 +776,7 @@ SettingsDialog* MainWindow::openSettings()
         context.updater = m_updater;
         context.installUpdate = [this] { installUpdate(); };
         context.songActive = [this] { return songActive(); };
+        context.songSharing = m_songSharing;
         if (m_songMakerAvailable) {
             // Settings is modal: it closes first, then the Song Maker opens.
             context.openSongMaker = [this] {
@@ -1691,6 +1701,73 @@ void MainWindow::installUpdate()
         return;
     }
     m_updater->download();
+}
+
+void MainWindow::setSongSharing(SongSharing* sharing)
+{
+    m_songSharing = sharing;
+    if (m_checkSongsButton) {
+        disconnect(m_checkSongsButton, &QPushButton::clicked, this, nullptr);
+        connect(m_checkSongsButton, &QPushButton::clicked, this, [this] { openReceiveSongs(); });
+    }
+    if (sharing) {
+        connect(sharing, &SongSharing::connectionChanged, this, [this] { refreshCheckSongsButton(); });
+        connect(sharing, &SongSharing::songsReceived, this, [this] { refreshCheckSongsButton(); });
+    }
+    refreshCheckSongsButton();
+}
+
+void MainWindow::refreshCheckSongsButton(int available)
+{
+    if (!m_checkSongsButton)
+        return;
+    m_checkSongsButton->setVisible(m_songSharing && m_songSharing->receives());
+    m_checkSongsButton->setText(available > 0 ? QStringLiteral("New Songs (%1)").arg(available)
+                                              : QStringLiteral("Check for New Songs"));
+}
+
+ReceiveSongsDialog* MainWindow::openReceiveSongs()
+{
+    if (!m_songSharing || !m_songSharing->receives())
+        return nullptr;
+    if (m_receiveSongs) {
+        m_receiveSongs->raise();
+        m_receiveSongs->activateWindow();
+        return m_receiveSongs;
+    }
+    ReceiveSongsDialog::Context context;
+    context.sharing = m_songSharing;
+    context.songActive = [this] { return songActive(); };
+    auto* dialog = new ReceiveSongsDialog(context, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    m_receiveSongs = dialog;
+    refreshCheckSongsButton();
+    connect(dialog, &QDialog::finished, this, &MainWindow::restoreFocus);
+    dialog->open();
+    return dialog;
+}
+
+void MainWindow::scheduleSongCheck(int delayMs)
+{
+    if (!m_songSharing || !m_songSharing->receives() || !m_preferences
+        || !m_preferences->flag(pref::CheckForSongs, true))
+        return;
+    QTimer::singleShot(delayMs, this, [this] {
+        if (m_sungThisSession || songActive() || m_receiveSongs || !m_songSharing
+            || !m_songSharing->receives() || m_songSharing->busy())
+            return;
+        const QPointer<MainWindow> self(this);
+        m_songSharing->check([self](const songs::CheckResult& result) {
+            if (!self || !result.ok)
+                return;
+            int available = 0;
+            for (const songs::AvailableSong& song : result.songs) {
+                available += song.status == songs::LocalStatus::New || song.status == songs::LocalStatus::Updated
+                    ? 1 : 0;
+            }
+            self->refreshCheckSongsButton(available);
+        });
+    });
 }
 
 void MainWindow::scheduleUpdateCheck(int delayMs)

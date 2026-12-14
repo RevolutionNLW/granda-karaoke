@@ -8,6 +8,7 @@
 #include <functional>
 
 class AppPreferences;
+class SongSharing;
 class Updater;
 class ISongSettingsStore;
 struct ReviewSummary;
@@ -54,6 +55,9 @@ public:
         // Opens the Karaoke Song Maker; none: no Song Maker page (a computer
         // where songs are only played, such as Frankie's laptop).
         std::function<void()> openSongMaker;
+        // Song Sharing (see SongSharing.h); none: no Song Sharing page. With
+        // the Song Maker (openSongMaker): sending set-up; otherwise receiving.
+        SongSharing* songSharing = nullptr;
     };
     // Asked before a shortcut is moved from one action to another; returns
     // true to move it (tests replace the question).
@@ -65,6 +69,13 @@ public:
     using RemoveFolderConfirmation = std::function<bool(const QString& folderName)>;
     // Chooses a folder to add (tests replace the file dialog).
     using FolderChooser = std::function<QString(QWidget* parent)>;
+    // Song Sharing: chooses a connection file to open (save false) or where
+    // to write one (save true); asks a yes/no question. Tests replace both.
+    using SharingFileChooser = std::function<QString(QWidget* parent, bool save)>;
+    using SharingQuestion = std::function<bool(const QString& text)>;
+    // Asks for the read-only key for the receiving computer's connection
+    // file; false when cancelled. Tests replace it.
+    using ReadKeyQuestion = std::function<bool(QString* keyId, QString* secret)>;
 
     explicit SettingsDialog(Context context, QWidget* parent = nullptr);
 
@@ -81,6 +92,9 @@ public:
     void setForgetConfirmation(ForgetConfirmation confirm) { m_forget = std::move(confirm); }
     void setRemoveFolderConfirmation(RemoveFolderConfirmation confirm) { m_removeFolder = std::move(confirm); }
     void setFolderChooser(FolderChooser chooser) { m_folderChooser = std::move(chooser); }
+    void setSharingFileChooser(SharingFileChooser chooser) { m_sharingFiles = std::move(chooser); }
+    void setSharingQuestion(SharingQuestion ask) { m_sharingQuestion = std::move(ask); }
+    void setReadKeyQuestion(ReadKeyQuestion ask) { m_readKeyQuestion = std::move(ask); }
     // The Library page's list of music folders (one "musicFolder" frame each).
     QWidget* musicFolderList();
     QLabel* musicFolderMessage() const { return m_folderMessage; }
@@ -119,6 +133,7 @@ private:
     QWidget* buildShortcuts();
     QWidget* buildMetadata();
     QWidget* buildSongMaker();
+    QWidget* buildSongSharing();
     QWidget* buildAdvanced();
     QWidget* buildAbout();
     void refreshMetadataCounts();
@@ -156,6 +171,9 @@ private:
     ForgetConfirmation m_forget;
     RemoveFolderConfirmation m_removeFolder;
     FolderChooser m_folderChooser;
+    SharingFileChooser m_sharingFiles;
+    SharingQuestion m_sharingQuestion;
+    ReadKeyQuestion m_readKeyQuestion;
     QListWidget* m_nav;
     QStackedWidget* m_pages;
     QLabel* m_pageTitle;

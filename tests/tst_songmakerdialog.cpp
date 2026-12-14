@@ -7,6 +7,8 @@
 #include "RefineTimingDialog.h"
 #include "SongEditor.h"
 #include "SongMakerDialog.h"
+#include "SongSharing.h"
+#include "platform/SongsSecretStore.h"
 #include <QComboBox>
 #include <QPointer>
 #include "SongSettings.h"
@@ -199,6 +201,9 @@ private:
     QTemporaryDir m_media;
     std::unique_ptr<QTemporaryDir> m_data;
     std::unique_ptr<SongMakerDialog> m_dialog;
+    // As in the program: Song Sharing is there (not set up), so Finish &
+    // Push and Push to Frankie's Laptop are shown.
+    std::unique_ptr<SongSharing> m_sharing;
     SongMakerDialog::Context m_context;
     QStringList m_previews;
     QStringList m_released;
@@ -230,6 +235,11 @@ void TestSongMakerDialog::init()
     m_answer = QMessageBox::Yes;
     SongMakerDialog::Context context;
     context.dataFolder = m_data->path();
+    SongSharing::Setup sharing;
+    sharing.dataFolder = m_data->path();
+    sharing.secrets = std::make_shared<MemorySongsSecretStore>();
+    m_sharing = std::make_unique<SongSharing>(sharing);
+    context.sharing = m_sharing.get();
     context.preview = [this](const QString& mp3) {
         m_previews << mp3;
         return resolveSongPair(mp3).pair.isValid();
@@ -1507,7 +1517,8 @@ void TestSongMakerDialog::theEditorFitsALaptopScreen()
                  qPrintable(at + QStringLiteral(" needs %1 of %2 wide").arg(page->minimumSizeHint().width())
                                      .arg(page->parentWidget()->width())));
         for (QWidget* w : std::initializer_list<QWidget*>{editor->playButton(), editor->timeline(), editor->lineTable(),
-                                                          editor->preview(), m_dialog->saveButton()}) {
+                                                          editor->preview(), m_dialog->saveButton(),
+                                                          m_dialog->finishAndPushButton()}) {
             QVERIFY2(w->isVisible() && w->width() > 0 && w->height() > 0, qPrintable(at + QLatin1Char(' ') + w->objectName()));
         }
         QVERIFY2(editor->timeline()->height() >= editor->timeline()->sizeHint().height(), qPrintable(at));

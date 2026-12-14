@@ -5,6 +5,8 @@
 #include "LibraryController.h"
 #include "Logging.h"
 #include "MainWindow.h"
+#include "SongSharing.h"
+#include "platform/SongsSecretStore.h"
 #include "SelfCheck.h"
 #include "SongMakerCheck.h"
 #include "Shutdown.h"
@@ -203,7 +205,20 @@ int main(int argc, char* argv[])
             settings.setText(pref::UpdatesNewestSeen, version.toString());
         };
         Updater updater(std::move(updateConfig));
+        // Song Sharing: receiving songs from the Song Maker computer, or
+        // sending them from it (separate from updates; see SongSharing.h).
+        SongSharing::Setup sharingSetup;
+        sharingSetup.dataFolder = appDataPath;
+        sharingSetup.secrets = std::make_shared<PlatformSongsSecretStore>(appDataPath);
+        sharingSetup.library = &libraryController;
+        sharingSetup.songSettings = &settingsStore;
+        SongSharing songSharing(std::move(sharingSetup));
+        qCInfo(lcApp).noquote() << "Song Sharing:"
+                                << (songSharing.canSend()    ? QStringLiteral("sends songs")
+                                    : songSharing.receives() ? QStringLiteral("receives songs")
+                                                             : QStringLiteral("not connected"));
         MainWindow window(&player, &settingsStore, &libraryController, &playlistStore, &settings);
+        window.setSongSharing(&songSharing);
         window.setDataLocations({
             {QStringLiteral("Program data folder"), appDataPath},
             {QStringLiteral("Song catalogue (library.sqlite, rebuilt from the music folder)"), cataloguePath},
@@ -260,6 +275,10 @@ int main(int argc, char* argv[])
         Updater::removeLeftovers(updater.config().updatesFolder, last.has_value());
         if (settings.flag(pref::CheckForUpdates, true))
             window.scheduleUpdateCheck();
+        // Received songs whose Key/Tempo, history or library place were not
+        // finished when the program last closed.
+        songSharing.resumeUnfinished();
+        window.scheduleSongCheck();
 
         // Optional: a song path on the command line is opened at start-up.
         if (launchArguments.size() > 1 && !launchArguments.at(1).startsWith(QLatin1Char('-')))

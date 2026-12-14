@@ -169,6 +169,7 @@ else()
     add_library(fks_ocr STATIC src/ocr/PlatformTitleScreenOcr.h src/ocr/PlatformTitleScreenOcr_none.cpp)
     target_link_libraries(fks_ocr PUBLIC fks_library)
 endif()
+
 target_include_directories(fks_ocr PUBLIC src)
 
 # User-owned playlists live separately from the rebuildable song catalogue.
@@ -244,6 +245,23 @@ add_library(fks_core STATIC
     src/SongEditor.h
     src/SongPreview.cpp
     src/SongPreview.h
+    src/SongSharing.cpp
+    src/SongSharing.h
+    src/ReceiveSongsDialog.cpp
+    src/ReceiveSongsDialog.h
+    # Song sharing (private song delivery): separate from program updates.
+    src/platform/SongsSecretStore.cpp
+    src/platform/SongsSecretStore.h
+    src/songs/Connection.cpp
+    src/songs/Connection.h
+    src/songs/S3Client.cpp
+    src/songs/S3Client.h
+    src/songs/SigV4.cpp
+    src/songs/SigV4.h
+    src/songs/SongDelivery.cpp
+    src/songs/SongDelivery.h
+    src/songs/SongManifest.cpp
+    src/songs/SongManifest.h
     src/SongTimeline.cpp
     src/SongTimeline.h
     src/SettingsDialog.h
@@ -277,8 +295,11 @@ target_link_libraries(fks_core PUBLIC fks_ocr fks_playlist fks_maker Qt6::Core Q
 if(APPLE)
     target_link_libraries(fks_core PRIVATE "-framework IOKit" "-framework CoreFoundation" "-framework Security")
 elseif(WIN32)
-    target_link_libraries(fks_core PRIVATE bcrypt)
+    target_link_libraries(fks_core PRIVATE bcrypt crypt32)
 endif()
+
+add_executable(fks-songs tools/fks-songs.cpp)
+target_link_libraries(fks-songs PRIVATE fks_core)
 
 # Checks the key detector on real songs, read in place (see README).
 add_executable(fks-song-keys tools/fks-song-keys.cpp)
@@ -308,7 +329,7 @@ endif()
 
 # CI turns warnings into errors: the build must stay free of warnings.
 option(FKS_WARNINGS_AS_ERRORS "Treat compiler warnings in the program's own code as errors" OFF)
-foreach(_target fks_cdg fks_lyrics fks_music fks_library fks_ocr fks_playlist fks_maker fks-catalogue fks-make-song fks_core fks-song-keys FrankiesKaraokeStudio)
+foreach(_target fks_cdg fks_lyrics fks_music fks_library fks_ocr fks_playlist fks_maker fks-catalogue fks-make-song fks_core fks-songs fks-song-keys FrankiesKaraokeStudio)
     if(MSVC)
         # C++ only: the icon's resource script is compiled by rc.exe.
         target_compile_options(${_target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive->")

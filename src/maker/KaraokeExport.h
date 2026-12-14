@@ -5,6 +5,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <utility>
+
 // Writing finished Song Maker songs as ordinary MP3 + CD+G pairs that any
 // copy of the program (or another karaoke player) can play with no Song
 // Maker parts: "Artist - Title.mp3" + "Artist - Title.cdg", ID3 title and
@@ -40,6 +42,23 @@ QByteArray mp3Audio(const QByteArray& file);
 QString songFileBase(const QString& artist, const QString& title);
 
 struct ExportSong {
+    ExportSong() = default;
+    ExportSong(QString mp3, QString cdg, QString songTitle, QString songArtist,
+               QString modernLyrics = {}, QString sourceId = {}, QStringList oldNames = {},
+               QString stableSongId = {}, QString key = {}, QString fixedFileBase = {})
+        : mp3Path(std::move(mp3))
+        , cdgPath(std::move(cdg))
+        , title(std::move(songTitle))
+        , artist(std::move(songArtist))
+        , lyricsPath(std::move(modernLyrics))
+        , source(std::move(sourceId))
+        , formerNames(std::move(oldNames))
+        , songId(std::move(stableSongId))
+        , originalKey(std::move(key))
+        , preferredFileBase(std::move(fixedFileBase))
+    {
+    }
+
     QString mp3Path;  // the song's MP3 (any tags are replaced)
     QString cdgPath;  // its CD+G
     QString title;
@@ -57,6 +76,9 @@ struct ExportSong {
     // The key the original recording is in ("F#m"; KaraokeProject::
     // originalKey), written into the MP3 as its key (TKEY), or empty.
     QString originalKey;
+    // Keep an established local file name while updating a downloaded song.
+    // Empty for ordinary exports, which derive it from artist and title.
+    QString preferredFileBase;
 };
 
 struct ExportOutcome {
@@ -82,6 +104,11 @@ struct ExportOptions {
     // Replacing needs this: the earlier files are copied into it (made when
     // needed) and checked before anything is replaced.
     QString keepEarlierIn;
+    // Songs received from another computer (song sharing), kept exactly as
+    // sent: an MP3 is the same only byte for byte (so a corrected title
+    // reaches it), and files there that do not say they are this song are
+    // another song's, never replaced (the song gets " (2)").
+    bool receivedSong = false;
     // Tests only: after this many changes in the folder, the next one fails
     // (as when a drive is pulled out), followed by the undo a running
     // program does, or not (as when the computer stops).

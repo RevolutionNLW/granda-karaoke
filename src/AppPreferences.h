@@ -36,6 +36,11 @@ inline const QString KeepDisplayAwake = QStringLiteral("playback.keepDisplayAwak
 inline const QString CheckForUpdates = QStringLiteral("updates.checkAtStartup");
 // The newest version seen in a signed update feed (kept by the program).
 inline const QString UpdatesNewestSeen = QStringLiteral("updates.newestSeen");
+// Song Sharing: look for new songs a little after the program starts, quietly
+// (on unless turned off; only on a computer connected to receive songs). The
+// Check for New Songs button then shows how many there are; nothing opens by
+// itself. Separate from the program's own update check.
+inline const QString CheckForSongs = QStringLiteral("songSharing.checkAtStartup");
 // Smart Autoplay End (on unless turned off): see SmartAutoplayEnd.h.
 inline const QString SkipTrailingSilence = QStringLiteral("playback.skipTrailingSilence");
 // The chosen sound output's name (empty = the system default), whether it is

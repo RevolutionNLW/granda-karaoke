@@ -115,6 +115,11 @@ public:
                     const QString& cdgPath);
     // The catalogue's (sortable) view of a song's play history.
     SongPlayStats playStats(qint64 songId) const;
+    // A song replaced by a new version of itself (Song Sharing): its play
+    // history is copied to the new content identity (the old one is kept).
+    // mp3Path/cdgPath: the new files. True when there was nothing to copy.
+    bool carryPlayHistory(const QString& oldIdentity, const QString& newIdentity, const QString& mp3Path,
+                          const QString& cdgPath, QString* error = nullptr);
     PlayHistoryEntry playHistory(const QString& identity) const;
     // The catalogue song for a song file opened directly, or 0.
     qint64 songIdForMp3File(const QString& mp3Path) const;
