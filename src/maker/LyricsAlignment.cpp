@@ -288,6 +288,81 @@ QList<HeardWord> heardWordsFromWhisperJson(const QByteArray& json, QString* erro
     return words;
 }
 
+QList<int> lineUpWords(const QStringList& a, const QStringList& b)
+{
+    const int n = static_cast<int>(a.size());
+    const int m = static_cast<int>(b.size());
+    QList<int> paired(n, -1);
+    if (n == 0 || m == 0 || qint64(n) * qint64(m) > kMaxLineUpPairs)
+        return paired;
+    // cost(i, j): the fewest changes from a[0..i) to b[0..j).
+    std::vector<int> cost(static_cast<std::size_t>(n + 1) * static_cast<std::size_t>(m + 1));
+    const auto at = [m](int i, int j) { return static_cast<std::size_t>(i) * static_cast<std::size_t>(m + 1) + static_cast<std::size_t>(j); };
+    for (int i = 0; i <= n; ++i)
+        cost[at(i, 0)] = i;
+    for (int j = 0; j <= m; ++j)
+        cost[at(0, j)] = j;
+    for (int i = 1; i <= n; ++i) {
+        for (int j = 1; j <= m; ++j) {
+            const int pair = cost[at(i - 1, j - 1)] + (a[i - 1] == b[j - 1] ? 0 : 1);
+            cost[at(i, j)] = std::min({pair, cost[at(i - 1, j)] + 1, cost[at(i, j - 1)] + 1});
+        }
+    }
+    for (int i = n, j = m; i > 0 && j > 0;) {
+        if (cost[at(i, j)] == cost[at(i - 1, j - 1)] + (a[i - 1] == b[j - 1] ? 0 : 1)) {
+            paired[i - 1] = j - 1;
+            --i;
+            --j;
+        } else if (cost[at(i, j)] == cost[at(i - 1, j)] + 1) {
+            --i;
+        } else {
+            --j;
+        }
+    }
+    return paired;
+}
+
+int markWordsHeardDifferently(QList<LyricLine>& lines, const QList<HeardWord>& check)
+{
+    // The second listening's words near each line (its times may differ a
+    // little from the first's).
+    constexpr qint64 kNearMs = 500;
+    std::vector<std::pair<qint64, QString>> sorted;  // (start, normalised), in time order
+    sorted.reserve(static_cast<std::size_t>(check.size()));
+    for (const HeardWord& h : check) {
+        QString n = normaliseWord(h.text);
+        if (!n.isEmpty())
+            sorted.emplace_back(h.startMs, std::move(n));
+    }
+    std::stable_sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    int marked = 0;
+    for (LyricLine& line : lines) {
+        if (line.manual || line.words.isEmpty() || line.startMs < 0 || line.endMs < line.startMs)
+            continue;
+        QStringList heardThere;
+        auto it = std::lower_bound(sorted.cbegin(), sorted.cend(), line.startMs - kNearMs,
+                                   [](const auto& x, qint64 t) { return x.first < t; });
+        for (; it != sorted.cend() && it->first < line.endMs + kNearMs; ++it)
+            heardThere << it->second;
+        if (heardThere.isEmpty())
+            continue;  // nothing to go by
+        QStringList written;
+        for (const TimedWord& w : line.words)
+            written << normaliseWord(w.text);
+        const QList<int> paired = lineUpWords(written, heardThere);
+        for (int k = 0; k < written.size(); ++k) {
+            if (written[k].isEmpty() || (paired[k] >= 0 && heardThere[paired[k]] == written[k]))
+                continue;
+            TimedWord& w = line.words[k];
+            const double before = w.confidence >= 0 ? w.confidence : 1.0;
+            // (Not 0: that means "not heard", and its time is a guess.)
+            w.confidence = std::clamp(std::min(before, kNotSureConfidence / 2), 0.01, kNotSureConfidence / 2);
+            ++marked;
+        }
+    }
+    return marked;
+}
+
 QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs, int maxWords, int maxLetters)
 {
     QList<LyricLine> lines;

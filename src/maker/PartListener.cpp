@@ -182,6 +182,7 @@ void PartListener::listenTo(int index)
                              QStringLiteral("-ojf"), QStringLiteral("-of"),
                              QDir(m_work).filePath(QStringLiteral("part-%1").arg(index)),
                              QStringLiteral("-nfa"), QStringLiteral("-dtw"), m_setup.whisperDtw,
+                             QStringLiteral("-mc"), QStringLiteral("0"),  // as MakeJob::listen
                              QStringLiteral("-pp"), QStringLiteral("-np")};
     if (!m_setup.language.isEmpty())
         arguments << QStringLiteral("-l") << m_setup.language;

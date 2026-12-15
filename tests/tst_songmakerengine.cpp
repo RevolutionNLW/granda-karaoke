@@ -5,6 +5,7 @@
 #include "maker/LyricsAlignment.h"
 #include "maker/BeatTracker.h"
 #include "maker/MakerEngine.h"
+#include "maker/ReviewFlags.h"
 #include <QProcess>
 #include "maker/PartListener.h"
 #include "maker/SoundLevel.h"
@@ -94,6 +95,7 @@ private slots:
         qunsetenv("FKS_FAKE_PART_WORDS");
         qunsetenv("FKS_FAKE_ALIGN");
         qunsetenv("FKS_FAKE_ALIGN_SHIFT");
+        qunsetenv("FKS_FAKE_CHECK_WORDS");
     }
     void engineSettingsAreChecked();
     void aSongIsMadeStageByStage();
@@ -102,6 +104,10 @@ private slots:
     void cancelWhileSeparating();
     void cancelWhileListening();
     void listeningProblemIsReported();
+    void theWholeVoiceIsListenedTo();
+    void theComputerWritingListensTwice();
+    void theSecondListeningCanBeStopped();
+    void partsAreListenedToOnTheirOwn();
     void theMusicIsMadeAgainOnItsOwn();
     void theCleanestMusicNeedsItsWeights();
     void olderRecordingsNeedsAnEngineThatKnowsIt();
@@ -233,6 +239,136 @@ void TestSongMakerEngine::cancelWhileListening()
     QCOMPARE(run.stage, MakeJob::Stage::Cancelled);
     QVERIFY(run.ms < 15000);
     QVERIFY(!QFile::exists(job.instrumentalMp3()));
+}
+
+// Whisper hears the whole voice, not only where voice detection hears it,
+// and is not led by the words it heard before (both measured: see
+// docs/design/song-maker-transcription.md).
+void TestSongMakerEngine::theWholeVoiceIsListenedTo()
+{
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    job.setWordsToTime(linesFromText(QStringLiteral("a little tune")));
+    QCOMPARE(runJob(job).stage, MakeJob::Stage::Done);
+    const QStringList asked = QString::fromUtf8(readAll(work.filePath(QStringLiteral("job/heard.args.txt"))))
+                                  .split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    QVERIFY(!asked.isEmpty());
+    QVERIFY(!asked.contains(QStringLiteral("--vad")));
+    const qsizetype mc = asked.indexOf(QStringLiteral("-mc"));
+    QVERIFY(mc >= 0 && mc + 1 < asked.size());
+    QCOMPARE(asked[mc + 1], QStringLiteral("0"));
+    // Typed words: listened to once (they are the words; nothing to check).
+    QVERIFY(!QFile::exists(job.heardCheckJson()));
+}
+
+// When the computer writes the words, a second listening with other
+// settings points out the words it heard differently; never the words.
+void TestSongMakerEngine::theComputerWritingListensTwice()
+{
+    qputenv("FKS_FAKE_CHECK_WORDS", "a:1000:1200,brittle:1200:1600,tune:1600:2000");
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    const Run run = runJob(job);
+    QCOMPARE(run.stage, MakeJob::Stage::Done);
+    QVERIFY(!run.stages.contains(QStringLiteral("Listening again")));
+    for (int i = 1; i < run.progress.size(); ++i)
+        QVERIFY2(run.progress[i] >= run.progress[i - 1], "progress went backwards");
+    const QStringList asked = QString::fromUtf8(readAll(work.filePath(QStringLiteral("job/heard-check.args.txt"))))
+                                  .split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const auto valueOf = [&asked](const QString& option) {
+        const qsizetype at = asked.indexOf(option);
+        return at >= 0 && at + 1 < asked.size() ? asked[at + 1] : QString();
+    };
+    QCOMPARE(valueOf(QStringLiteral("-bs")), QStringLiteral("8"));
+    QCOMPARE(valueOf(QStringLiteral("-bo")), QStringLiteral("8"));
+    QCOMPARE(valueOf(QStringLiteral("-mc")), QStringLiteral("0"));
+    QVERIFY(!asked.contains(QStringLiteral("--vad")));
+    const QList<HeardWord> heard = heardWordsFromWhisperJson(readAll(job.heardJson()));
+    const QList<HeardWord> check = heardWordsFromWhisperJson(readAll(job.heardCheckJson()));
+    QCOMPARE(check.size(), 3);
+    QList<LyricLine> lines = draftLinesFromHeard(heard);
+    QCOMPARE(markWordsHeardDifferently(lines, check), 1);
+    QCOMPARE(lines.first().text(), QStringLiteral("a little tune"));  // the words are kept
+    QVERIFY(lines.first().words[1].confidence < kNotSureConfidence);
+
+    // The second listening failing is not the song failing: nothing to point out.
+    qputenv("FKS_FAKE_CHECK_WORDS", "error");
+    QTemporaryDir work2;
+    MakeJob failing(*EngineSetup::load(m_engine, nullptr), m_song, work2.filePath(QStringLiteral("job")));
+    QCOMPARE(runJob(failing).stage, MakeJob::Stage::Done);
+    QVERIFY(!QFile::exists(failing.heardCheckJson()));
+    QCOMPARE(heardWordsFromWhisperJson(readAll(failing.heardJson())).size(), 3);
+}
+
+// The second listening is half of the Listening stage: when it starts the
+// job is not shown as nearly done, time is still left, and stopping it stops
+// the job.
+void TestSongMakerEngine::theSecondListeningCanBeStopped()
+{
+    // Where the Listening stage begins and ends, from a finished run.
+    double listeningFrom = -1, listeningTo = -1;
+    {
+        QTemporaryDir work;
+        MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+        QCOMPARE(runJob(job, [&](MakeJob& j) {
+                     if (j.stage() == MakeJob::Stage::Listening) {
+                         if (listeningFrom < 0)
+                             listeningFrom = j.progress();
+                         listeningTo = j.progress();
+                     } else if (j.stage() > MakeJob::Stage::Listening && listeningFrom >= 0 && listeningTo < 0) {
+                         listeningTo = j.progress();
+                     }
+                 }).stage,
+                 MakeJob::Stage::Done);
+    }
+    qputenv("FKS_FAKE_CHECK_WORDS", "hang");
+    QTemporaryDir work;
+    MakeJob job(*EngineSetup::load(m_engine, nullptr), m_song, work.filePath(QStringLiteral("job")));
+    const QString checkArgs = work.filePath(QStringLiteral("job/heard-check.args.txt"));
+    bool stopping = false;
+    int secondsLeft = -1;
+    double progressThen = -1;
+    QTimer poll;
+    connect(&poll, &QTimer::timeout, &job, [&] {
+        if (!stopping && QFile::exists(checkArgs)) {
+            stopping = true;
+            QTimer::singleShot(600, &job, [&] {
+                progressThen = job.progress();
+                secondsLeft = job.secondsLeft();
+                job.cancel();
+            });
+        }
+    });
+    poll.start(50);
+    const Run run = runJob(job);
+    QVERIFY(stopping);
+    QCOMPARE(run.stage, MakeJob::Stage::Cancelled);
+    QVERIFY(run.ms < 20000);
+    QVERIFY(!QFile::exists(job.instrumentalMp3()));
+    QVERIFY(!QFile::exists(job.heardCheckJson()));
+    QVERIFY(secondsLeft > 0);
+    QVERIFY(listeningFrom >= 0 && listeningTo > listeningFrom);
+    const double halfway = listeningFrom + (listeningTo - listeningFrom) / 2;
+    QVERIFY2(progressThen >= listeningFrom && progressThen < halfway + (listeningTo - listeningFrom) * 0.4,
+             qPrintable(QStringLiteral("%1 in %2..%3").arg(progressThen).arg(listeningFrom).arg(listeningTo)));
+}
+
+void TestSongMakerEngine::partsAreListenedToOnTheirOwn()
+{
+    qputenv("FKS_FAKE_PART_WORDS", "la:100:400");
+    QTemporaryDir work;
+    PartListener listener(*EngineSetup::load(m_engine, nullptr), m_song, {{0, 1500}},
+                          work.filePath(QStringLiteral("parts")));
+    QSignalSpy finished(&listener, &PartListener::finished);
+    listener.start();
+    QVERIFY(finished.wait(30000));
+    QCOMPARE(listener.heard().size(), 1);
+    const QStringList asked = QString::fromUtf8(readAll(work.filePath(QStringLiteral("parts/part-0.args.txt"))))
+                                  .split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const qsizetype mc = asked.indexOf(QStringLiteral("-mc"));
+    QVERIFY(mc >= 0 && mc + 1 < asked.size());
+    QCOMPARE(asked[mc + 1], QStringLiteral("0"));
+    QVERIFY(!asked.contains(QStringLiteral("--vad")));
 }
 
 void TestSongMakerEngine::listeningProblemIsReported()

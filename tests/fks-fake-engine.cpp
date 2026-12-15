@@ -9,7 +9,8 @@
 // whisper-error, whisper-hang (the last two: only the listening step),
 // hallucinate (hears "Jack", a word that is not sung, in the middle and
 // after the last word).
-// Listening to a part (whisper.cpp without --vad: listening again, or timing
+// Every whisper.cpp run writes its arguments to "<-of>.args.txt".
+// Listening to a part (whisper.cpp on part-<n>.wav: listening again, or timing
 // the words of lines placed by hand) hears what FKS_FAKE_PART_WORDS says, as
 // "word:fromMs:toMs,..." in the part's own time; "error" fails, "hang" never
 // ends. Unset: the same words as the whole song.
@@ -201,7 +202,16 @@ int main(int argc, char** argv)
     }
 
     // whisper.cpp
-    const bool part = std::find(args.begin(), args.end(), "--vad") == args.end();
+    {
+        // What whisper.cpp was asked to do, for the tests (one per line).
+        std::ofstream asked(argAfter(args, "-of") + ".args.txt");
+        for (std::size_t i = 1; i < args.size(); ++i)
+            asked << args[i] << "\n";
+    }
+    // (A part is cut out to part-<n>.wav; the whole song is vocals16k.wav.)
+    const std::string input = argAfter(args, "-f");
+    const std::size_t slash = input.find_last_of("/\\");
+    const bool part = input.compare(slash == std::string::npos ? 0 : slash + 1, 5, "part-") == 0;
     const char* partValue = std::getenv("FKS_FAKE_PART_WORDS");
     if (part && partValue) {
         const std::string partWords = partValue;
@@ -237,6 +247,38 @@ int main(int argc, char** argv)
         return 3;
     }
     const std::string base = argAfter(args, "-of");
+    // The second listening, to check the words (a wider search): hears what
+    // FKS_FAKE_CHECK_WORDS says ("word:fromMs:toMs,..."; "error" fails,
+    // "hang" never ends).
+    const char* checkValue = std::getenv("FKS_FAKE_CHECK_WORDS");
+    if (checkValue && std::find(args.begin(), args.end(), "-bs") != args.end()) {
+        const std::string checkWords = checkValue;
+        if (checkWords == "error") {
+            std::cerr << "error: failed to read audio" << std::endl;
+            return 3;
+        }
+        if (checkWords == "hang") {
+            std::this_thread::sleep_for(std::chrono::seconds(120));
+            return 0;
+        }
+        std::ofstream json(base + ".json");
+        json << R"({"transcription":[{"offsets":{"from":0,"to":10000},"tokens":[)";
+        std::stringstream list(checkWords);
+        std::string item;
+        bool first = true;
+        while (std::getline(list, item, ',')) {
+            const auto a = item.find(':'), b = item.rfind(':');
+            if (a == std::string::npos || a == b)
+                continue;
+            const long from = std::stol(item.substr(a + 1, b - a - 1)), to = std::stol(item.substr(b + 1));
+            json << (first ? "" : ",") << R"({"text":" )" << item.substr(0, a) << R"(","offsets":{"from":)" << from
+                 << R"(,"to":)" << to << R"(},"t_dtw":)" << from / 10 << R"(,"p":0.9})";
+            first = false;
+        }
+        json << "]}]}";
+        std::cerr << "whisper_print_progress_callback: progress = 100%" << std::endl;
+        return 0;
+    }
     std::ofstream json(base + ".json");
     if (mode == "hallucinate") {
         json << R"({"transcription":[{"tokens":[)"

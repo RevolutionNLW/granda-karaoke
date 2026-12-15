@@ -1385,6 +1385,9 @@ void SongMakerDialog::onJobFinished()
     m_project.heard = heard.mid(0, kMaxProjectHeardWords);
     if (m_computerWrites) {
         m_project.lyrics.lines = draftLinesFromHeard(heard);
+        QFile check(job->heardCheckJson());
+        if (check.open(QIODevice::ReadOnly))
+            markWordsHeardDifferently(m_project.lyrics.lines, heardWordsFromWhisperJson(check.readAll()));
         tidyTimes(m_project.lyrics.lines, m_project.lyrics.durationMs);
         m_project.transcriptionModel = QStringLiteral("written by the computer (draft)");
         m_hintNote = QStringLiteral("The computer wrote these words: please check every line.");

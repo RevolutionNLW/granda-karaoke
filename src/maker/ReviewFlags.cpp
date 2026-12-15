@@ -65,6 +65,73 @@ QString plural(int n, const char* one, const char* many)
     return QString::fromLatin1(n == 1 ? one : many).arg(n);
 }
 
+// For each typed word of a timed line, what was heard in its place when that
+// was clearly another word (empty: nothing else). The line's words and the
+// words heard while it is sung (from kHeardBeforeLineMs before it starts)
+// are lined up with the fewest changes; a heard word standing in for a typed
+// word it does not match, heard surely (kSoundedDifferentConfidence), is
+// "instead".
+// Only ever shown: the typed words are never changed by it.
+constexpr qint64 kHeardBeforeLineMs = 500;
+struct Heard {
+    qint64 startMs;
+    QString word;   // normalised
+    QString shown;  // as heard, without trailing punctuation
+    double probability;
+};
+// What was heard, in time order (once for all the lines).
+std::vector<Heard> heardInOrder(const QList<HeardWord>& heard)
+{
+    std::vector<Heard> out;
+    out.reserve(static_cast<std::size_t>(heard.size()));
+    for (const HeardWord& h : heard) {
+        QString word = normaliseWord(h.text);
+        if (word.isEmpty())
+            continue;
+        QString shown = h.text.trimmed();
+        while (!shown.isEmpty() && QStringLiteral(",.;:!?").contains(shown.back()))
+            shown.chop(1);
+        out.push_back(Heard{h.startMs, std::move(word), std::move(shown), h.probability});
+    }
+    std::stable_sort(out.begin(), out.end(), [](const Heard& a, const Heard& b) { return a.startMs < b.startMs; });
+    return out;
+}
+// All the comparing for one review together is bounded (lines that overlap,
+// in a project changed by hand, could otherwise compare the same words over
+// and over): past it, the rest is not compared.
+constexpr qint64 kMaxComparedPairs = 4000000;
+QStringList heardInstead(const LyricLine& line, const std::vector<Heard>& heard, qint64* budget)
+{
+    const int n = static_cast<int>(line.words.size());
+    QStringList instead(n);
+    auto it = std::lower_bound(heard.cbegin(), heard.cend(), line.startMs - kHeardBeforeLineMs,
+                               [](const Heard& h, qint64 t) { return h.startMs < t; });
+    std::vector<const Heard*> near;
+    for (; n > 0 && it != heard.cend() && it->startMs < line.endMs; ++it) {
+        if (qint64(n) * qint64(near.size() + 1) > *budget) {
+            *budget = 0;  // too much to compare: the rest is not compared
+            return instead;
+        }
+        near.push_back(&*it);
+    }
+    if (n == 0 || near.empty())
+        return instead;
+    *budget -= qint64(n) * qint64(near.size());
+    QStringList typed, said;
+    for (const TimedWord& w : line.words)
+        typed << normaliseWord(w.text);
+    for (const Heard* h : near)
+        said << h->word;
+    const QList<int> paired = lineUpWords(typed, said);
+    for (int k = 0; k < n; ++k) {
+        const int j = paired[k];
+        if (j >= 0 && !typed[k].isEmpty() && said[j] != typed[k]
+            && near[static_cast<std::size_t>(j)]->probability >= kSoundedDifferentConfidence)
+            instead[k] = near[static_cast<std::size_t>(j)]->shown;
+    }
+    return instead;
+}
+
 } // namespace
 
 QList<ReviewFlag> reviewFlags(const KaraokeProject& project)
@@ -110,6 +177,8 @@ QList<ReviewFlag> reviewFlags(const KaraokeProject& project)
     // ---- Lines ----
     const auto voice = voiceSpans(project, 600);
     const bool computer = writtenByComputer(project);
+    const std::vector<Heard> heard = computer ? std::vector<Heard>() : heardInOrder(project.heard);
+    qint64 comparing = kMaxComparedPairs;
     for (int i = 0; i < lines.size(); ++i) {
         const LyricLine& line = lines[i];
         if (!timed(line)) {
@@ -149,11 +218,19 @@ QList<ReviewFlag> reviewFlags(const KaraokeProject& project)
         const qint64 duration = line.endMs - line.startMs;
         const int count = static_cast<int>(line.words.size());
 
-        // Words not sure, or not heard.
-        int notSure = 0, notHeard = 0, first = -1;
+        // Typed words that sounded like other words (each one is worth a
+        // look: the typed words may be approximate, such as words found
+        // online), then words not sure, or not heard.
+        const QStringList instead = computer ? QStringList() : heardInstead(line, heard, &comparing);
+        int differ = 0, firstDiffer = -1;
+        for (int w = 0; w < instead.size(); ++w) {
+            if (!instead[w].isEmpty() && ++differ == 1)
+                firstDiffer = w;
+        }
+        int notSure = 0, notHeard = 0, first = firstDiffer;
         for (int w = 0; w < count; ++w) {
             const double c = line.words[w].confidence;
-            if (c < 0)
+            if (c < 0 || (w < instead.size() && !instead[w].isEmpty()))
                 continue;
             if (c == 0)
                 ++notHeard;
@@ -161,12 +238,18 @@ QList<ReviewFlag> reviewFlags(const KaraokeProject& project)
                 ++notSure;
             else
                 continue;
-            if (first < 0)
+            if (first < 0 || w < first)
                 first = w;
         }
         const bool manyNotHeard = notHeard >= std::max(2, int(std::ceil(count * 0.3)));
-        if (notSure > 0 || manyNotHeard) {
+        if (differ > 0 || notSure > 0 || manyNotHeard) {
             QStringList parts;
+            if (differ > 0)
+                parts << QStringLiteral("\"%1\" sounded like \"%2\"%3")
+                             .arg(line.words[firstDiffer].text, instead[firstDiffer],
+                                  differ > 1 ? plural(differ - 1, " (and %1 more word sounded different)",
+                                                      " (and %1 more words sounded different)")
+                                             : QString());
             if (notSure > 0)
                 parts << plural(notSure, "%1 word may be misheard", "%1 words may be misheard");
             if (manyNotHeard)

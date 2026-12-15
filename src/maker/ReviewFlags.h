@@ -46,6 +46,11 @@ struct ReviewFlag {
 
 // Thresholds (also used by tests).
 inline constexpr double kNotSureConfidence = 0.5;
+// A typed word "sounded like" another when whisper heard that other word in
+// its place at least this surely. Measured on five songs (docs/design/
+// song-maker-transcription.md): finds 89 % of wrong words in approximate
+// typed lyrics; on correct lyrics, about one line in eight is shown.
+inline constexpr double kSoundedDifferentConfidence = 0.85;
 inline constexpr int kLongLineLetters = 34;      // two rows of a CD+G screen
 inline constexpr qint64 kMissingWordsMs = 2000;  // singing at least this long without words
 inline constexpr double kUnclearBeat = 0.35;

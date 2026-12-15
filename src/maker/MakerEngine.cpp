@@ -210,22 +210,32 @@ QString MakeJob::stageText() const
     return {};
 }
 
+double MakeJob::expectedSeconds(Stage stage) const
+{
+    // (Only the music: nothing is listened to. The computer writing the
+    // words: listened to twice.)
+    if (m_musicOnly
+        && (stage == Stage::Listening || stage == Stage::ListeningAgain || stage == Stage::TimingToVoice))
+        return 0;
+    const double times = stage == Stage::Listening && m_wordsToTime.isEmpty() ? 2.0 : 1.0;
+    return times * expectedSecondsPerMinute(stage, m_method) * m_durationMs / 60000.0;
+}
+
 int MakeJob::secondsLeft() const
 {
     if (m_durationMs <= 0 || m_stage == Stage::Done || m_stage == Stage::Failed || m_stage == Stage::Cancelled)
         return -1;
-    const double minutes = m_durationMs / 60000.0;
     double left = 0;
     bool after = false;
     for (const Stage s : kOrder) {
         if (s == m_stage) {
             const double elapsed = m_stageClock.isValid() ? m_stageClock.elapsed() / 1000.0 : 0.0;
-            const double expected = expectedSecondsPerMinute(s, m_method) * minutes;
+            const double expected = expectedSeconds(s);
             left += m_stageFraction > 0.05 ? elapsed * (1 - m_stageFraction) / m_stageFraction
                                            : std::max(0.0, expected - elapsed);
             after = true;
         } else if (after) {
-            left += expectedSecondsPerMinute(s, m_method) * minutes;
+            left += expectedSeconds(s);
         }
     }
     return int(left + 0.5);
@@ -242,6 +252,7 @@ void MakeJob::setInstrumentalMethod(const QString& method, bool musicOnly)
     m_musicOnly = musicOnly;
 }
 QString MakeJob::heardJson() const { return QDir(m_work).filePath(QStringLiteral("heard.json")); }
+QString MakeJob::heardCheckJson() const { return QDir(m_work).filePath(QStringLiteral("heard-check.json")); }
 QString MakeJob::heardAgainJson() const { return QDir(m_work).filePath(QStringLiteral("heard-again.json")); }
 QString MakeJob::analysisJson() const { return QDir(m_work).filePath(QStringLiteral("analysis.json")); }
 QString MakeJob::voiceTimingJson() const { return QDir(m_work).filePath(QStringLiteral("voice-timing.json")); }
@@ -429,21 +440,56 @@ void MakeJob::listen()
 {
     m_stageClock.restart();
     m_stageFraction = 0;
+    // When the computer writes the words, this is the first half of the
+    // stage; the second listening (listenToCheck) is the other.
+    m_partFrom = 0;
+    m_partSpan = m_wordsToTime.isEmpty() ? 0.5 : 1.0;
+    startListening(QStringLiteral("heard"), {});
+}
+
+void MakeJob::listenToCheck()
+{
+    // Only to point out words to check, never to choose the words: a wider
+    // search heard 62 % of the words the two listenings disagree on wrongly
+    // in the first (and a third of all its wrong words), against a third of
+    // the words whisper itself was unsure of (docs/design/
+    // song-maker-transcription.md).
+    m_listeningToCheck = true;
+    m_partFrom = 0.5;
+    m_partSpan = 0.5;
+    QFile::remove(heardCheckJson());
+    startListening(QStringLiteral("heard-check"), {QStringLiteral("-bs"), QStringLiteral("8"), QStringLiteral("-bo"),
+                                                   QStringLiteral("8")});
+}
+
+void MakeJob::startListening(const QString& output, const QStringList& settings)
+{
     QStringList arguments = {QStringLiteral("-m"), m_setup.whisperModel,
                              QStringLiteral("-f"), QDir(m_work).filePath(QStringLiteral("vocals16k.wav")),
-                             QStringLiteral("-ojf"), QStringLiteral("-of"), QDir(m_work).filePath(QStringLiteral("heard")),
+                             QStringLiteral("-ojf"), QStringLiteral("-of"), QDir(m_work).filePath(output),
                              QStringLiteral("-nfa"), QStringLiteral("-dtw"), m_setup.whisperDtw,
-                             QStringLiteral("--vad"), QStringLiteral("-vm"), m_setup.vadModel,
+                             QStringLiteral("-mc"), QStringLiteral("0"),
                              QStringLiteral("-pp"), QStringLiteral("-np")};
+    arguments << settings;
+    // The whole separated voice, without voice detection, and each part of
+    // it heard on its own (-mc 0: not led by the words heard before).
+    // Measured on five songs against their owner's typed words (docs/design/
+    // song-maker-transcription.md): voice detection dropped quiet or breathy
+    // singing (most of the missed words), and being led by the words before
+    // repeated mishearings and made up repeats; together 23 % of the words
+    // were wrong, 8.5 % without either. Times are the song's own then too.
     if (!m_setup.language.isEmpty())
         arguments << QStringLiteral("-l") << m_setup.language;
     startProcess(m_setup.whisperCli, arguments);
-    // whisper.cpp reports little progress with voice detection on: estimate
-    // from the expected time until it says it is done.
+    // whisper.cpp reports its progress unevenly: estimate from the expected
+    // time until it says it is done (each listening on its own part of the
+    // stage).
     auto* ticker = new QTimer(m_process);
-    connect(ticker, &QTimer::timeout, this, [this] {
+    QElapsedTimer clock;
+    clock.start();
+    connect(ticker, &QTimer::timeout, this, [this, clock] {
         const double expected = std::max(5.0, expectedSecondsPerMinute(Stage::Listening) * m_durationMs / 60000.0);
-        setStageProgress(std::min(0.95, m_stageClock.elapsed() / 1000.0 / expected));
+        setStageProgress(std::min(0.95, clock.elapsed() / 1000.0 / expected));
     });
     ticker->start(500);
 }
@@ -651,6 +697,12 @@ void MakeJob::startProcess(const QString& program, const QStringList& arguments)
             if (m_cancelled->load()) {
                 setStage(Stage::Cancelled);
                 emit finished();
+            } else if (m_stage == Stage::Listening && m_listeningToCheck) {
+                // The second listening is not needed to make the song.
+                m_listeningToCheck = false;
+                QFile::remove(heardCheckJson());
+                qWarning("Song Maker: the second listening, to check the words, could not be started");
+                listenAgain();
             } else {
                 fail(QStringLiteral("part of the Song Maker engine could not be started"));
             }
@@ -716,11 +768,24 @@ void MakeJob::onProcessFinished(int exitCode, QProcess::ExitStatus status)
         else
             prepareListening();
     } else if (m_stage == Stage::Listening) {
+        if (m_listeningToCheck) {
+            // Not needed to make the song: without it, nothing is pointed out.
+            m_listeningToCheck = false;
+            if (!ok || !QFileInfo::exists(heardCheckJson())) {
+                QFile::remove(heardCheckJson());
+                qWarning("Song Maker: the second listening, to check the words, failed");
+            }
+            listenAgain();
+            return;
+        }
         if (!ok || !QFileInfo::exists(heardJson())) {
             fail(QStringLiteral("listening to the words stopped unexpectedly"));
             return;
         }
-        listenAgain();
+        if (m_wordsToTime.isEmpty())
+            listenToCheck();
+        else
+            listenAgain();
     }
 }
 

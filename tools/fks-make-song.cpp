@@ -477,9 +477,16 @@ int main(int argc, char** argv)
         }
     } else {
         project.lyrics.lines = draftLinesFromHeard(heard);
+        int toCheck = 0;
+        QFile check(job.heardCheckJson());
+        if (check.open(QIODevice::ReadOnly))
+            toCheck = markWordsHeardDifferently(project.lyrics.lines, heardWordsFromWhisperJson(check.readAll()));
         tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
         project.transcriptionModel = QFileInfo(setup->whisperModel).fileName() + QStringLiteral(" (draft, not checked)");
-        out << QStringLiteral("Draft lyrics: %1 lines from %2 heard words").arg(project.lyrics.lines.size()).arg(heard.size())
+        out << QStringLiteral("Draft lyrics: %1 lines from %2 heard words; %3 words heard differently a second time")
+                   .arg(project.lyrics.lines.size())
+                   .arg(heard.size())
+                   .arg(toCheck)
             << Qt::endl;
     }
     // The beat and where the voice is, as the program does (optional).

@@ -37,6 +37,22 @@ inline constexpr int kDraftLineLetters = 34;
 QList<LyricLine> draftLinesFromHeard(const QList<HeardWord>& heard, qint64 gapMs = 700, int maxWords = 8,
                                      int maxLetters = kDraftLineLetters);
 
+// Two lists of words (normalised) lined up with the fewest changes (a word
+// changed, left out or added): for each word of `a`, the index of the word
+// of `b` standing in its place (the same word or another), or -1. Lists
+// longer than kMaxLineUpPairs pairs together are not lined up (all -1).
+inline constexpr qint64 kMaxLineUpPairs = 1000000;
+QList<int> lineUpWords(const QStringList& a, const QStringList& b);
+
+// Lines the computer wrote, checked against a second listening (whisper with
+// other settings, heard-check.json): a word the second listening heard as
+// another word, or not at all, while it heard other words of that line, is
+// marked as not sure (confidence below kNotSureConfidence, so the review
+// asks for it to be checked). The words themselves are never changed. Lines
+// where the second listening heard nothing are left as they are. Returns how
+// many words were marked.
+int markWordsHeardDifferently(QList<LyricLine>& lines, const QList<HeardWord>& check);
+
 // Lower case letters, digits and apostrophes only ("Don't!" -> "don't").
 QString normaliseWord(const QString& word);
 

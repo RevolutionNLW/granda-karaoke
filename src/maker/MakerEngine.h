@@ -40,7 +40,9 @@ struct EngineSetup {
     QString whisperCli;       // whisper.cpp command line
     QString whisperModel;     // ggml model file
     QString whisperDtw = QStringLiteral("large.v3");  // DTW preset of that model
-    QString vadModel;         // Silero VAD for whisper.cpp
+    // Silero VAD for whisper.cpp: part of every engine, not used any more
+    // (the whole voice is listened to: MakeJob::listen).
+    QString vadModel;
     // Mel-Band RoFormer vocal weights (fks_roformer.py): the cleaner
     // ("ensemble") music. Empty in engines set up before it existed.
     QString roformerModel;
@@ -120,6 +122,10 @@ public:
     QString voiceMp3() const;   // the voice alone, for listening (not when musicOnly)
     QString levelJson() const;  // the music's level (SoundLevel), if it could be measured
     QString heardJson() const;
+    // When the computer writes the words (no words to time): what a second
+    // listening with other settings heard, to point out the words it heard
+    // differently (markWordsHeardDifferently). Missing if it failed.
+    QString heardCheckJson() const;
     // What listening again heard, and where (see readHeardAgain); missing
     // when nothing needed listening to again.
     QString heardAgainJson() const;
@@ -160,6 +166,9 @@ private:
     void separate();
     void prepareListening();
     void listen();
+    void listenToCheck();
+    double expectedSeconds(Stage stage) const;  // how long a stage is expected to take
+    void startListening(const QString& output, const QStringList& settings);
     void listenAgain();
     void timeToVoice();
     void encode();
@@ -185,6 +194,7 @@ private:
     QPointer<QProcess> m_process;
     QPointer<QThread> m_thread;  // a conversion in progress (joined on destruction)
     QList<LyricLine> m_wordsToTime;
+    bool m_listeningToCheck = false;  // the second listening (heardCheckJson)
     PartListener* m_listener = nullptr;  // listening again (owned)
     Again m_again = Again::NotNeeded;
     VoiceTimer* m_voiceTimer = nullptr;  // timing the words to the singing (owned)

@@ -7,6 +7,7 @@
 #include "maker/PlaybackLyrics.h"
 #include "maker/ReviewFlags.h"
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -85,6 +86,10 @@ private slots:
     void timingTheWordsAgainKeepsHandWork();
     void projectKeepsWhatWasHeard();
     void suppliedWordsAreNeverChangedByWhatWasHeard();
+    void typedWordsThatSoundedDifferentAreShown();
+    void wordsAreLinedUpWithTheFewestChanges();
+    void comparingIsBoundedForTheWholeSong();
+    void aSecondListeningPointsOutWordsToCheck();
 };
 
 void TestReviewFlags::typedLabelsNameTheParts()
@@ -502,6 +507,121 @@ void TestReviewFlags::suppliedWordsAreNeverChangedByWhatWasHeard()
     QVERIFY(!shownWords.join(QLatin1Char(' ')).contains(QLatin1String("Jack"), Qt::CaseInsensitive));
     QCOMPARE(shownWords.size(), 12);
     QVERIFY(noJack(back.lyrics.lines));
+}
+
+
+// Approximate typed words (such as words found online): a word whisper
+// clearly heard as another is pointed out, with what it sounded like; the
+// typed word is never changed, and once checked it is not asked about again.
+void TestReviewFlags::typedWordsThatSoundedDifferentAreShown()
+{
+    KaraokeProject p = cleanSong();
+    p.transcriptionModel = QStringLiteral("typed; timed by listening");
+    for (const LyricLine& l : p.lyrics.lines) {
+        for (const TimedWord& w : l.words)
+            p.heard.append(HeardWord{w.text, w.startMs, w.endMs, 0.95});
+    }
+    QVERIFY(reviewFlags(p).isEmpty());  // heard as typed: nothing to check
+    p.heard[6].text = QStringLiteral("barrow");  // line 1, "the": heard surely as another word
+    QList<ReviewFlag> flags = reviewFlags(p);
+    QCOMPARE(countOf(flags, FlagKind::NotSure), 1);
+    const ReviewFlag flag = *std::find_if(flags.begin(), flags.end(),
+                                          [](const ReviewFlag& f) { return f.kind == FlagKind::NotSure; });
+    QCOMPARE(flag.line, 1);
+    QCOMPARE(flag.word, 1);
+    QVERIFY2(flag.text.contains(QStringLiteral("\"the\" sounded like \"barrow\"")), qPrintable(flag.text));
+    QCOMPARE(p.lyrics.lines[1].text(), QStringLiteral("down the lane we go"));
+    // Heard, but not surely: not worth asking about.
+    p.heard[6].probability = kSoundedDifferentConfidence - 0.1;
+    QVERIFY(!has(reviewFlags(p), FlagKind::NotSure, 1));
+    p.heard[6].probability = 0.95;
+    // Two words: the first is named, the other counted.
+    p.heard[8].text = QStringLiteral("trundle,");
+    flags = reviewFlags(p);
+    const ReviewFlag two = *std::find_if(flags.begin(), flags.end(),
+                                         [](const ReviewFlag& f) { return f.kind == FlagKind::NotSure; });
+    QVERIFY2(two.text.contains(QStringLiteral("(and 1 more word sounded different)")), qPrintable(two.text));
+    // Checked ("it is right"): kept, and not asked about again.
+    QVERIFY(markChecked(p, two));
+    QVERIFY(!has(reviewFlags(p), FlagKind::NotSure, 1));
+    QCOMPARE(p.lyrics.lines[1].text(), QStringLiteral("down the lane we go"));
+    // Words the computer wrote are its own hearing: not compared like this.
+    KaraokeProject computer = cleanSong();
+    computer.transcriptionModel = QStringLiteral("written by the computer (draft)");
+    computer.heard = p.heard;
+    QVERIFY(!has(reviewFlags(computer), FlagKind::NotSure));
+}
+
+void TestReviewFlags::wordsAreLinedUpWithTheFewestChanges()
+{
+    const QStringList a = words(QStringLiteral("the kettle sings a tune"));
+    QCOMPARE(lineUpWords(a, a), (QList<int>{0, 1, 2, 3, 4}));
+    // One changed and one added; one left out.
+    QCOMPARE(lineUpWords(a, words(QStringLiteral("the kettle hums a tune loud"))), (QList<int>{0, 1, 2, 3, 4}));
+    QCOMPARE(lineUpWords(a, words(QStringLiteral("the kettle a tune"))), (QList<int>{0, 1, -1, 2, 3}));
+    QCOMPARE(lineUpWords(a, QStringList()), (QList<int>{-1, -1, -1, -1, -1}));
+    QVERIFY(lineUpWords(QStringList(), a).isEmpty());
+    // Too many to line up: nothing is paired (one -1 per word).
+    const QStringList many(kMaxLineUpPairs / 5 + 1, QStringLiteral("tune"));
+    QCOMPARE(lineUpWords(a, many), (QList<int>{-1, -1, -1, -1, -1}));
+    const QStringList enough(kMaxLineUpPairs / 5, QStringLiteral("tune"));
+    QCOMPARE(lineUpWords(a, enough).last(), int(enough.size()) - 1);
+}
+
+// Lines that overlap (a project changed by hand) with very many words heard:
+// comparing is bounded, so the review stays quick.
+void TestReviewFlags::comparingIsBoundedForTheWholeSong()
+{
+    KaraokeProject p;
+    p.lyrics.durationMs = 600000;
+    p.transcriptionModel = QStringLiteral("typed; timed by listening");
+    for (int i = 0; i < 2000; ++i)
+        p.lyrics.lines.append(timedLine(1000, words(QStringLiteral("the kettle sings a merry tune to me")), 70000));
+    for (int i = 0; i < 40000; ++i)
+        p.heard.append(HeardWord{QStringLiteral("barrow"), 1000 + i * 10, 1000 + i * 10 + 10, 0.95});
+    QElapsedTimer clock;
+    clock.start();
+    const QList<ReviewFlag> flags = reviewFlags(p);
+    QVERIFY2(clock.elapsed() < 5000, qPrintable(QString::number(clock.elapsed())));
+    QVERIFY(!flags.isEmpty());
+}
+
+// Lines the computer wrote, checked against a second listening: words heard
+// differently (or not at all) where it heard that line are marked not sure;
+// the words are never changed, and lines checked by hand are left alone.
+void TestReviewFlags::aSecondListeningPointsOutWordsToCheck()
+{
+    KaraokeProject p = cleanSong();
+    p.transcriptionModel = QStringLiteral("written by the computer (draft)");
+    QList<HeardWord> check;
+    const auto hear = [&check](const LyricLine& line, const QStringList& said) {
+        qint64 t = line.startMs;
+        for (const QString& w : said) {
+            check.append(HeardWord{w, t, t + 400, 0.9});
+            t += 400;
+        }
+    };
+    hear(p.lyrics.lines[0], words(QStringLiteral("the kettle sings a tune")));  // the same
+    hear(p.lyrics.lines[1], words(QStringLiteral("down the lane go")));         // "we" not heard
+    // (Line 2: nothing heard the second time, so nothing to go by.)
+    p.lyrics.lines[2].manual = false;
+    QList<LyricLine> lines = p.lyrics.lines;
+    QCOMPARE(markWordsHeardDifferently(lines, check), 1);
+    QCOMPARE(wordsOf(lines), wordsOf(p.lyrics.lines));
+    QVERIFY(lines[1].words[3].confidence > 0);  // not sure, not "not heard"
+    QVERIFY(lines[1].words[3].confidence < kNotSureConfidence);
+    QCOMPARE(lines[0].words[1].confidence, 0.9);
+    QCOMPARE(lines[2].words[1].confidence, 0.9);
+    p.lyrics.lines = lines;
+    const QList<ReviewFlag> flags = reviewFlags(p);
+    QVERIFY(has(flags, FlagKind::NotSure, 1));
+    QVERIFY(!has(flags, FlagKind::NotSure, 0));
+    // A line checked by hand is never marked.
+    p.lyrics.lines[1].manual = true;
+    p.lyrics.lines[1].words[3].confidence = 0.9;
+    QList<LyricLine> again = p.lyrics.lines;
+    QCOMPARE(markWordsHeardDifferently(again, check), 0);
+    QCOMPARE(again[1].words[3].confidence, 0.9);
 }
 
 QTEST_MAIN(TestReviewFlags)

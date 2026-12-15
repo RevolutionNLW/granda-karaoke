@@ -181,6 +181,11 @@ int run(const QString& dataFolder, const QString& musicFile, const QString& expo
     if (lyricsFile.isEmpty()) {
         report.note(QStringLiteral("Words"), QStringLiteral("written by listening"));
         project.lyrics.lines = maker::draftLinesFromHeard(heard);
+        if (QFileInfo::exists(job.heardCheckJson()))
+            report.note(QStringLiteral("Words to check"),
+                        QStringLiteral("%1 heard differently a second time")
+                            .arg(maker::markWordsHeardDifferently(
+                                project.lyrics.lines, maker::heardWordsFromWhisperJson(readAll(job.heardCheckJson())))));
         maker::tidyTimes(project.lyrics.lines, project.lyrics.durationMs);
     } else {
         report.note(QStringLiteral("Words"), QStringLiteral("typed (from %1), timed by listening").arg(QFileInfo(lyricsFile).fileName()));
